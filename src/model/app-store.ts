@@ -1,5 +1,6 @@
 /** UI state store (loaded model, status line) with subscribers. No DOM or parsing. */
 import type { FoldFile, LoadedModel } from "./fold-file.js";
+import type { Circuit } from "./electronics.js";
 import { DEFAULT_MAX_SUBDIV, TILE_INSET_FRAC } from "./tile-subdiv.js";
 
 /** Copy of sim's SimMaterial so the model layer doesn't import sim (rule R8). Keep in sync. */
@@ -23,6 +24,8 @@ export interface AppState {
   simDetail: number;
   /** Tile gap as a shrink-toward-centroid fraction, for the printed sim and STL export. */
   simTileGap: number;
+  /** LED circuit for the shown pattern. Not saved to FKLD, read by the SVG export, reset on model load. */
+  circuit: Circuit | null;
 }
 
 export type StateListener = (state: Readonly<AppState>) => void;
@@ -35,6 +38,7 @@ export class AppStore {
     simMaterial: "vinyl",
     simDetail: DEFAULT_MAX_SUBDIV,
     simTileGap: TILE_INSET_FRAC,
+    circuit: null,
   };
   private readonly listeners = new Set<StateListener>();
 

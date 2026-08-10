@@ -1,0 +1,556 @@
+/**
+ * Auto-router for the LED tool: flat pattern + Circuit in, PWR/GND copper traces out, in flat mm.
+ * Each trace is one straightened polyline offset with mitered joins so the tape has no breaks at bends.
+ */
+import {
+  type Circuit,
+  type CornerRouteGraph,
+  type GapEdge,
+  type GapGraph,
+  type Led,
+  type RoutedCircuit,
+  type TilePoly,
+  type Trace2D,
+  type Vec2,
+  boundsDiagonal,
+  cornerRouteGraph,
+  dist2,
+  flatFaces,
+  gapForLed,
+  gapGraph,
+  segInsidePolygon,
+  tapeWidthForDiag,
+  tilePolys,
+} from "./electronics.js";
+import type { FoldFile } from "./fold-file.js";
+
+/** A placed LED with its gap and the two tiles and legs its copper must reach */
+interface PlacedLed {
+  index: number; // index into circuit.leds (for unreachable reporting)
+  gap: GapEdge;
+  /** Face and leg pad for the pwr leg (flat mm) */
+  aFace: number;
+  aLeg: Vec2;
+  /** Face and leg pad for the gnd leg (flat mm) */
+  bFace: number;
+  bLeg: Vec2;
+}
+
+/** Resolve each LED to its gap. LEDs whose gap is gone are reported unreachable. */
+function placeLeds(graph: GapGraph, leds: Led[], faceCount: number, unreachable: number[]): PlacedLed[] {
+  const placed: PlacedLed[] = [];
+  leds.forEach((led, index) => {
+    const inRange = led.a >= 0 && led.a < faceCount && led.b >= 0 && led.b < faceCount;
+    const gap = inRange ? gapForLed(graph.gaps, led) : null;
+    if (!gap) {
+      unreachable.push(index);
+      return;
+    }
+    // leg a follows the LED's own a face so +/− stays stable
+    const aIsFaceA = gap.faceA === led.a;
+    placed.push({
+      index,
+      gap,
+      aFace: led.a,
+      aLeg: aIsFaceA ? gap.legA : gap.legB,
+      bFace: led.b,
+      bLeg: aIsFaceA ? gap.legB : gap.legA,
+    });
+  });
+  return placed;
+}
+
+/** Plan copper routes for circuit over the flat pattern */
+export function planRoutes(fold: FoldFile, circuit: Circuit): RoutedCircuit {
+  const faces = flatFaces(fold);
+  const gaps = gapGraph(fold, faces);
+  const graph = cornerRouteGraph(fold, faces);
+  // pinched gray tiles the straightener keeps chords inside
+  const tiles = tilePolys(fold, faces);
+  // diagonal from flat faces, to match the tape width used by the modal and SVG export
+  const diag = boundsDiagonal(faces.flatMap((f) => f.poly));
+  const centroid = (face: number): Vec2 => faces[face]?.centroid ?? { x: 0, y: 0 };
+
+  const ledPoints = circuit.leds.map((led) => {
+    const gap = gapForLed(gaps.gaps, led);
+    return gap ? gap.point : { x: 0, y: 0 };
+  });
+  const batteryFace = circuit.battery && circuit.battery.face >= 0 && circuit.battery.face < faces.length
+    ? circuit.battery.face
+    : null;
+  const batteryPoint = batteryFace != null ? centroid(batteryFace) : null;
+
+  const traces: Trace2D[] = [];
+  const unreachable: number[] = [];
+  const placed = placeLeds(gaps, circuit.leds, faces.length, unreachable);
+  if (batteryFace == null || placed.length === 0) {
+    return { ledPoints, batteryPoint, terminals: null, traces, unreachable };
+  }
+
+  // virtual battery node linked to the battery tile's corners
+  const batteryNode = graph.pos.length;
+  graph.pos.push(batteryPoint!);
+  graph.adj.push([]);
+  for (const cn of graph.cornerNodes[batteryFace] ?? []) {
+    const w = dist2(batteryPoint!, graph.pos[cn]!);
+    graph.adj[batteryNode]!.push({ to: cn, w });
+    graph.adj[cn]!.push({ to: batteryNode, w });
+  }
+
+  const terminals = batteryTerminals(batteryPoint!, placed, graph, batteryFace, diag);
+  planTwoNet(graph, batteryNode, terminals, placed, tiles, diag, traces, unreachable);
+  return { ledPoints, batteryPoint, terminals, traces, unreachable };
+}
+
+/** Battery +/− pads, offset either side of the centre across the direction the wiring heads */
+function batteryTerminals(
+  batteryCentre: Vec2,
+  placed: PlacedLed[],
+  graph: CornerRouteGraph,
+  batteryFace: number,
+  diag: number,
+): { pwr: Vec2; gnd: Vec2 } {
+  // mean LED leg position gives the out direction
+  let mx = 0, my = 0;
+  for (const p of placed) { mx += (p.aLeg.x + p.bLeg.x) / 2; my += (p.aLeg.y + p.bLeg.y) / 2; }
+  mx = mx / placed.length - batteryCentre.x;
+  my = my / placed.length - batteryCentre.y;
+  let ax = -my, ay = mx; // perpendicular to the out-direction
+  const al = Math.hypot(ax, ay);
+  if (al < 1e-6) { ax = 1; ay = 0; } else { ax /= al; ay /= al; }
+  // PWR terminal on the left normal side, where the PWR rail is offset, so leads leave without crossing.
+  // Pad spacing is a layout distance, clamped to stay inside the battery tile.
+  let half = Math.max(tapeWidthForDiag(diag) * 1.5, diag * 0.02);
+  let rMin = Infinity;
+  for (const cn of graph.cornerNodes[batteryFace] ?? []) {
+    const d = dist2(batteryCentre, graph.pos[cn]!);
+    if (d < rMin) rMin = d;
+  }
+  if (Number.isFinite(rMin)) half = Math.min(half, rMin * 0.35);
+  return {
+    pwr: { x: batteryCentre.x + ax * half, y: batteryCentre.y + ay * half },
+    gnd: { x: batteryCentre.x - ax * half, y: batteryCentre.y - ay * half },
+  };
+}
+
+/** Shortest-path tree from the battery as offset PWR/GND strips, each chain running onto its leg pad. */
+function planTwoNet(
+  graph: CornerRouteGraph,
+  battery: number,
+  terminals: { pwr: Vec2; gnd: Vec2 },
+  placed: PlacedLed[],
+  tiles: TilePoly[],
+  diag: number,
+  traces: Trace2D[],
+  unreachable: number[],
+): void {
+  const dj = dijkstra(graph, battery);
+  const off = railOffsetFor(diag);
+  const faceOf = faceOfNode(graph);
+
+
+  // reachable ring node of face nearest the leg pad, or null if not wired to the battery
+  const reachNode = (face: number, leg: Vec2): number | null => {
+    let best: number | null = null;
+    let bestD = Infinity;
+    for (const n of graph.ringNodes[face] ?? []) {
+      if (dj.dist[n] === Infinity) continue;
+      const d = dist2(graph.pos[n]!, leg);
+      if (d < bestD) { bestD = d; best = n; }
+    }
+    return best;
+  };
+
+  const pwrTargets: { node: number; leg: Vec2 }[] = [];
+  const gndTargets: { node: number; leg: Vec2 }[] = [];
+  for (const p of placed) {
+    const aNode = reachNode(p.aFace, p.aLeg);
+    const bNode = reachNode(p.bFace, p.bLeg);
+    if (aNode == null || bNode == null) {
+      unreachable.push(p.index); // a leg tile is cut off from the battery within the body
+      continue;
+    }
+    pwrTargets.push({ node: aNode, leg: p.aLeg });
+    gndTargets.push({ node: bNode, leg: p.bLeg });
+  }
+  emitNet(graph, dj, battery, terminals.pwr, pwrTargets, "pwr", +off, faceOf, tiles, traces);
+  emitNet(graph, dj, battery, terminals.gnd, gndTargets, "gnd", -off, faceOf, tiles, traces);
+}
+
+/** Rail offset as a fraction of tape width: centrelines 1.1 tape widths apart at any scale */
+function railOffsetFor(diag: number): number {
+  return tapeWidthForDiag(diag) * 0.55;
+}
+
+/** One contiguous run of points, flagged if it ends on a leg pad */
+interface Chain {
+  points: Vec2[];
+  endsOnPad: boolean;
+}
+
+/**
+ * Emit a net as mitered polylines. Straighten each battery-to-pad path first, then merge by prefix,
+ * so both nets get identical centrelines on shared corridors and the rails stay parallel.
+ */
+function emitNet(
+  graph: CornerRouteGraph,
+  dj: Dijkstra,
+  battery: number,
+  anchor: Vec2,
+  targets: { node: number; leg: Vec2 }[],
+  net: "pwr" | "gnd",
+  off: number,
+  faceOf: number[],
+  tiles: TilePoly[],
+  traces: Trace2D[],
+): void {
+  if (targets.length === 0) return;
+  const posOf = (node: number): Vec2 => (node === battery ? anchor : graph.pos[node]!);
+
+  const paths: Vec2[][] = [];
+  for (const t of targets) {
+    const nodes = pathFromBattery(dj, battery, t.node);
+    if (!nodes) continue;
+    const straight = straightenTail(
+      straightenChain(nodes, graph, faceOf, tiles),
+      t.leg, graph, faceOf, tiles,
+    );
+    const pts = straight.map(posOf);
+    pts.push(t.leg); // the leg stub is the path's last segment, not a separate trace
+    paths.push(pts);
+  }
+  if (paths.length === 0) return;
+
+  const chains = chainsFromPaths(paths);
+
+  // junction chains share the parent's final normal so parent and child offset to the same point
+  const junctionNormal = new Map<string, Vec2>();
+  for (const c of chains) {
+    if (c.endsOnPad || c.points.length < 2) continue;
+    const last = c.points[c.points.length - 1]!;
+    const n = leftNormal(c.points[c.points.length - 2]!, last);
+    if (n) junctionNormal.set(ptKey(last), n);
+  }
+
+  for (const c of chains) {
+    const startsAtAnchor = Math.hypot(c.points[0]!.x - anchor.x, c.points[0]!.y - anchor.y) < 1e-9;
+    const startNormal = startsAtAnchor ? null : junctionNormal.get(ptKey(c.points[0]!)) ?? null;
+    const points = offsetPolyline(c.points, off, {
+      startNormal,
+      taperStart: startsAtAnchor,
+      taperEnd: c.endsOnPad,
+    });
+    if (points.length >= 2) traces.push({ net, points });
+  }
+}
+
+/** Node path from battery to target along the tree, or null if unreachable */
+function pathFromBattery(dj: Dijkstra, battery: number, target: number): number[] | null {
+  const back: number[] = [];
+  let cur = target;
+  while (cur !== battery) {
+    back.push(cur);
+    const prev = dj.prev[cur]!;
+    if (prev === -1) return null; // reachNode already filters these, but stay defensive
+    cur = prev;
+  }
+  back.push(battery);
+  return back.reverse();
+}
+
+/** Point key. Shared prefixes give bit-identical coordinates. */
+function ptKey(p: Vec2): string {
+  return `${p.x},${p.y}`;
+}
+
+/** Merge paths into chains that split only where paths diverge, so shared trunks appear once */
+function chainsFromPaths(paths: Vec2[][]): Chain[] {
+  interface Branch { pt: Vec2; kids: Map<string, Branch>; isLeaf: boolean }
+  const root: Branch = { pt: paths[0]![0]!, kids: new Map(), isLeaf: false };
+  for (const path of paths) {
+    let node = root;
+    for (let i = 1; i < path.length; i++) {
+      const p = path[i]!;
+      const k = ptKey(p);
+      let kid = node.kids.get(k);
+      if (!kid) {
+        kid = { pt: p, kids: new Map(), isLeaf: false };
+        node.kids.set(k, kid);
+      }
+      node = kid;
+    }
+    node.isLeaf = true; // the LED leg pad
+  }
+
+  const chains: Chain[] = [];
+  const stack: Branch[] = [root];
+  while (stack.length > 0) {
+    const start = stack.pop()!;
+    let node = start;
+    const points = [node.pt];
+    // Extend while the branch continues in exactly one direction.
+    while (node.kids.size === 1) {
+      node = node.kids.values().next().value!;
+      points.push(node.pt);
+    }
+    if (points.length >= 2 || node.kids.size > 0) {
+      chains.push({ points, endsOnPad: node.isLeaf && node.kids.size === 0 });
+    }
+    for (const kid of node.kids.values()) {
+      stack.push({ pt: node.pt, kids: new Map([[ptKey(kid.pt), kid]]), isLeaf: false });
+    }
+  }
+  return chains.filter((c) => c.points.length >= 2);
+}
+
+/** Face of each route node, -1 for the battery node */
+function faceOfNode(graph: CornerRouteGraph): number[] {
+  const faceOf = new Array<number>(graph.pos.length).fill(-1);
+  for (let f = 0; f < graph.ringNodes.length; f++) {
+    for (const n of graph.ringNodes[f] ?? []) faceOf[n] = f;
+  }
+  return faceOf;
+}
+
+/**
+ * Tile ring a chord must stay on: the pinched ring, dented at each gap edge.
+ * The inset ring bulges inward on straight edges and would reject valid corner-to-corner chords.
+ */
+function tileRing(tiles: TilePoly[], face: number): Vec2[] {
+  return tiles[face]?.ring ?? [];
+}
+
+/** Unit left normal of a→b, or null if they coincide */
+function leftNormal(a: Vec2, b: Vec2): Vec2 | null {
+  const dx = b.x - a.x, dy = b.y - a.y;
+  const l = Math.hypot(dx, dy);
+  if (l < 1e-9) return null;
+  return { x: -dy / l, y: dx / l };
+}
+
+/** String-pull a chain within each tile. Corner hops between tiles are kept and vertices only removed. */
+function straightenChain(
+  nodes: number[],
+  graph: CornerRouteGraph,
+  faceOf: number[],
+  tiles: TilePoly[],
+): number[] {
+  if (nodes.length < 3) return nodes.slice();
+  const out: number[] = [];
+  let i = 0;
+  while (i < nodes.length) {
+    const f = faceOf[nodes[i]!] ?? -1;
+    let j = i;
+    while (j + 1 < nodes.length && (faceOf[nodes[j + 1]!] ?? -1) === f) j++;
+    if (out.length === 0 || out[out.length - 1] !== nodes[i]) out.push(nodes[i]!);
+    if (f < 0 || j === i) {
+      for (let k = i + 1; k <= j; k++) out.push(nodes[k]!); // battery node / single-node run
+    } else {
+      const ring = tileRing(tiles, f);
+      let k = i;
+      while (k < j) {
+        let t = j;
+        // t === k + 1 is a graph edge, always legal, so this terminates
+        while (t > k + 1 && !chordOk(graph.pos[nodes[k]!]!, graph.pos[nodes[t]!]!, ring)) t--;
+        out.push(nodes[t]!);
+        k = t;
+      }
+    }
+    i = j + 1;
+  }
+  return out;
+}
+
+/**
+ * Can a straight run join a and b on this tile? Tests the centreline only.
+ * Offset rails poke out slightly at corners anyway, the dents are what chords must not cross.
+ */
+function chordOk(a: Vec2, b: Vec2, ring: Vec2[]): boolean {
+  return segInsidePolygon(a, b, ring);
+}
+
+/** Pull a chain's end toward its leg pad. Only the first 90% is tested since the pad sits on the ring. */
+function straightenTail(
+  nodes: number[],
+  pad: Vec2,
+  graph: CornerRouteGraph,
+  faceOf: number[],
+  tiles: TilePoly[],
+): number[] {
+  if (nodes.length < 2) return nodes;
+  const last = nodes[nodes.length - 1]!;
+  const f = faceOf[last] ?? -1;
+  if (f < 0) return nodes;
+  const ring = tileRing(tiles, f);
+  // Earliest node still on the pad's tile that can see the pad directly.
+  let s = nodes.length - 1;
+  while (s > 0 && (faceOf[nodes[s - 1]!] ?? -1) === f) s--;
+  for (let t = s; t < nodes.length - 1; t++) {
+    const a = graph.pos[nodes[t]!]!;
+    const near = { x: a.x + (pad.x - a.x) * 0.9, y: a.y + (pad.y - a.y) * 0.9 };
+    if (segInsidePolygon(a, near, ring)) return nodes.slice(0, t + 1);
+  }
+  return nodes;
+}
+
+interface OffsetOpts {
+  /** Normal forced at the first point, from the parent junction */
+  startNormal?: Vec2 | null;
+  /** Zero offset at the first point (battery pad) */
+  taperStart?: boolean;
+  /** Zero offset at the last point (leg pad) */
+  taperEnd?: boolean;
+  /** Miter cap in units of |off|, bevel past it */
+  miterLimit?: number;
+}
+
+/** Offset a polyline by signed off with mitered joins, so segments share endpoints. +off is PWR. */
+function offsetPolyline(ptsIn: Vec2[], off: number, opts: OffsetOpts = {}): Vec2[] {
+  const miterLimit = opts.miterLimit ?? 1.25;
+  // drop repeated points, a zero-length segment has no normal
+  const pts: Vec2[] = [];
+  for (const p of ptsIn) {
+    const q = pts[pts.length - 1];
+    if (!q || Math.hypot(p.x - q.x, p.y - q.y) > 1e-7) pts.push(p);
+  }
+  if (pts.length < 2) return pts;
+
+  const m = pts.length - 1; // segment count
+  const u: Vec2[] = [];
+  const n: Vec2[] = [];
+  for (let i = 0; i < m; i++) {
+    const a = pts[i]!, b = pts[i + 1]!;
+    const l = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+    u.push({ x: (b.x - a.x) / l, y: (b.y - a.y) / l });
+    n.push({ x: -(b.y - a.y) / l, y: (b.x - a.x) / l });
+  }
+  const at = (p: Vec2, nrm: Vec2, s: number): Vec2 => ({ x: p.x + nrm.x * s, y: p.y + nrm.y * s });
+  const ramp = 2 * Math.abs(off);
+  const firstLen = Math.hypot(pts[1]!.x - pts[0]!.x, pts[1]!.y - pts[0]!.y);
+  const lastLen = Math.hypot(pts[m]!.x - pts[m - 1]!.x, pts[m]!.y - pts[m - 1]!.y);
+  // With both ends tapered on a single segment there must be room for two ramps.
+  const bothOnOneSeg = m === 1 && opts.taperStart === true && opts.taperEnd === true;
+  const room = (len: number): boolean => len > (bothOnOneSeg ? 2 * ramp : ramp);
+
+  const out: Vec2[] = [];
+  const startNrm = opts.startNormal ?? n[0]!;
+  if (opts.taperStart) {
+    out.push(pts[0]!); // exactly on the pad
+    if (room(firstLen)) out.push(at({ x: pts[0]!.x + u[0]!.x * ramp, y: pts[0]!.y + u[0]!.y * ramp }, startNrm, off));
+  } else {
+    out.push(at(pts[0]!, startNrm, off));
+  }
+
+  for (let i = 1; i < m; i++) {
+    const nPrev = n[i - 1]!, nCur = n[i]!;
+    const sx = nPrev.x + nCur.x, sy = nPrev.y + nCur.y;
+    const sl = Math.hypot(sx, sy);
+    if (sl < 1e-6) { // 180° hairpin, no meaningful miter
+      out.push(at(pts[i]!, nCur, off));
+      continue;
+    }
+    const mx = sx / sl, my = sy / sl;
+    const c = mx * nCur.x + my * nCur.y; // cos(θ/2)
+    const L = c > 1e-9 ? off / c : Infinity;
+    if (Math.abs(L) <= miterLimit * Math.abs(off)) {
+      out.push({ x: pts[i]!.x + mx * L, y: pts[i]!.y + my * L });
+    } else {
+      out.push(at(pts[i]!, nPrev, off)); // bevel: still contiguous, just chamfered
+      out.push(at(pts[i]!, nCur, off));
+    }
+  }
+
+  const nLast = n[m - 1]!;
+  if (opts.taperEnd) {
+    if (room(lastLen)) {
+      out.push(at({ x: pts[m]!.x - u[m - 1]!.x * ramp, y: pts[m]!.y - u[m - 1]!.y * ramp }, nLast, off));
+    }
+    out.push(pts[m]!); // exactly on the pad
+  } else {
+    out.push(at(pts[m]!, nLast, off));
+  }
+  return out;
+}
+
+interface Dijkstra {
+  dist: number[];
+  prev: number[];
+}
+
+/** Single-source shortest paths, binary-heap Dijkstra */
+function dijkstra(graph: CornerRouteGraph, source: number): Dijkstra {
+  const n = graph.pos.length;
+  const dist = new Array<number>(n).fill(Infinity);
+  const prev = new Array<number>(n).fill(-1);
+  dist[source] = 0;
+  const heap = new MinHeap();
+  heap.push(source, 0);
+  while (heap.size > 0) {
+    const u = heap.pop();
+    const du = dist[u]!;
+    for (const { to, w } of graph.adj[u]!) {
+      const nd = du + w;
+      if (nd < dist[to]!) {
+        dist[to] = nd;
+        prev[to] = u;
+        heap.push(to, nd);
+      }
+    }
+  }
+  return { dist, prev };
+}
+
+/** Small binary min-heap. Stale entries are skipped by the caller. */
+class MinHeap {
+  private nodes: number[] = [];
+  private prio: number[] = [];
+
+  get size(): number {
+    return this.nodes.length;
+  }
+
+  push(node: number, priority: number): void {
+    this.nodes.push(node);
+    this.prio.push(priority);
+    this.bubbleUp(this.nodes.length - 1);
+  }
+
+  pop(): number {
+    const top = this.nodes[0]!;
+    const lastN = this.nodes.pop()!;
+    const lastP = this.prio.pop()!;
+    if (this.nodes.length > 0) {
+      this.nodes[0] = lastN;
+      this.prio[0] = lastP;
+      this.bubbleDown(0);
+    }
+    return top;
+  }
+
+  private bubbleUp(i: number): void {
+    while (i > 0) {
+      const parent = (i - 1) >> 1;
+      if (this.prio[parent]! <= this.prio[i]!) break;
+      this.swap(i, parent);
+      i = parent;
+    }
+  }
+
+  private bubbleDown(i: number): void {
+    const n = this.nodes.length;
+    for (;;) {
+      const l = 2 * i + 1, r = 2 * i + 2;
+      let small = i;
+      if (l < n && this.prio[l]! < this.prio[small]!) small = l;
+      if (r < n && this.prio[r]! < this.prio[small]!) small = r;
+      if (small === i) break;
+      this.swap(i, small);
+      i = small;
+    }
+  }
+
+  private swap(a: number, b: number): void {
+    [this.nodes[a], this.nodes[b]] = [this.nodes[b]!, this.nodes[a]!];
+    [this.prio[a], this.prio[b]] = [this.prio[b]!, this.prio[a]!];
+  }
+}

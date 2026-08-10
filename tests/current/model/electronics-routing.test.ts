@@ -1,0 +1,202 @@
+import { describe, expect, it } from "vitest";
+import { planRoutes } from "../../../src/model/electronics-routing.js";
+import {
+  type Circuit,
+  type Vec2,
+  boundsDiagonal,
+  flatFaces,
+  gapGraph,
+  tapeWidthForDiag,
+} from "../../../src/model/electronics.js";
+import type { FoldFile } from "../../../src/model/fold-file.js";
+
+/** 1x3 strip plus a disconnected pair (faces 3-4) so an LED there can't reach the battery */
+function strip(): FoldFile {
+  return {
+    vertices_coords: [
+      [0, 0], [10, 0], [10, 10], [0, 10], // square 0
+      [20, 0], [20, 10], // + square 1
+      [30, 0], [30, 10], // + square 2
+      [100, 0], [110, 0], [110, 10], [100, 10], // square 3
+      [120, 0], [120, 10], // + square 4
+    ],
+    faces_vertices: [
+      [0, 1, 2, 3], // 0
+      [1, 4, 5, 2], // 1
+      [4, 6, 7, 5], // 2
+      [8, 9, 10, 11], // 3 (far)
+      [9, 12, 13, 10], // 4 (far)
+    ],
+    edges_vertices: [
+      [1, 2], // gap 0|1
+      [4, 5], // gap 1|2
+      [9, 10], // gap 3|4
+    ],
+    edges_assignment: ["M", "M", "M"],
+  };
+}
+
+const circuit = (over: Partial<Circuit>): Circuit => ({ leds: [], battery: null, ...over });
+const near = (a: Vec2, b: Vec2, eps = 1e-6) => Math.hypot(a.x - b.x, a.y - b.y) < eps;
+
+describe("model/electronics-routing: two-net PWR/GND", () => {
+  it("routes a PWR bus to the LED's a-leg and a GND bus to its b-leg", () => {
+    const fold = strip();
+    const r = planRoutes(fold, circuit({ battery: { face: 0 }, leds: [{ a: 1, b: 2 }] }));
+    const pwr = r.traces.filter((t) => t.net === "pwr");
+    const gnd = r.traces.filter((t) => t.net === "gnd");
+    expect(pwr.length).toBeGreaterThan(0);
+    expect(gnd.length).toBeGreaterThan(0);
+
+    // each net ends exactly on the leg pad: offset tapers to zero on the last stub
+    const gap = gapGraph(fold).gaps.find((g) => g.faceA === 1 && g.faceB === 2)!;
+    const endsOn = (net: typeof pwr, leg: Vec2) =>
+      net.some((t) => {
+        const e = t.points[t.points.length - 1]!;
+        return Math.hypot(e.x - leg.x, e.y - leg.y) < 1e-9;
+      });
+    expect(endsOn(pwr, gap.legA)).toBe(true);
+    expect(endsOn(gnd, gap.legB)).toBe(true);
+    expect(r.unreachable).toEqual([]);
+  });
+
+  it("keeps every copper trace inside the body (never flies out into empty space)", () => {
+    const fold = strip();
+    const r = planRoutes(fold, circuit({ battery: { face: 0 }, leds: [{ a: 1, b: 2 }] }));
+    // connected strip spans x in [0,30], y in [0,10], with rail-offset slack
+    const m = 1;
+    for (const t of r.traces) for (const p of t.points) {
+      expect(p.x).toBeGreaterThanOrEqual(0 - m);
+      expect(p.x).toBeLessThanOrEqual(30 + m);
+      expect(p.y).toBeGreaterThanOrEqual(0 - m);
+      expect(p.y).toBeLessThanOrEqual(10 + m);
+    }
+  });
+
+  it("keeps a healthy margin on that slack (canary for the miter limit)", () => {
+    // miter can push a joint miterLimit*RAIL_OFFSET past a ring node (~0.79 mm in), guards the 1 mm slack
+    const r = planRoutes(strip(), circuit({ battery: { face: 0 }, leds: [{ a: 1, b: 2 }] }));
+    const m = 0.5;
+    for (const t of r.traces) for (const p of t.points) {
+      expect(p.x).toBeGreaterThanOrEqual(0 - m);
+      expect(p.x).toBeLessThanOrEqual(30 + m);
+      expect(p.y).toBeGreaterThanOrEqual(0 - m);
+      expect(p.y).toBeLessThanOrEqual(10 + m);
+    }
+  });
+
+  it("flags an LED whose face-pair shares no gap as unreachable", () => {
+    // faces 0 and 2 are not adjacent, so {0,2} has no legs to land on.
+    const r = planRoutes(strip(), circuit({ battery: { face: 0 }, leds: [{ a: 1, b: 2 }, { a: 0, b: 2 }] }));
+    expect(r.unreachable).toContain(1); // {0,2} (index 1 in circuit.leds)
+    expect(r.unreachable).not.toContain(0);
+    expect(r.traces.some((t) => t.net === "pwr")).toBe(true); // the valid LED still routes
+  });
+
+  it("flags an LED in a disconnected body component as unreachable", () => {
+    // faces 3,4 share a gap but are not connected to the battery's body
+    const r = planRoutes(strip(), circuit({ battery: { face: 0 }, leds: [{ a: 3, b: 4 }] }));
+    expect(r.unreachable).toContain(0);
+  });
+
+  it("emits only PWR and GND nets — no series chain", () => {
+    const r = planRoutes(strip(), circuit({ battery: { face: 0 }, leds: [{ a: 1, b: 2 }] }));
+    expect(r.traces.every((t) => t.net === "pwr" || t.net === "gnd")).toBe(true);
+  });
+});
+
+describe("model/electronics-routing: continuous, straightened traces", () => {
+  /** Two squares sharing one interior edge with the given assignment. */
+  function pair(assignment: string): FoldFile {
+    return {
+      vertices_coords: [[0, 0], [10, 0], [10, 10], [0, 10], [20, 0], [20, 10]],
+      faces_vertices: [[0, 1, 2, 3], [1, 4, 5, 2]],
+      edges_vertices: [[1, 2]],
+      edges_assignment: [assignment],
+    };
+  }
+
+  it("emits continuous polylines — no endpoint is left staggered beside its neighbour", () => {
+    // trace endpoints are pads, terminals or exactly shared with another trace, so bends do not split runs
+    const fold = strip();
+    const r = planRoutes(fold, circuit({ battery: { face: 0 }, leds: [{ a: 1, b: 2 }] }));
+    const gap = gapGraph(fold).gaps.find((g) => g.faceA === 1 && g.faceB === 2)!;
+    const anchors = [gap.legA, gap.legB, r.terminals!.pwr, r.terminals!.gnd];
+    const isAnchor = (p: Vec2) => anchors.some((a) => Math.hypot(a.x - p.x, a.y - p.y) < 1e-9);
+
+    const ends = r.traces.flatMap((t) => [
+      { p: t.points[0]!, net: t.net },
+      { p: t.points[t.points.length - 1]!, net: t.net },
+    ]);
+    for (let i = 0; i < ends.length; i++) {
+      const a = ends[i]!;
+      if (isAnchor(a.p)) continue; // a pad or battery terminal legitimately ends a chain
+      const joined = ends.some(
+        (b, j) => j !== i && b.net === a.net && Math.hypot(b.p.x - a.p.x, b.p.y - a.p.y) < 1e-9,
+      );
+      expect(joined).toBe(true);
+    }
+  });
+
+  it("has at least two points in every trace and no repeated vertex", () => {
+    const r = planRoutes(strip(), circuit({ battery: { face: 0 }, leds: [{ a: 1, b: 2 }] }));
+    for (const t of r.traces) {
+      expect(t.points.length).toBeGreaterThanOrEqual(2);
+      for (let i = 1; i < t.points.length; i++) {
+        const a = t.points[i - 1]!, b = t.points[i]!;
+        expect(Math.hypot(b.x - a.x, b.y - a.y)).toBeGreaterThan(1e-7);
+      }
+    }
+  });
+
+  it("crosses a pass-through tile in one straight run instead of hugging its ring", () => {
+    // GND crosses face 1 straight, string-pulling must drop the waypoint at its bottom-edge midpoint
+    const r = planRoutes(strip(), circuit({ battery: { face: 0 }, leds: [{ a: 1, b: 2 }] }));
+    const gnd = r.traces.filter((t) => t.net === "gnd");
+    const stopped = gnd.some((t) => t.points.some((p) => p.x > 12 && p.x < 18 && p.y < 1));
+    expect(stopped).toBe(false);
+  });
+
+  it("spaces the two rails in proportion to the tape width at any model scale", () => {
+    // rail gap is a fraction of the drawn tape width, so scaling the pattern 10x scales the gap 10x
+    const scale = (f: FoldFile, k: number): FoldFile => ({
+      ...f,
+      vertices_coords: f.vertices_coords!.map((c) => [c[0]! * k, c[1]! * k]),
+    });
+    const led = circuit({ battery: { face: 0 }, leds: [{ a: 1, b: 2 }] });
+    const gapInTapeWidths = (f: FoldFile): number => {
+      const res = planRoutes(f, led);
+      const pwr = res.traces.filter((t) => t.net === "pwr").flatMap((t) => t.points);
+      const gnd = res.traces.filter((t) => t.net === "gnd").flatMap((t) => t.points);
+      let best = Infinity;
+      for (const a of pwr) for (const b of gnd) best = Math.min(best, Math.hypot(a.x - b.x, a.y - b.y));
+      const diag = boundsDiagonal(flatFaces(f).flatMap((x) => x.poly));
+      return best / tapeWidthForDiag(diag);
+    };
+    const one = gapInTapeWidths(strip());
+    const ten = gapInTapeWidths(scale(strip(), 10));
+    // Both ≈ 2 × 0.55 tape-widths apart.
+    expect(one).toBeCloseTo(1.1, 1);
+    expect(ten).toBeCloseTo(1.1, 1);
+    // only close, cornerRouteGraph caps waypoint clearance at an absolute TAPE_W * 0.7
+    expect(Math.abs(one - ten) / one).toBeLessThan(0.02);
+  });
+
+  it("does not route across a cut (C) edge — the tape would be severed", () => {
+    // An `M` hinge is joinable, so the LED routes…
+    expect(planRoutes(pair("M"), circuit({ battery: { face: 0 }, leds: [{ a: 0, b: 1 }] })).unreachable)
+      .toEqual([]);
+    // with the shared edge cut, face 1 is reported unreachable
+    expect(planRoutes(pair("C"), circuit({ battery: { face: 0 }, leds: [{ a: 0, b: 1 }] })).unreachable)
+      .toContain(0);
+  });
+});
+
+describe("model/electronics-routing: degenerate", () => {
+  it("returns LED/battery points but no traces when there is no battery", () => {
+    const r = planRoutes(strip(), circuit({ leds: [{ a: 1, b: 2 }] }));
+    expect(r.traces).toEqual([]);
+    expect(r.ledPoints).toHaveLength(1);
+    expect(r.batteryPoint).toBeNull();
+  });
+});
