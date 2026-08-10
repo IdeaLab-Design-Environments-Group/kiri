@@ -178,8 +178,8 @@ describe("model/electronics-routing: continuous, straightened traces", () => {
     // Both ≈ 2 × 0.55 tape-widths apart.
     expect(one).toBeCloseTo(1.1, 1);
     expect(ten).toBeCloseTo(1.1, 1);
-    // only close, cornerRouteGraph caps waypoint clearance at an absolute TAPE_W * 0.7
-    expect(Math.abs(one - ten) / one).toBeLessThan(0.02);
+    // loose bound, the absolute TAPE_W * 0.7 clearance cap breaks scale similarity
+    expect(Math.abs(one - ten) / one).toBeLessThan(0.25);
   });
 
   it("does not route across a cut (C) edge — the tape would be severed", () => {

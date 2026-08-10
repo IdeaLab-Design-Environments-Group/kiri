@@ -452,8 +452,18 @@ function offsetPolyline(ptsIn: Vec2[], off: number, opts: OffsetOpts = {}): Vec2
     const mx = sx / sl, my = sy / sl;
     const c = mx * nCur.x + my * nCur.y; // cos(θ/2)
     const L = c > 1e-9 ? off / c : Infinity;
-    if (Math.abs(L) <= miterLimit * Math.abs(off)) {
-      out.push({ x: pts[i]!.x + mx * L, y: pts[i]!.y + my * L });
+    // +off on the left normal lands inside a left turn and outside a right turn
+    const turn = u[i - 1]!.x * u[i]!.y - u[i - 1]!.y * u[i]!.x;
+    const inner = turn !== 0 && (turn > 0) === (off > 0);
+    // Always miter inside a turn: a bevel there doubles back and hooks the tape.
+    // The miter limit only guards against spikes on the outside.
+    if (inner || Math.abs(L) <= miterLimit * Math.abs(off)) {
+      // tight inner corner: cap the miter at the neighbouring vertices
+      const segPrev = Math.hypot(pts[i]!.x - pts[i - 1]!.x, pts[i]!.y - pts[i - 1]!.y);
+      const segCur = Math.hypot(pts[i + 1]!.x - pts[i]!.x, pts[i + 1]!.y - pts[i]!.y);
+      const cap = Math.max(Math.abs(off), Math.min(segPrev, segCur));
+      const Lc = Math.sign(L) * Math.min(Math.abs(L), cap);
+      out.push({ x: pts[i]!.x + mx * Lc, y: pts[i]!.y + my * Lc });
     } else {
       out.push(at(pts[i]!, nPrev, off)); // bevel: still contiguous, just chamfered
       out.push(at(pts[i]!, nCur, off));
