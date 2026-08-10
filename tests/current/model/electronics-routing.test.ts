@@ -182,6 +182,26 @@ describe("model/electronics-routing: continuous, straightened traces", () => {
     expect(Math.abs(one - ten) / one).toBeLessThan(0.25);
   });
 
+  it("reaches a pad on the battery's own tile directly, without detouring via a corner", () => {
+    // battery wires to every waypoint on its tile ring, corners only made pads double back
+    const fold = strip();
+    const r = planRoutes(fold, circuit({ battery: { face: 0 }, leds: [{ a: 0, b: 1 }] }));
+    const gap = gapGraph(fold).gaps.find((g) => g.faceA === 0 && g.faceB === 1)!;
+    // PWR leg is on the battery's tile, so its route must stay short
+    const b = r.batteryPoint!;
+    const padDist = Math.hypot(gap.legA.x - b.x, gap.legA.y - b.y);
+    const pwr = r.traces.filter((t) => t.net === "pwr");
+    const routeLen = pwr.reduce((sum, t) => {
+      let l = 0;
+      for (let i = 1; i < t.points.length; i++) {
+        l += Math.hypot(t.points[i]!.x - t.points[i - 1]!.x, t.points[i]!.y - t.points[i - 1]!.y);
+      }
+      return sum + l;
+    }, 0);
+    // route length, since the detour is tangential: 3.40 straight, 4.19 full ring, 8.05 corners only
+    expect(routeLen).toBeLessThan(padDist * 1.6);
+  });
+
   it("does not route across a cut (C) edge — the tape would be severed", () => {
     // An `M` hinge is joinable, so the LED routes…
     expect(planRoutes(pair("M"), circuit({ battery: { face: 0 }, leds: [{ a: 0, b: 1 }] })).unreachable)

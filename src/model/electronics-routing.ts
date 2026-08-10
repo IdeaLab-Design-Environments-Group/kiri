@@ -87,14 +87,15 @@ export function planRoutes(fold: FoldFile, circuit: Circuit): RoutedCircuit {
     return { ledPoints, batteryPoint, terminals: null, traces, unreachable };
   }
 
-  // virtual battery node linked to the battery tile's corners
+  // Battery node links to every ring node on its own tile, corners and edge midpoints.
+  // The pinched ring is star-shaped about its centroid so these runs stay on the gray.
   const batteryNode = graph.pos.length;
   graph.pos.push(batteryPoint!);
   graph.adj.push([]);
-  for (const cn of graph.cornerNodes[batteryFace] ?? []) {
-    const w = dist2(batteryPoint!, graph.pos[cn]!);
-    graph.adj[batteryNode]!.push({ to: cn, w });
-    graph.adj[cn]!.push({ to: batteryNode, w });
+  for (const rn of graph.ringNodes[batteryFace] ?? []) {
+    const w = dist2(batteryPoint!, graph.pos[rn]!);
+    graph.adj[batteryNode]!.push({ to: rn, w });
+    graph.adj[rn]!.push({ to: batteryNode, w });
   }
 
   const terminals = batteryTerminals(batteryPoint!, placed, graph, batteryFace, diag);
