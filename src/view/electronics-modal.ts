@@ -360,10 +360,15 @@ export class ElectronicsModal {
     }
     // tape under the components so pads stay readable
     for (const t of this.routed.traces) {
-      if (t.pts.length < 2) continue;
-      const d = "M " + t.pts.map((p, k) => (k === 0 ? "" : "L ") + ptStr(this.tp(p))).join(" ");
       const cls = t.net === "pwr" ? "el-tape el-tape-pwr" : "el-tape el-tape-gnd";
-      parts.push(`<path d="${d}" class="${cls}" stroke-width="${fmt(this.tapeW())}" />`);
+      // one segment at a time so butt caps give square tape ends
+      for (let k = 1; k < t.pts.length; k++) {
+        const a = this.tp(t.pts[k - 1]!);
+        const b = this.tp(t.pts[k]!);
+        parts.push(
+          `<path d="M ${ptStr(a)} L ${ptStr(b)}" class="${cls}" stroke-width="${fmt(this.tapeW())}" />`,
+        );
+      }
     }
     // LED: PWR pad toward face a, GND toward face b, an LED whose gap is gone is drawn as an orphan
     this.circuit.leds.forEach((led, i) => {
@@ -429,9 +434,9 @@ export class ElectronicsModal {
     return batteryTerminals(c, this.diag());
   }
 
-  /** Tape width relative to pattern size */
+  /** Tape width relative to pattern size, chunky since real tape is wide next to these features */
   private tapeW(): number {
-    return this.diag() * 0.005;
+    return this.diag() * 0.011;
   }
 
   private diag(): number {
