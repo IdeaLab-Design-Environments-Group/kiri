@@ -393,6 +393,53 @@ export interface CornerRouteGraph {
   ringNodes: number[][];
 }
 
+/**
+ * Offset a simple ring inward by t perpendicular to each edge. A radial pull clears edges by only t·cos θ.
+ * Null when the ring is too small to erode.
+ */
+function erodedRing(ring: Vec2[], t: number): Vec2[] | null {
+  const n = ring.length;
+  if (n < 3 || t <= 0) return null;
+  let area2 = 0;
+  for (let i = 0; i < n; i++) {
+    const a = ring[i]!, b = ring[(i + 1) % n]!;
+    area2 += a.x * b.y - b.x * a.y;
+  }
+  if (Math.abs(area2) < 1e-12) return null;
+  const inward = area2 > 0 ? 1 : -1; // CCW ⇒ interior is left of each directed edge
+  // Each edge shifted inward: a point on it plus its direction.
+  const base: Vec2[] = [], dir: Vec2[] = [];
+  for (let i = 0; i < n; i++) {
+    const a = ring[i]!, b = ring[(i + 1) % n]!;
+    const dx = b.x - a.x, dy = b.y - a.y;
+    const l = Math.hypot(dx, dy);
+    if (l < 1e-12) return null;
+    const ux = dx / l, uy = dy / l;
+    base.push({ x: a.x + -uy * inward * t, y: a.y + ux * inward * t });
+    dir.push({ x: ux, y: uy });
+  }
+  const out: Vec2[] = [];
+  for (let i = 0; i < n; i++) {
+    const j = (i - 1 + n) % n; // vertex i joins edge j and edge i
+    const p = base[j]!, u = dir[j]!, q = base[i]!, v = dir[i]!;
+    const den = u.x * v.y - u.y * v.x;
+    if (Math.abs(den) < 1e-9) {
+      out.push({ x: q.x, y: q.y }); // near-collinear: the shifted edges coincide
+      continue;
+    }
+    const s = ((q.x - p.x) * v.y - (q.y - p.y) * v.x) / den;
+    out.push({ x: p.x + u.x * s, y: p.y + u.y * s });
+  }
+  // reject a collapsed or inverted result: same orientation, smaller area
+  let a2 = 0;
+  for (let i = 0; i < n; i++) {
+    const a = out[i]!, b = out[(i + 1) % n]!;
+    a2 += a.x * b.y - b.x * a.y;
+  }
+  if (a2 * area2 <= 0 || Math.abs(a2) > Math.abs(area2)) return null;
+  return out;
+}
+
 /** Move p toward g by d, at most about halfway */
 function insetToward(p: Vec2, g: Vec2, d: number): Vec2 {
   const dx = g.x - p.x, dy = g.y - p.y;
@@ -425,6 +472,9 @@ export function cornerRouteGraph(
     adj[v]!.push({ to: u, w });
   };
 
+  // rail offset 0.55 tape widths plus half the tape: 1.05 tape widths of clearance
+  const routeClearance = tapeWidthForDiag(boundsDiagonal(faces.flatMap((f) => f.poly))) * 1.05;
+
   const shared = sharedEdges(faces);
   const assignOf = assignmentMap(fold);
   const edgeIsGap = (a: number, b: number): boolean => {
@@ -444,16 +494,28 @@ export function cornerRouteGraph(
     const d = tilePinch(f.poly, gap);
     const clear = Math.min(TAPE_W * 0.7, d);
     const v = f.verts;
+    // tile ring eroded by the tape clearance, radial pull fallback for tiles too small
+    const tileRing: Vec2[] = [];
+    for (let k = 0; k < v.length; k++) {
+      const Pa = f.poly[k]!, Pb = f.poly[(k + 1) % v.length]!;
+      tileRing.push(Pa);
+      tileRing.push(edgeIsGap(v[k]!, v[(k + 1) % v.length]!) ? pinchMid(Pa, Pb, g, d) : mid2(Pa, Pb));
+    }
+    let eroded = erodedRing(tileRing, routeClearance);
+    // too tight at full clearance, take what the tile can give
+    for (let t = routeClearance / 2; !eroded && t > routeClearance / 16; t /= 2) {
+      eroded = erodedRing(tileRing, t);
+    }
     const corners: number[] = [];
     const ring: number[] = [];
     for (let k = 0; k < v.length; k++) {
       const Pa = f.poly[k]!, Pb = f.poly[(k + 1) % v.length]!;
-      const cNode = addNode(insetToward(Pa, g, clear));
+      const cNode = addNode(eroded ? eroded[2 * k]! : insetToward(Pa, g, clear));
       cornerAt.set(`${fi}_${v[k]}`, cNode);
       corners.push(cNode);
       ring.push(cNode);
       const m = edgeIsGap(v[k]!, v[(k + 1) % v.length]!) ? pinchMid(Pa, Pb, g, d) : mid2(Pa, Pb);
-      ring.push(addNode(insetToward(m, g, clear)));
+      ring.push(addNode(eroded ? eroded[2 * k + 1]! : insetToward(m, g, clear)));
     }
     for (let k = 0; k < ring.length; k++) link(ring[k]!, ring[(k + 1) % ring.length]!);
     cornerNodes.push(corners);

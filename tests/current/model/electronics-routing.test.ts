@@ -7,6 +7,7 @@ import {
   flatFaces,
   gapGraph,
   tapeWidthForDiag,
+  tilePolys,
 } from "../../../src/model/electronics.js";
 import type { FoldFile } from "../../../src/model/fold-file.js";
 
@@ -175,11 +176,11 @@ describe("model/electronics-routing: continuous, straightened traces", () => {
     };
     const one = gapInTapeWidths(strip());
     const ten = gapInTapeWidths(scale(strip(), 10));
-    // Both ≈ 2 × 0.55 tape-widths apart.
-    expect(one).toBeCloseTo(1.1, 1);
-    expect(ten).toBeCloseTo(1.1, 1);
-    // loose bound, the absolute TAPE_W * 0.7 clearance cap breaks scale similarity
-    expect(Math.abs(one - ten) / one).toBeLessThan(0.25);
+    // in tape widths the layout is exactly scale invariant, a bounding-box offset would differ 10x
+    expect(one).toBeCloseTo(ten, 9);
+    // closest vertex approach across nets, nets cross so only order of magnitude is checked
+    expect(one).toBeGreaterThan(0.01);
+    expect(one).toBeLessThan(10);
   });
 
   it("reaches a pad on the battery's own tile directly, without detouring via a corner", () => {
@@ -200,6 +201,39 @@ describe("model/electronics-routing: continuous, straightened traces", () => {
     }, 0);
     // route length, since the detour is tangential: 3.40 straight, 4.19 full ring, 8.05 corners only
     expect(routeLen).toBeLessThan(padDist * 1.6);
+  });
+
+  it("keeps the tape on the gray tiles rather than over the gap openings", () => {
+    // waypoints eroded perpendicular to each edge by rail offset plus half a tape, keeping the strip on the gray
+    const fold = strip();
+    const r = planRoutes(fold, circuit({ battery: { face: 0 }, leds: [{ a: 0, b: 1 }, { a: 1, b: 2 }] }));
+    const tiles = tilePolys(fold);
+    const inPoly = (p: Vec2, poly: Vec2[]): boolean => {
+      let inside = false;
+      for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+        const a = poly[i]!, b = poly[j]!;
+        if ((a.y > p.y) !== (b.y > p.y) &&
+            p.x < ((b.x - a.x) * (p.y - a.y)) / ((b.y - a.y) || 1e-12) + a.x) inside = !inside;
+      }
+      return inside;
+    };
+    const onTile = (p: Vec2) => tiles.some((t) => t.ring.length >= 3 && inPoly(p, t.ring));
+
+    let total = 0, off = 0;
+    for (const t of r.traces) {
+      for (let i = 1; i < t.points.length; i++) {
+        const a = t.points[i - 1]!, b = t.points[i]!;
+        const len = Math.hypot(b.x - a.x, b.y - a.y);
+        const steps = Math.max(2, Math.ceil(len / 0.05));
+        for (let k = 0; k < steps; k++) {
+          const s = (k + 0.5) / steps;
+          if (!onTile({ x: a.x + (b.x - a.x) * s, y: a.y + (b.y - a.y) * s })) off += len / steps;
+        }
+        total += len;
+      }
+    }
+    // some overhang is unavoidable where tape lands on a pad or hops a corner, most copper must be on gray
+    expect(off / total).toBeLessThan(0.2);
   });
 
   it("does not route across a cut (C) edge — the tape would be severed", () => {
