@@ -195,8 +195,11 @@ export function planRoutes(
   // Each net runs pad to pad in tour order on its own bank, through the corridor graph to stay on the body.
   // Occupied hinges are expensive to pass, so tiles behind them stay reachable.
   const occupied = new Set(targets.map((t) => ptKey(t.hinge)));
+  let dirPwr = false, dirGnd = false;
   const build = (f: boolean[]): Trace2D[] => {
-    const railPts = (net: "pwr" | "gnd"): Vec2[] => {
+    const railPts = (net: "pwr" | "gnd", rev: boolean): Vec2[] => {
+      // each net may walk the tour from either end to get off the other net's spine
+      const seq = rev ? order.map((_, k) => order.length - 1 - k) : order.map((_, k) => k);
       const pick = (i: number): { pad: Vec2; face: number } => {
         const t = targets[order[i]!]!;
         const swap = net === "pwr" ? f[i]! : !f[i]!;
@@ -206,7 +209,7 @@ export function planRoutes(
       };
       const out: Vec2[] = [net === "pwr" ? term.pwr : term.gnd];
       let fromFace = battery.face;
-      for (let i = 0; i < order.length; i++) {
+      for (const i of seq) {
         const { pad, face } = pick(i);
         // the LED being landed on is allowed
         const t = targets[order[i]!]!;
@@ -220,8 +223,8 @@ export function planRoutes(
     };
     // slide waypoints on a hinge to its end corner so the hop clears the chip
     return [
-      { pts: dedupe(dodgeChips(railPts("pwr"), targets)), net: "pwr" },
-      { pts: dedupe(dodgeChips(railPts("gnd"), targets)), net: "gnd" },
+      { pts: dedupe(dodgeChips(railPts("pwr", dirPwr), targets)), net: "pwr" },
+      { pts: dedupe(dodgeChips(railPts("gnd", dirGnd), targets)), net: "gnd" },
     ];
   };
 
@@ -235,9 +238,12 @@ export function planRoutes(
     return out;
   };
 
-  // over-LED dominates crossings in the score, never traded
+  // Rank: over-LED, then crossings, then overlap. Overlap is never traded for the other two.
+  const overlapTol = diag * 0.008; // about a tape width: closer than this and the strips are on each other
   const score = (tr: Trace2D[], f: boolean[]): number =>
-    countOverLed(tr, padsFor(f)) * 1000 + countNetCrossings(tr);
+    countOverLed(tr, padsFor(f)) * 1e9 +
+    countNetCrossings(tr) * 1e6 +
+    overlapLength(tr, overlapTol);
 
   // First-improvement flips from each seed, keep the best. No one seed wins everywhere.
   let flip = seeds[0]!;
@@ -267,6 +273,23 @@ export function planRoutes(
       bestS = sc;
       best = tr;
       flip = f.slice();
+    }
+  }
+
+  // with polarity fixed, try each net in both directions (four builds)
+  for (const [dp, dg] of [[false, false], [true, false], [false, true], [true, true]] as [boolean, boolean][]) {
+    const keepP: boolean = dirPwr;
+    const keepG: boolean = dirGnd;
+    dirPwr = dp;
+    dirGnd = dg;
+    const cand = build(flip);
+    const sc = score(cand, flip);
+    if (sc < bestS) {
+      bestS = sc;
+      best = cand;
+    } else {
+      dirPwr = keepP;
+      dirGnd = keepG;
     }
   }
 
@@ -491,6 +514,46 @@ export function countOverLed(traces: Trace2D[], pads: PadPair[]): number {
     }
   }
   return n;
+}
+
+/**
+ * Length where PWR and GND lie on each other, sampled. Same-net overlap is fine.
+ * Unsolved: both nets share one spine through the pattern.
+ */
+export function overlapLength(traces: Trace2D[], tol: number): number {
+  const pwr = traces.filter((t) => t.net === "pwr");
+  const gnd = traces.filter((t) => t.net === "gnd");
+  let shared = 0;
+  for (const a of pwr) {
+    for (let i = 1; i < a.pts.length; i++) {
+      const p = a.pts[i - 1]!, q = a.pts[i]!;
+      const L = len(sub(q, p));
+      if (L < 1e-12) continue;
+      const steps = Math.max(2, Math.ceil(L / tol));
+      let hits = 0;
+      for (let k = 0; k < steps; k++) {
+        const u = (k + 0.5) / steps;
+        const m = { x: p.x + (q.x - p.x) * u, y: p.y + (q.y - p.y) * u };
+        if (gnd.some((b) => nearPolyline(b.pts, m) <= tol)) hits++;
+      }
+      shared += (L * hits) / steps;
+    }
+  }
+  return shared;
+}
+
+/** Distance from p to polyline pts */
+function nearPolyline(pts: Vec2[], p: Vec2): number {
+  let best = Infinity;
+  for (let i = 1; i < pts.length; i++) {
+    const a = pts[i - 1]!, b = pts[i]!;
+    const ab = sub(b, a);
+    const L2 = ab.x * ab.x + ab.y * ab.y;
+    const t = L2 < 1e-18 ? 0 : Math.max(0, Math.min(1, ((p.x - a.x) * ab.x + (p.y - a.y) * ab.y) / L2));
+    const d = len(sub(p, { x: a.x + ab.x * t, y: a.y + ab.y * t }));
+    if (d < best) best = d;
+  }
+  return best;
 }
 
 /** Total copper length */
