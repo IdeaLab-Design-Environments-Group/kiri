@@ -1,12 +1,11 @@
 /**
- * Electronics modal: place LEDs across gaps and the battery on a tile, two nets PWR and GND. Renders
- * the RoutedCircuit it gets via setPreview and emits the Circuit via onEdit. Flat-pattern mm throughout.
+ * Electronics modal: place LEDs across gaps and the battery on a tile, emit the Circuit via onEdit.
+ * Draws component positions only, no router, so copper is laid by hand. Flat-pattern mm throughout.
  */
 import {
   type Circuit,
   type FlatFace,
   type GapEdge,
-  type RoutedCircuit,
   type TilePoly,
   type Vec2,
   flatFaces,
@@ -16,8 +15,6 @@ import {
   ledOf,
   nearestGap,
   pointInFace,
-  tapeRibbon,
-  tapeWidthForDiag,
   tilePolys,
 } from "../model/electronics.js";
 import type { FoldFile } from "../model/fold-file.js";
@@ -42,9 +39,6 @@ export class ElectronicsModal {
   private points: Vec2[] = [];
   private bounds = { minX: 0, minY: 0, maxX: 0, maxY: 0 };
   private circuit: Circuit = { leds: [], battery: null };
-  private routed: RoutedCircuit | null = null;
-  // copper shows as soon as there is something to route, Auto-route only forces a re-plan
-  private showRoutes = true;
 
   // pan/zoom: content is the full pattern box, view the visible window into it
   private content = { w: 1, h: 1 };
@@ -77,7 +71,6 @@ export class ElectronicsModal {
               <button type="button" class="el-tool" data-tool="battery" title="Place the battery — click a tile">Battery</button>
             </span>
             <span class="el-group">
-              <button type="button" class="el-route" title="Auto-route copper tape from the battery to every LED">Auto-route</button>
               <button type="button" class="el-clear" title="Remove all LEDs, the battery and routes">Clear</button>
             </span>
             <span class="el-group el-view-group">
@@ -93,8 +86,6 @@ export class ElectronicsModal {
             <p class="el-legend">
               <span class="el-key el-key-led">● LED</span>
               <span class="el-key el-key-batt">▮ Battery</span>
-              <span class="el-key el-key-pwr">▬ PWR</span>
-              <span class="el-key el-key-gnd">▬ GND</span>
             </p>
             <span class="sim-status el-status"></span>
           </div>
@@ -111,7 +102,6 @@ export class ElectronicsModal {
       btn.addEventListener("click", () => this.selectTool(tool));
       this.toolButtons.set(tool, btn);
     }
-    this.overlay.querySelector(".el-route")!.addEventListener("click", () => this.autoRoute());
     this.overlay.querySelector(".el-clear")!.addEventListener("click", () => this.clear());
     this.overlay.querySelector(".el-zoom-in")!.addEventListener("click", () => this.zoomBy(1.25));
     this.overlay.querySelector(".el-zoom-out")!.addEventListener("click", () => this.zoomBy(0.8));
@@ -156,16 +146,9 @@ export class ElectronicsModal {
     this.gaps = fold ? gapGraph(fold, this.faces).gaps : [];
     this.points = fold ? flatPoints(fold) : [];
     this.circuit = { leds: [], battery: null };
-    this.routed = null;
     this.computeBounds();
     this.fitView();
     this.syncButtons();
-    if (!this.overlay.hidden) this.render();
-  }
-
-  /** Take planned routes from the controller and redraw */
-  setPreview(routed: RoutedCircuit | null): void {
-    this.routed = routed;
     if (!this.overlay.hidden) this.render();
   }
 
@@ -190,21 +173,13 @@ export class ElectronicsModal {
 
   private clear(): void {
     this.circuit = { leds: [], battery: null };
-    this.routed = null;
     this.syncButtons();
-    this.emit();
-  }
-
-  /** Auto-route: force a re-plan */
-  private autoRoute(): void {
     this.emit();
   }
 
   /** Sync active state on toggle buttons */
   private syncButtons(): void {
-    // active whenever there is a circuit to route
-    const live = this.circuit.battery != null && this.circuit.leds.length > 0;
-    this.overlay.querySelector(".el-route")!.classList.toggle("is-active", live);
+    for (const [t, btn] of this.toolButtons) btn.classList.toggle("is-active", t === this.tool);
   }
 
   private onCanvasClick(e: MouseEvent): void {
@@ -372,35 +347,18 @@ export class ElectronicsModal {
       const d = "M " + t.ring.map((p, k) => (k === 0 ? "" : "L ") + ptStr(this.tp(p))).join(" ") + " Z";
       parts.push(`<path d="${d}" class="el-tile" />`);
     }
-    // Copper as ribbons with bend wedges so corners have no notch, under the markers once routed.
-    // One path per net, since the tape is semi-transparent and overlaps would darken junctions.
-    const tapeByNet = new Map<string, string[]>();
-    for (const tr of this.showRoutes ? this.routed?.traces ?? [] : []) {
-      const polys = tapeRibbon(tr.points, this.tapeW());
-      if (polys.length === 0) continue;
-      const ds = tapeByNet.get(tr.net) ?? [];
-      for (const q of polys) {
-        ds.push("M " + q.map((p, k) => (k === 0 ? "" : "L ") + ptStr(this.tp(p))).join(" ") + " Z");
-      }
-      tapeByNet.set(tr.net, ds);
-    }
-    for (const [net, ds] of tapeByNet) {
-      parts.push(`<path d="${ds.join(" ")}" class="el-tape el-tape-${net}" />`);
-    }
-    // LED: PWR pad toward face a, GND toward face b, bridged by the chip. Router lists unreachable LEDs by index.
-    const unreachable = new Set(this.routed?.unreachable ?? []);
-    this.circuit.leds.forEach((led, i) => {
+    // LED: PWR pad toward face a, GND toward face b, an LED whose gap is gone is drawn as an orphan
+    this.circuit.leds.forEach((led) => {
       const gap = gapForLed(this.gaps, led);
       if (!gap) return;
-      const orphan = unreachable.has(i);
+      const orphan = false;
       const mid = gap.point;
-      // router may reverse an LED to save a crossing, so take pads from its result once routed
-      const pads = this.routed?.ledPads?.[i];
-      const pwrLeg = pads ? pads.pwr : gap.faceA === led.a ? gap.legA : gap.legB;
-      const gndLeg = pads ? pads.gnd : gap.faceA === led.a ? gap.legB : gap.legA;
+      // polarity follows the LED's a face, chosen by how the author places it
+      const pwrLeg = gap.faceA === led.a ? gap.legA : gap.legB;
+      const gndLeg = gap.faceA === led.a ? gap.legB : gap.legA;
       const r = this.markerR();
       const rPad = r * 0.62;
-      // pads at the pinched legs where the router lands copper, degenerate pinch straddles the hinge normal
+      // pads at the pinched legs, degenerate pinch straddles the hinge normal
       let pwrPt = pwrLeg, gndPt = gndLeg;
       if (Math.hypot(pwrLeg.x - gndLeg.x, pwrLeg.y - gndLeg.y) < 1e-6) {
         const [e0, e1] = gap.ends; // perpendicular to the shared edge
@@ -425,7 +383,7 @@ export class ElectronicsModal {
     if (this.circuit.battery) {
       const f = this.faces[this.circuit.battery.face];
       if (f) {
-        const term = this.routed?.terminals ?? this.defaultTerminals(f.centroid);
+        const term = this.defaultTerminals(f.centroid);
         const rSq = this.markerR() * 0.95;
         const sq = (p: Vec2, cls: string, sign: string): void => {
           const c = this.tp(p);
@@ -447,12 +405,7 @@ export class ElectronicsModal {
     return this.diag() * 0.012;
   }
 
-  /** Tape width, shared with the SVG copper layer via tapeWidthForDiag so preview matches the cut */
-  private tapeW(): number {
-    return tapeWidthForDiag(this.diag());
-  }
-
-  /** Battery terminals before routing: either side of the centre */
+  /** Battery terminals either side of its centre */
   private defaultTerminals(c: Vec2): { pwr: Vec2; gnd: Vec2 } {
     const h = this.markerR() * 1.5;
     return { pwr: { x: c.x + h, y: c.y }, gnd: { x: c.x - h, y: c.y } };
@@ -465,10 +418,8 @@ export class ElectronicsModal {
   private renderStatus(): void {
     const n = this.circuit.leds.length;
     const batt = this.circuit.battery ? "battery set" : "no battery";
-    const orphans = this.routed?.unreachable?.length ?? 0;
     let msg = `${n} LED${n === 1 ? "" : "s"} · ${batt}`;
-    if (!this.circuit.battery && n > 0) msg += " · add a battery to route";
-    else if (orphans > 0) msg += ` · ${orphans} unreachable`;
+    if (!this.circuit.battery && n > 0) msg += " · add a battery";
     this.statusEl.textContent = msg;
   }
 }

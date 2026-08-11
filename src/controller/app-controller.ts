@@ -17,7 +17,6 @@ import {
 import { resolveSimScene } from "../services/sim-scene-service.js";
 import { resolveSvgExport } from "../services/svg-export-service.js";
 import { resolveStlExport } from "../services/stl-export-service.js";
-import { resolveRoutedCircuit } from "../services/electronics-service.js";
 import { DEFAULT_PRINT_SIZE } from "../model/stl-export.js";
 import { EMPTY_CIRCUIT, type Circuit } from "../model/electronics.js";
 import type { ConvertPanel } from "../view/convert-panel.js";
@@ -55,10 +54,10 @@ export class AppController {
     // store the sim gap slider so STL export uses the same tile gap
     this.sim.onGapChange((gap) => this.store.update({ simTileGap: gap }));
 
-    // SVG export uses the same source: black cut, blue score, red LED copper when a circuit exists
+    // SVG export uses the same source (black cut, blue score)
     this.exporter.setProvider(() => {
-      const { model, viewerShown, circuit } = this.store.getState();
-      return resolveSvgExport(model, viewerShown, circuit);
+      const { model, viewerShown } = this.store.getState();
+      return resolveSvgExport(model, viewerShown);
     });
     // STL export of printed tiles: height from the menu, gap from simTileGap, DEFAULT_PRINT_SIZE gives mm
     this.exporter.setStlProvider((heightUnits, maxSubdiv, printSizeMm) => {
@@ -96,15 +95,12 @@ export class AppController {
     this.sim.setEnabled(!!simObject && canSimulate(simObject));
     // Export is available for any displayed FKLD/FOLD pattern (even non-simulable ones).
     this.exporter.setEnabled(!!simObject);
-    // Electronics: place LEDs on any shown flat pattern and feed it the planned routes
+    // Electronics: place LEDs and battery on any shown flat pattern. No auto-router, nothing pushed back
     this.electronics.setEnabled(!!simObject);
     this.electronics.setPattern(simObject);
-    this.electronics.setPreview(
-      simObject ? resolveRoutedCircuit(m, state.viewerShown, state.circuit ?? EMPTY_CIRCUIT) : null,
-    );
   }
 
-  /** Store the authored LED circuit, the render re-plans and previews it */
+  /** Store the authored LED circuit, the render redraws it */
   updateCircuit(circuit: Circuit): void {
     this.store.update({ circuit });
   }
