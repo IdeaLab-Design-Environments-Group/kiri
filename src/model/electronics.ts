@@ -68,6 +68,8 @@ export interface RoutedCircuit {
   batteryPoint: Vec2 | null;
   /** Battery terminal pads in flat mm, PWR (+) and GND (−). Each net's tape leaves its own. */
   terminals: { pwr: Vec2; gnd: Vec2 } | null;
+  /** Each LED's pads as the router assigned them, aligned with circuit.leds. Views must read polarity here. */
+  ledPads: { pwr: Vec2; gnd: Vec2 }[];
   traces: Trace2D[];
   /** Indices into `circuit.leds` the planner could not connect to the battery. */
   unreachable: number[];

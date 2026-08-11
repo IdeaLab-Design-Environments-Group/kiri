@@ -395,9 +395,10 @@ export class ElectronicsModal {
       if (!gap) return;
       const orphan = unreachable.has(i);
       const mid = gap.point;
-      // PWR follows the LED's `a` face, GND its `b` face.
-      const pwrLeg = gap.faceA === led.a ? gap.legA : gap.legB;
-      const gndLeg = gap.faceA === led.a ? gap.legB : gap.legA;
+      // router may reverse an LED to save a crossing, so take pads from its result once routed
+      const pads = this.routed?.ledPads?.[i];
+      const pwrLeg = pads ? pads.pwr : gap.faceA === led.a ? gap.legA : gap.legB;
+      const gndLeg = pads ? pads.gnd : gap.faceA === led.a ? gap.legB : gap.legA;
       const r = this.markerR();
       const rPad = r * 0.62;
       // pads at the pinched legs where the router lands copper, degenerate pinch straddles the hinge normal

@@ -19,6 +19,7 @@ import {
   gapForLed,
   gapGraph,
   segInsidePolygon,
+  segsProperlyIntersect,
   tapeWidthForDiag,
   tilePolys,
 } from "./electronics.js";
@@ -60,8 +61,52 @@ function placeLeds(graph: GapGraph, leds: Led[], faceCount: number, unreachable:
   return placed;
 }
 
-/** Plan copper routes for circuit over the flat pattern */
+/**
+ * Plan copper routes for circuit. LED polarity is free to choose, so after one routing each LED is
+ * reversed in turn and kept if crossings drop. Greedy, N+1 routings, never strands an LED.
+ */
 export function planRoutes(fold: FoldFile, circuit: Circuit): RoutedCircuit {
+  let bestLeds = circuit.leds;
+  let best = planWith(fold, circuit.battery, bestLeds);
+  if (circuit.battery == null || bestLeds.length === 0) return best;
+
+  let bestCross = countNetCrossings(best.traces);
+  let bestStranded = best.unreachable.length;
+  for (let i = 0; i < bestLeds.length; i++) {
+    const trial = bestLeds.map((l, k) => (k === i ? { a: l.b, b: l.a } : l));
+    const cand = planWith(fold, circuit.battery, trial);
+    const cross = countNetCrossings(cand.traces);
+    if (cand.unreachable.length <= bestStranded && cross < bestCross) {
+      best = cand;
+      bestLeds = trial;
+      bestCross = cross;
+      bestStranded = cand.unreachable.length;
+    }
+  }
+  return best;
+}
+
+/** Number of PWR/GND tape crossings */
+function countNetCrossings(traces: Trace2D[]): number {
+  const segs = (net: "pwr" | "gnd"): [Vec2, Vec2][] => {
+    const out: [Vec2, Vec2][] = [];
+    for (const t of traces) {
+      if (t.net !== net) continue;
+      for (let i = 1; i < t.points.length; i++) out.push([t.points[i - 1]!, t.points[i]!]);
+    }
+    return out;
+  };
+  const pwr = segs("pwr"), gnd = segs("gnd");
+  let n = 0;
+  for (const [a, b] of pwr) {
+    for (const [c, d] of gnd) if (segsProperlyIntersect(a, b, c, d)) n++;
+  }
+  return n;
+}
+
+/** One routing pass with fixed LED orientations */
+function planWith(fold: FoldFile, battery: Circuit["battery"], leds: Led[]): RoutedCircuit {
+  const circuit: Circuit = { leds, battery };
   const faces = flatFaces(fold);
   const gaps = gapGraph(fold, faces);
   const graph = cornerRouteGraph(fold, faces);
@@ -75,6 +120,16 @@ export function planRoutes(fold: FoldFile, circuit: Circuit): RoutedCircuit {
     const gap = gapForLed(gaps.gaps, led);
     return gap ? gap.point : { x: 0, y: 0 };
   });
+  // pads for this orientation, so the view shows the +/− the copper lands on
+  const ledPads = circuit.leds.map((led) => {
+    const gap = gapForLed(gaps.gaps, led);
+    if (!gap) return { pwr: { x: 0, y: 0 }, gnd: { x: 0, y: 0 } };
+    const aIsFaceA = gap.faceA === led.a;
+    return {
+      pwr: aIsFaceA ? gap.legA : gap.legB,
+      gnd: aIsFaceA ? gap.legB : gap.legA,
+    };
+  });
   const batteryFace = circuit.battery && circuit.battery.face >= 0 && circuit.battery.face < faces.length
     ? circuit.battery.face
     : null;
@@ -84,7 +139,7 @@ export function planRoutes(fold: FoldFile, circuit: Circuit): RoutedCircuit {
   const unreachable: number[] = [];
   const placed = placeLeds(gaps, circuit.leds, faces.length, unreachable);
   if (batteryFace == null || placed.length === 0) {
-    return { ledPoints, batteryPoint, terminals: null, traces, unreachable };
+    return { ledPoints, ledPads, batteryPoint, terminals: null, traces, unreachable };
   }
 
   // Battery node links to every ring node on its own tile, corners and edge midpoints.
@@ -100,7 +155,7 @@ export function planRoutes(fold: FoldFile, circuit: Circuit): RoutedCircuit {
 
   const terminals = batteryTerminals(batteryPoint!, placed, graph, batteryFace, diag);
   planTwoNet(graph, batteryNode, terminals, placed, tiles, diag, traces, unreachable);
-  return { ledPoints, batteryPoint, terminals, traces, unreachable };
+  return { ledPoints, ledPads, batteryPoint, terminals, traces, unreachable };
 }
 
 /** Battery +/− pads, offset either side of the centre across the direction the wiring heads */
