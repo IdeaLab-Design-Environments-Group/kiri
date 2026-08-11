@@ -253,9 +253,17 @@ export function planRoutes(
     // PWR routes first, GND pays a toll on PWR's waypoints to go round the other way
     const pwr = railPts("pwr", dirPwr, new Map());
     const gnd = railPts("gnd", dirGnd, pwr.used);
+    /** Pads this net must reach, the only valid branch ends */
+    const padsOf = (fl: boolean[], net: "pwr" | "gnd"): Vec2[] =>
+      order.map((oi, i) => {
+        const t = targets[oi]!;
+        const swap = net === "pwr" ? fl[i]! : !fl[i]!;
+        return swap ? t.legs[1] : t.legs[0];
+      });
+
     const finish = (): Trace2D[] => [
-      ...asTree(dedupe(dodgeChips(pwr.pts, targets, onBody)), "pwr", term.pwr),
-      ...asTree(dedupe(dodgeChips(gnd.pts, targets, onBody)), "gnd", term.gnd),
+      ...asTree(dedupe(dodgeChips(pwr.pts, targets, onBody)), "pwr", term.pwr, padsOf(f, "pwr")),
+      ...asTree(dedupe(dodgeChips(gnd.pts, targets, onBody)), "gnd", term.gnd, padsOf(f, "gnd")),
     ];
     return finish();
   };
@@ -335,26 +343,57 @@ export function planRoutes(
 }
 
 /** Turn a net's walk into tape to lay: drop retraced segments and split the tree into long chains. */
-function asTree(pts: Vec2[], net: "pwr" | "gnd", first: Vec2): Trace2D[] {
+function asTree(pts: Vec2[], net: "pwr" | "gnd", first: Vec2, required: Vec2[]): Trace2D[] {
   if (pts.length < 2) return [{ pts, net }];
 
   const nodes = new Map<string, Vec2>();
-  const adj = new Map<string, Set<string>>();
-  const link = (a: Vec2, b: Vec2): void => {
+  const edges = new Map<string, { a: string; b: string; w: number }>();
+  for (let i = 1; i < pts.length; i++) {
+    const a = pts[i - 1]!, b = pts[i]!;
     const ka = ptKey(a), kb = ptKey(b);
-    if (ka === kb) return;
+    if (ka === kb) continue;
     nodes.set(ka, a);
     nodes.set(kb, b);
-    if (!adj.has(ka)) adj.set(ka, new Set());
-    if (!adj.has(kb)) adj.set(kb, new Set());
-    adj.get(ka)!.add(kb); // a Set, so a segment walked twice is stored once
-    adj.get(kb)!.add(ka);
-  };
-  for (let i = 1; i < pts.length; i++) link(pts[i - 1]!, pts[i]!);
+    // Keyed, so a segment walked twice is stored once.
+    edges.set(chordKey(a, b), { a: ka, b: kb, w: Math.sqrt(dist2(a, b)) });
+  }
+  if (!edges.size) return [{ pts, net }];
 
-  // walk chains from degree-1 ends so each covers a whole branch
+  // spanning tree, shortest edges first, drops cycles so each pad has one path
+  const parent = new Map<string, string>();
+  const find = (k: string): string => {
+    let r = k;
+    while (parent.get(r) !== r) r = parent.get(r)!;
+    while (parent.get(k) !== r) { const nxt = parent.get(k)!; parent.set(k, r); k = nxt; }
+    return r;
+  };
+  for (const k of nodes.keys()) parent.set(k, k);
+
+  const adj = new Map<string, Set<string>>();
+  for (const k of nodes.keys()) adj.set(k, new Set());
+  const sorted = [...edges.values()].sort((x, y) => x.w - y.w || (x.a < y.a ? -1 : 1));
+  for (const e of sorted) {
+    const ra = find(e.a), rb = find(e.b);
+    if (ra === rb) continue; // would close a loop: that is the double connection
+    parent.set(ra, rb);
+    adj.get(e.a)!.add(e.b);
+    adj.get(e.b)!.add(e.a);
+  }
+
+  // prune dead ends that are not pads or the terminal
+  const keep = new Set(required.map(ptKey));
+  keep.add(ptKey(first));
+  for (;;) {
+    const dead = [...adj.keys()].filter((k) => adj.get(k)!.size === 1 && !keep.has(k));
+    if (!dead.length) break;
+    for (const k of dead) {
+      for (const n of adj.get(k)!) adj.get(n)!.delete(k);
+      adj.get(k)!.clear();
+    }
+  }
+
+  // longest runs from this net's terminal
   const out: Trace2D[] = [];
-  // battery terminal first, so the supply strip is one run from it
   const firstKey = ptKey(first);
   const starts = [...adj.keys()].sort((a, b) => {
     if (a === firstKey) return -1;
