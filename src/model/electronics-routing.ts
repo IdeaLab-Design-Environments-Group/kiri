@@ -237,7 +237,7 @@ export function planRoutes(
         const t = targets[order[i]!]!;
         const blocked = new Set(occupied);
         blocked.delete(ptKey(t.hinge));
-        // toll the other net's route and this net's own so far, so it does not double back
+        // toll the other net's route and this net's own so far, so neither doubles back
         const toll = new Map(avoid);
         for (const [k, v] of used) toll.set(k, (toll.get(k) ?? 0) + v);
         for (const p of corridorPath(corridor, fromFace, face, blocked, toll)) {
@@ -254,8 +254,8 @@ export function planRoutes(
     const pwr = railPts("pwr", dirPwr, new Map());
     const gnd = railPts("gnd", dirGnd, pwr.used);
     const finish = (): Trace2D[] => [
-      { pts: dedupe(dodgeChips(pwr.pts, targets, onBody)), net: "pwr" },
-      { pts: dedupe(dodgeChips(gnd.pts, targets, onBody)), net: "gnd" },
+      ...asTree(dedupe(dodgeChips(pwr.pts, targets, onBody)), "pwr", term.pwr),
+      ...asTree(dedupe(dodgeChips(gnd.pts, targets, onBody)), "gnd", term.gnd),
     ];
     return finish();
   };
@@ -332,6 +332,52 @@ export function planRoutes(
   }
 
   return { traces: best, pads, unreachable };
+}
+
+/** Turn a net's walk into tape to lay: drop retraced segments and split the tree into long chains. */
+function asTree(pts: Vec2[], net: "pwr" | "gnd", first: Vec2): Trace2D[] {
+  if (pts.length < 2) return [{ pts, net }];
+
+  const nodes = new Map<string, Vec2>();
+  const adj = new Map<string, Set<string>>();
+  const link = (a: Vec2, b: Vec2): void => {
+    const ka = ptKey(a), kb = ptKey(b);
+    if (ka === kb) return;
+    nodes.set(ka, a);
+    nodes.set(kb, b);
+    if (!adj.has(ka)) adj.set(ka, new Set());
+    if (!adj.has(kb)) adj.set(kb, new Set());
+    adj.get(ka)!.add(kb); // a Set, so a segment walked twice is stored once
+    adj.get(kb)!.add(ka);
+  };
+  for (let i = 1; i < pts.length; i++) link(pts[i - 1]!, pts[i]!);
+
+  // walk chains from degree-1 ends so each covers a whole branch
+  const out: Trace2D[] = [];
+  // battery terminal first, so the supply strip is one run from it
+  const firstKey = ptKey(first);
+  const starts = [...adj.keys()].sort((a, b) => {
+    if (a === firstKey) return -1;
+    if (b === firstKey) return 1;
+    return (adj.get(a)!.size - adj.get(b)!.size) || (a < b ? -1 : 1);
+  });
+  for (const from of starts) {
+    while (adj.get(from)!.size) {
+      const chain: Vec2[] = [nodes.get(from)!];
+      let at = from;
+      for (;;) {
+        const next = adj.get(at)!.values().next();
+        if (next.done) break;
+        const to = next.value;
+        adj.get(at)!.delete(to);
+        adj.get(to)!.delete(at);
+        chain.push(nodes.get(to)!);
+        at = to;
+      }
+      if (chain.length >= 2) out.push({ pts: chain, net });
+    }
+  }
+  return out.length ? out : [{ pts, net }];
 }
 
 /** Binary min-heap keyed by string, for the corridor search */
