@@ -1,6 +1,6 @@
 /**
  * Electronics modal: place LEDs across gaps and the battery on a tile, emit the Circuit via onEdit.
- * Draws component positions only, no router, so copper is laid by hand. Flat-pattern mm throughout.
+ * Records component positions only, conductors are laid by hand. Flat-pattern mm throughout.
  */
 import {
   type Circuit,
