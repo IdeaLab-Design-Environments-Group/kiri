@@ -43,7 +43,8 @@ export class ElectronicsModal {
   private bounds = { minX: 0, minY: 0, maxX: 0, maxY: 0 };
   private circuit: Circuit = { leds: [], battery: null };
   private routed: RoutedCircuit | null = null;
-  private showRoutes = false; // copper tape is drawn only after the user hits "Auto-route"
+  // copper shows as soon as there is something to route, Auto-route only forces a re-plan
+  private showRoutes = true;
 
   // pan/zoom: content is the full pattern box, view the visible window into it
   private content = { w: 1, h: 1 };
@@ -156,7 +157,6 @@ export class ElectronicsModal {
     this.points = fold ? flatPoints(fold) : [];
     this.circuit = { leds: [], battery: null };
     this.routed = null;
-    this.showRoutes = false;
     this.computeBounds();
     this.fitView();
     this.syncButtons();
@@ -191,21 +191,20 @@ export class ElectronicsModal {
   private clear(): void {
     this.circuit = { leds: [], battery: null };
     this.routed = null;
-    this.showRoutes = false;
     this.syncButtons();
     this.emit();
   }
 
-  /** Auto-route: show copper for the current battery and LEDs */
+  /** Auto-route: force a re-plan */
   private autoRoute(): void {
-    this.showRoutes = true;
-    this.syncButtons();
-    this.emit(); // controller re-plans and pushes a fresh preview, which we now draw
+    this.emit();
   }
 
   /** Sync active state on toggle buttons */
   private syncButtons(): void {
-    this.overlay.querySelector(".el-route")!.classList.toggle("is-active", this.showRoutes);
+    // active whenever there is a circuit to route
+    const live = this.circuit.battery != null && this.circuit.leds.length > 0;
+    this.overlay.querySelector(".el-route")!.classList.toggle("is-active", live);
   }
 
   private onCanvasClick(e: MouseEvent): void {

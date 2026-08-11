@@ -80,14 +80,10 @@ export function planRoutesFreeform(
 
   const diag = boundsDiagonal(faces.flatMap((f) => f.poly));
   const terminals = terminalsFor(batteryPoint!, legs, diag);
-  const keepOuts = keepOutsFor(fold, gaps, legs);
-  // terminal axis, roughly across the pads. Each net steps off the pad line to its own side
-  const axis = unit(terminals.pwr.x - terminals.gnd.x, terminals.pwr.y - terminals.gnd.y);
-  // Step far enough to clear the widest LED keep-out.
-  const lift = keepOuts.reduce((m, k) => Math.max(m, k.clear ?? 0), 0) * 1.6;
+  const keepOuts = keepOutsFor(fold, legs);
 
   // pick each LED's PWR leg, cheap enough to enumerate at realistic counts
-  const make = (rev: boolean[]) => build(rev, legs, terminals, style, keepOuts, axis, lift);
+  const make = (rev: boolean[]) => build(rev, legs, terminals, style, keepOuts);
   const best = legs.length <= exhaustiveUpTo
     ? bestOf(enumerateAssignments(legs.length), make)
     : bestOf(greedyAssignments(legs.length, (rev) => score(make(rev))), make);
@@ -116,6 +112,39 @@ function terminalsFor(centre: Vec2, legs: { a: Vec2; b: Vec2 }[], diag: number):
     pwr: { x: centre.x + ax * half, y: centre.y + ay * half },
     gnd: { x: centre.x - ax * half, y: centre.y - ay * half },
   };
+}
+
+/** Keep-outs: crossing an LED body, a cut (C) or the silhouette (B). Folds (M/V) are allowed. */
+function keepOutsFor(fold: FoldFile, legs: { a: Vec2; b: Vec2 }[]): KeepOut[] {
+  const out: KeepOut[] = [];
+  for (const l of legs) out.push({ seg: [l.a, l.b] });
+  const pts = flatPoints(fold);
+  const ev = fold.edges_vertices ?? [];
+  const ea = (fold.edges_assignment as string[] | undefined) ?? [];
+  for (let i = 0; i < ev.length; i++) {
+    const role = ea[i] ?? "B";
+    if (role !== "C" && role !== "B") continue;
+    const a = pts[ev[i]?.[0] ?? -1], b = pts[ev[i]?.[1] ?? -1];
+    if (a && b) out.push({ seg: [a, b] });
+  }
+  return out;
+}
+
+/** Whether straight a-b violates any keep-out. */
+function blocked(a: Vec2, b: Vec2, keepOuts: KeepOut[]): boolean {
+  for (const k of keepOuts) {
+    if (k.seg && properCross(a, b, k.seg[0], k.seg[1])) return true;
+    if (k.at && k.clear != null && distToSeg(k.at, a, b) < k.clear) return true;
+  }
+  return false;
+}
+
+function distToSeg(p: Vec2, a: Vec2, b: Vec2): number {
+  const dx = b.x - a.x, dy = b.y - a.y;
+  const l2 = dx * dx + dy * dy;
+  let t = l2 > 0 ? ((p.x - a.x) * dx + (p.y - a.y) * dy) / l2 : 0;
+  t = Math.max(0, Math.min(1, t));
+  return Math.hypot(p.x - (a.x + dx * t), p.y - (a.y + dy * t));
 }
 
 /** Cost multiplier for a run that still violates a keep-out after detours. */
@@ -158,80 +187,14 @@ function build(
   terminals: { pwr: Vec2; gnd: Vec2 },
   style: RouteStyle,
   keepOuts: KeepOut[],
-  axis: Vec2,
-  lift: number,
 ): Built {
   const pwrPads = legs.map((l, s) => (rev[s] ? l.b : l.a));
   const gndPads = legs.map((l, s) => (rev[s] ? l.a : l.b));
   const traces: Trace2D[] = [
-    ...netRuns(terminals.pwr, pwrPads, style, keepOuts, axis, +lift).map((points) => ({ net: "pwr" as const, points })),
-    ...netRuns(terminals.gnd, gndPads, style, keepOuts, axis, -lift).map((points) => ({ net: "gnd" as const, points })),
+    ...runsFor(terminals.pwr, pwrPads, style, keepOuts).map((points) => ({ net: "pwr" as const, points })),
+    ...runsFor(terminals.gnd, gndPads, style, keepOuts).map((points) => ({ net: "gnd" as const, points })),
   ];
   return { rev, traces };
-}
-
-/** One net: a stub off each pad to its side of the hinge line, then a tree over the lifted points. */
-function netRuns(
-  terminal: Vec2,
-  pads: Vec2[],
-  style: RouteStyle,
-  keepOuts: KeepOut[],
-  axis: Vec2,
-  lift: number,
-): Vec2[][] {
-  if (pads.length === 0) return [];
-  const lifted = pads.map((p) => ({ x: p.x + axis.x * lift, y: p.y + axis.y * lift }));
-  const runs = runsFor(terminal, lifted, style, keepOuts);
-  // drop each lifted point onto its pad, a short perpendicular stub
-  pads.forEach((p, i) => runs.push([lifted[i]!, p]));
-  return runs;
-}
-
-function unit(x: number, y: number): Vec2 {
-  const l = Math.hypot(x, y);
-  return l < 1e-12 ? { x: 0, y: 1 } : { x: x / l, y: y / l };
-}
-
-/**
- * Keep-outs: over an LED, across a cut (C), across the silhouette (B). Folds (M/V) are allowed,
- * creasing costs durability only.
- */
-function keepOutsFor(
-  fold: FoldFile,
-  gaps: ReturnType<typeof gapGraph>["gaps"],
-  legs: { a: Vec2; b: Vec2 }[],
-): KeepOut[] {
-  const out: KeepOut[] = [];
-  // copper may not cross the pad-to-pad LED body, endpoint touches pass so pads stay reachable
-  for (const l of legs) out.push({ seg: [l.a, l.b] });
-  const pts = flatPoints(fold);
-  const ev = fold.edges_vertices ?? [];
-  const ea = (fold.edges_assignment as string[] | undefined) ?? [];
-  for (let i = 0; i < ev.length; i++) {
-    const role = ea[i] ?? "B";
-    if (role !== "C" && role !== "B") continue;
-    const a = pts[ev[i]?.[0] ?? -1], b = pts[ev[i]?.[1] ?? -1];
-    if (a && b) out.push({ seg: [a, b] });
-  }
-  void gaps;
-  return out;
-}
-
-/** Whether straight a-b violates any keep-out. */
-function blocked(a: Vec2, b: Vec2, keepOuts: KeepOut[]): boolean {
-  for (const k of keepOuts) {
-    if (k.seg && properCross(a, b, k.seg[0], k.seg[1])) return true;
-    if (k.at && k.clear != null && distToSeg(k.at, a, b) < k.clear) return true;
-  }
-  return false;
-}
-
-function distToSeg(p: Vec2, a: Vec2, b: Vec2): number {
-  const dx = b.x - a.x, dy = b.y - a.y;
-  const l2 = dx * dx + dy * dy;
-  let t = l2 > 0 ? ((p.x - a.x) * dx + (p.y - a.y) * dy) / l2 : 0;
-  t = Math.max(0, Math.min(1, t));
-  return Math.hypot(p.x - (a.x + dx * t), p.y - (a.y + dy * t));
 }
 
 /** One net's copper: radial fan or Euclidean MST, both planar. */
