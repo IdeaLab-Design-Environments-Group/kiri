@@ -1,5 +1,5 @@
 /** Routed LED circuit for the shown pattern (viewer model, else loaded model). Pure. */
-import { planRoutes } from "../model/electronics-routing.js";
+import { planRoutesFreeform } from "../model/electronics-field-routing.js";
 import type { Circuit, RoutedCircuit } from "../model/electronics.js";
 import type { LoadedModel } from "../model/fold-file.js";
 import type { ShownModel } from "./sim-scene-service.js";
@@ -20,5 +20,5 @@ export function resolveRoutedCircuit(
 ): RoutedCircuit | null {
   const src = resolveElectronicsTarget(model, shown);
   if (!src) return null;
-  return planRoutes(src.object, circuit);
+  return planRoutesFreeform(src.object, circuit);
 }

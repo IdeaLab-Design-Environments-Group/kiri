@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { planRoutesFreeform } from "../../../src/model/electronics-field-routing.js";
 import { type Circuit, type Vec2, gapGraph, segsProperlyIntersect } from "../../../src/model/electronics.js";
 import type { FoldFile } from "../../../src/model/fold-file.js";
@@ -22,6 +24,11 @@ function block2x2(): FoldFile {
   };
 }
 const circuit = (over: Partial<Circuit>): Circuit => ({ leds: [], battery: null, ...over });
+
+/** Bundled models are irregular enough to exercise keep-outs, the toy grids satisfy them by construction. */
+function loadExample(name: string): FoldFile {
+  return JSON.parse(readFileSync(fileURLToPath(new URL(`../../../public/examples/${name}`, import.meta.url)), "utf8"));
+}
 const allLeds = (f: FoldFile) =>
   gapGraph(f).gaps.map((g) => ({ a: Math.min(g.faceA, g.faceB), b: Math.max(g.faceA, g.faceB) }));
 
@@ -118,6 +125,49 @@ describe("model/electronics-field-routing: unrestricted router", () => {
     const straddles = (same(pads.pwr, gap.legA) && same(pads.gnd, gap.legB)) ||
       (same(pads.pwr, gap.legB) && same(pads.gnd, gap.legA));
     expect(straddles).toBe(true);
+  });
+
+  it("never runs over an LED, on a model where that takes work", () => {
+    // over the LED = crossing its pad-to-pad segment (a radius would block landing), puffin 1 off, 0 on
+    const fold = loadExample("puffin.fkld");
+    const gaps = gapGraph(fold).gaps.slice(0, 12);
+    const leds = gaps.map((g) => ({ a: Math.min(g.faceA, g.faceB), b: Math.max(g.faceA, g.faceB) }));
+    const r = planRoutesFreeform(fold, circuit({ battery: { face: 0 }, leds }));
+    let over = 0;
+    for (const t of r.traces) {
+      for (let i = 1; i < t.points.length; i++) {
+        for (const g of gaps) {
+          if (segsProperlyIntersect(t.points[i - 1]!, t.points[i]!, g.legA, g.legB)) over++;
+        }
+      }
+    }
+    expect(over).toBe(0);
+  });
+
+  it("never runs across a cut line or off the sheet", () => {
+    // tape over C is severed, past B is no sheet, hinges stay crossable. puffin: 16 off, 0 on
+    const fold = loadExample("puffin.fkld");
+    const gaps = gapGraph(fold).gaps.slice(0, 12);
+    const leds = gaps.map((g) => ({ a: Math.min(g.faceA, g.faceB), b: Math.max(g.faceA, g.faceB) }));
+    const r = planRoutesFreeform(fold, circuit({ battery: { face: 0 }, leds }));
+
+    const pts = (fold.vertices_coords ?? []).map((c) => ({ x: Number(c[0]) || 0, y: Number(c[1]) || 0 }));
+    const roles = (fold.edges_assignment as string[] | undefined) ?? [];
+    const cuts = (fold.edges_vertices ?? [])
+      .map((e, i) => ({ e, role: roles[i] ?? "B" }))
+      .filter((x) => x.role === "C" || x.role === "B")
+      .map((x) => [pts[x.e[0]!]!, pts[x.e[1]!]!] as const)
+      .filter(([a, b]) => a && b);
+
+    let across = 0;
+    for (const t of r.traces) {
+      for (let i = 1; i < t.points.length; i++) {
+        for (const [ca, cb] of cuts) {
+          if (segsProperlyIntersect(t.points[i - 1]!, t.points[i]!, ca, cb)) across++;
+        }
+      }
+    }
+    expect(across).toBe(0);
   });
 
   it("is deterministic", () => {

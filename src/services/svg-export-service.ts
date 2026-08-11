@@ -1,6 +1,6 @@
 /** Picks the pattern the SVG export targets (viewer model, else loaded fold) and builds the payload. Pure. */
 import { buildFkldSvgExport, type SvgExportPayload } from "../model/fkld-svg-export.js";
-import { planRoutes } from "../model/electronics-routing.js";
+import { planRoutesFreeform } from "../model/electronics-field-routing.js";
 import type { Circuit } from "../model/electronics.js";
 import type { LoadedModel } from "../model/fold-file.js";
 import type { ShownModel } from "./sim-scene-service.js";
@@ -13,7 +13,7 @@ export function resolveSvgExport(
   const src = shown ?? (model?.kind === "fold" ? { object: model.object, name: model.name } : null);
   if (!src) return null;
   // with LEDs placed, add a routed copper layer aligned to cut/score
-  const copper = circuit && circuit.leds.length > 0 ? planRoutes(src.object, circuit).traces : [];
+  const copper = circuit && circuit.leds.length > 0 ? planRoutesFreeform(src.object, circuit).traces : [];
   return buildFkldSvgExport(src.object, baseName(src.name), copper);
 }
 

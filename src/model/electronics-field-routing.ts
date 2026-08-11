@@ -10,6 +10,7 @@ import {
   boundsDiagonal,
   dist2,
   flatFaces,
+  flatPoints,
   gapForLed,
   gapGraph,
   tapeWidthForDiag,
@@ -22,6 +23,15 @@ export type RouteStyle =
   | "fan"
   /** Euclidean MST over terminal and pads. Planar and much less copper. */
   | "mst";
+
+/** A place copper must not run. */
+interface KeepOut {
+  /** A segment copper may not cross, or */
+  seg?: [Vec2, Vec2];
+  /** a point copper must stay `clear` of. */
+  at?: Vec2;
+  clear?: number;
+}
 
 export interface FieldRouteOptions {
   style?: RouteStyle;
@@ -69,14 +79,18 @@ export function planRoutesFreeform(
   if (batteryFace == null || legs.length === 0) return empty(padsFor(legs.map(() => false)));
 
   const diag = boundsDiagonal(faces.flatMap((f) => f.poly));
-  const off = tapeWidthForDiag(diag) * 0.55;
   const terminals = terminalsFor(batteryPoint!, legs, diag);
+  const keepOuts = keepOutsFor(fold, gaps, legs);
+  // terminal axis, roughly across the pads. Each net steps off the pad line to its own side
+  const axis = unit(terminals.pwr.x - terminals.gnd.x, terminals.pwr.y - terminals.gnd.y);
+  // Step far enough to clear the widest LED keep-out.
+  const lift = keepOuts.reduce((m, k) => Math.max(m, k.clear ?? 0), 0) * 1.6;
 
   // pick each LED's PWR leg, cheap enough to enumerate at realistic counts
+  const make = (rev: boolean[]) => build(rev, legs, terminals, style, keepOuts, axis, lift);
   const best = legs.length <= exhaustiveUpTo
-    ? bestOf(enumerateAssignments(legs.length), (rev) => build(rev, legs, terminals, style, off))
-    : bestOf(greedyAssignments(legs.length, (rev) => score(build(rev, legs, terminals, style, off))),
-             (rev) => build(rev, legs, terminals, style, off));
+    ? bestOf(enumerateAssignments(legs.length), make)
+    : bestOf(greedyAssignments(legs.length, (rev) => score(make(rev))), make);
 
   return {
     ledPoints,
@@ -104,6 +118,38 @@ function terminalsFor(centre: Vec2, legs: { a: Vec2; b: Vec2 }[], diag: number):
   };
 }
 
+/** Cost multiplier for a run that still violates a keep-out after detours. */
+const BLOCKED_PENALTY = 1000;
+
+/**
+ * Run a to b around keep-outs. Pads are collinear with LEDs between them, so straight often fails.
+ * Tries one perpendicular bend each side at growing offsets, else straight (priced BLOCKED_PENALTY).
+ */
+function runAround(a: Vec2, b: Vec2, keepOuts: KeepOut[]): Vec2[] | null {
+  if (!blocked(a, b, keepOuts)) return [a, b];
+  const dx = b.x - a.x, dy = b.y - a.y;
+  const l = Math.hypot(dx, dy);
+  if (l < 1e-12) return null;
+  const nx = -dy / l, ny = dx / l;
+  // How far out we might need to go: the largest clearance any keep-out asks for.
+  const reach = keepOuts.reduce((m, k) => Math.max(m, k.clear ?? 0), 0) || l * 0.1;
+  const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+  for (const mult of [1.3, 2, 3, 4.5]) {
+    for (const side of [1, -1]) {
+      const w = { x: mid.x + nx * reach * mult * side, y: mid.y + ny * reach * mult * side };
+      if (!blocked(a, w, keepOuts) && !blocked(w, b, keepOuts)) return [a, w, b];
+    }
+  }
+  return null;
+}
+
+/** Length of a polyline. */
+function polyLen(pts: Vec2[]): number {
+  let l = 0;
+  for (let i = 1; i < pts.length; i++) l += dist2(pts[i - 1]!, pts[i]!);
+  return l;
+}
+
 interface Built { rev: boolean[]; traces: Trace2D[] }
 
 function build(
@@ -111,22 +157,87 @@ function build(
   legs: { a: Vec2; b: Vec2 }[],
   terminals: { pwr: Vec2; gnd: Vec2 },
   style: RouteStyle,
-  off: number,
+  keepOuts: KeepOut[],
+  axis: Vec2,
+  lift: number,
 ): Built {
   const pwrPads = legs.map((l, s) => (rev[s] ? l.b : l.a));
   const gndPads = legs.map((l, s) => (rev[s] ? l.a : l.b));
   const traces: Trace2D[] = [
-    ...runsFor(terminals.pwr, pwrPads, style).map((points) => ({ net: "pwr" as const, points })),
-    ...runsFor(terminals.gnd, gndPads, style).map((points) => ({ net: "gnd" as const, points })),
+    ...netRuns(terminals.pwr, pwrPads, style, keepOuts, axis, +lift).map((points) => ({ net: "pwr" as const, points })),
+    ...netRuns(terminals.gnd, gndPads, style, keepOuts, axis, -lift).map((points) => ({ net: "gnd" as const, points })),
   ];
-  void off;
   return { rev, traces };
 }
 
-/** One net's copper: radial fan or Euclidean MST, both planar. */
-function runsFor(terminal: Vec2, pads: Vec2[], style: RouteStyle): Vec2[][] {
+/** One net: a stub off each pad to its side of the hinge line, then a tree over the lifted points. */
+function netRuns(
+  terminal: Vec2,
+  pads: Vec2[],
+  style: RouteStyle,
+  keepOuts: KeepOut[],
+  axis: Vec2,
+  lift: number,
+): Vec2[][] {
   if (pads.length === 0) return [];
-  if (style === "fan") return pads.map((p) => [terminal, p]);
+  const lifted = pads.map((p) => ({ x: p.x + axis.x * lift, y: p.y + axis.y * lift }));
+  const runs = runsFor(terminal, lifted, style, keepOuts);
+  // drop each lifted point onto its pad, a short perpendicular stub
+  pads.forEach((p, i) => runs.push([lifted[i]!, p]));
+  return runs;
+}
+
+function unit(x: number, y: number): Vec2 {
+  const l = Math.hypot(x, y);
+  return l < 1e-12 ? { x: 0, y: 1 } : { x: x / l, y: y / l };
+}
+
+/**
+ * Keep-outs: over an LED, across a cut (C), across the silhouette (B). Folds (M/V) are allowed,
+ * creasing costs durability only.
+ */
+function keepOutsFor(
+  fold: FoldFile,
+  gaps: ReturnType<typeof gapGraph>["gaps"],
+  legs: { a: Vec2; b: Vec2 }[],
+): KeepOut[] {
+  const out: KeepOut[] = [];
+  // copper may not cross the pad-to-pad LED body, endpoint touches pass so pads stay reachable
+  for (const l of legs) out.push({ seg: [l.a, l.b] });
+  const pts = flatPoints(fold);
+  const ev = fold.edges_vertices ?? [];
+  const ea = (fold.edges_assignment as string[] | undefined) ?? [];
+  for (let i = 0; i < ev.length; i++) {
+    const role = ea[i] ?? "B";
+    if (role !== "C" && role !== "B") continue;
+    const a = pts[ev[i]?.[0] ?? -1], b = pts[ev[i]?.[1] ?? -1];
+    if (a && b) out.push({ seg: [a, b] });
+  }
+  void gaps;
+  return out;
+}
+
+/** Whether straight a-b violates any keep-out. */
+function blocked(a: Vec2, b: Vec2, keepOuts: KeepOut[]): boolean {
+  for (const k of keepOuts) {
+    if (k.seg && properCross(a, b, k.seg[0], k.seg[1])) return true;
+    if (k.at && k.clear != null && distToSeg(k.at, a, b) < k.clear) return true;
+  }
+  return false;
+}
+
+function distToSeg(p: Vec2, a: Vec2, b: Vec2): number {
+  const dx = b.x - a.x, dy = b.y - a.y;
+  const l2 = dx * dx + dy * dy;
+  let t = l2 > 0 ? ((p.x - a.x) * dx + (p.y - a.y) * dy) / l2 : 0;
+  t = Math.max(0, Math.min(1, t));
+  return Math.hypot(p.x - (a.x + dx * t), p.y - (a.y + dy * t));
+}
+
+/** One net's copper: radial fan or Euclidean MST, both planar. */
+function runsFor(terminal: Vec2, pads: Vec2[], style: RouteStyle, keepOuts: KeepOut[]): Vec2[][] {
+  if (pads.length === 0) return [];
+  if (style === "fan") return pads.map((p) => runAround(terminal, p, keepOuts) ?? [terminal, p]);
 
   // Prim over terminal and pads, a planar MST never self-crosses
   const nodes = [terminal, ...pads];
@@ -135,15 +246,28 @@ function runsFor(terminal: Vec2, pads: Vec2[], style: RouteStyle): Vec2[][] {
   const parent = new Array<number>(nodes.length).fill(-1);
   bestTo[0] = 0;
   const edges: Vec2[][] = [];
+  const runOf = new Map<string, Vec2[]>();
+  const runFor = (i: number, j: number): Vec2[] => {
+    const key = `${i}_${j}`;
+    const hit = runOf.get(key);
+    if (hit) return hit;
+    const r = runAround(nodes[i]!, nodes[j]!, keepOuts) ?? [nodes[i]!, nodes[j]!];
+    runOf.set(key, r);
+    return r;
+  };
   for (let k = 0; k < nodes.length; k++) {
     let u = -1, du = Infinity;
     for (let i = 0; i < nodes.length; i++) if (!inTree[i] && bestTo[i]! < du) { du = bestTo[i]!; u = i; }
     if (u < 0) break;
     inTree[u] = true;
-    if (parent[u]! >= 0) edges.push([nodes[parent[u]!]!, nodes[u]!]);
+    if (parent[u]! >= 0) edges.push(runFor(parent[u]!, u));
     for (let v = 0; v < nodes.length; v++) {
       if (inTree[v]) continue;
-      const w = dist2(nodes[u]!, nodes[v]!);
+      // cost is the cleared run's length, only uncleared runs are priced out
+      const run = runFor(u, v);
+      const w = blocked(run[0]!, run[run.length - 1]!, keepOuts) && run.length === 2
+        ? polyLen(run) * BLOCKED_PENALTY
+        : polyLen(run);
       if (w < bestTo[v]!) { bestTo[v] = w; parent[v] = u; }
     }
   }
