@@ -1,6 +1,6 @@
 /**
  * Auto-router for the LED tool: flat pattern + Circuit in, PWR/GND copper traces out, in flat mm.
- * Each trace is one straightened polyline offset with mitered joins so the tape has no breaks at bends.
+ * Traces are as few continuous strips as possible, running through junctions and ending on leg pads.
  */
 import {
   type Circuit,
@@ -279,18 +279,18 @@ function emitNet(
 
   const chains = chainsFromPaths(paths);
 
-  // junction chains share the parent's final normal so parent and child offset to the same point
-  const junctionNormal = new Map<string, Vec2>();
+  // points a strip runs through publish their incoming normal so branches start on the parent's edge
+  const normalAt = new Map<string, Vec2>();
   for (const c of chains) {
-    if (c.endsOnPad || c.points.length < 2) continue;
-    const last = c.points[c.points.length - 1]!;
-    const n = leftNormal(c.points[c.points.length - 2]!, last);
-    if (n) junctionNormal.set(ptKey(last), n);
+    for (let i = 1; i < c.points.length; i++) {
+      const n = leftNormal(c.points[i - 1]!, c.points[i]!);
+      if (n) normalAt.set(ptKey(c.points[i]!), n);
+    }
   }
 
   for (const c of chains) {
     const startsAtAnchor = Math.hypot(c.points[0]!.x - anchor.x, c.points[0]!.y - anchor.y) < 1e-9;
-    const startNormal = startsAtAnchor ? null : junctionNormal.get(ptKey(c.points[0]!)) ?? null;
+    const startNormal = startsAtAnchor ? null : normalAt.get(ptKey(c.points[0]!)) ?? null;
     const points = offsetPolyline(c.points, off, {
       startNormal,
       taperStart: startsAtAnchor,
@@ -319,7 +319,20 @@ function ptKey(p: Vec2): string {
   return `${p.x},${p.y}`;
 }
 
-/** Merge paths into chains that split only where paths diverge, so shared trunks appear once */
+/** Merge paths into as few strips as possible: carry on through the straightest child at a junction. */
+/** Cosine of the sharpest turn a strip is carried through */
+const MERGE_MIN_COS = 0.6; // ~70 degrees
+
+/** Would extending points to next cross the strip's own tape? */
+function crossesOwn(points: Vec2[], next: Vec2): boolean {
+  const from = points[points.length - 1]!;
+  // skip the previous segment, it only touches at the endpoint
+  for (let i = 1; i < points.length - 1; i++) {
+    if (segsProperlyIntersect(from, next, points[i - 1]!, points[i]!)) return true;
+  }
+  return false;
+}
+
 function chainsFromPaths(paths: Vec2[][]): Chain[] {
   interface Branch { pt: Vec2; kids: Map<string, Branch>; isLeaf: boolean }
   const root: Branch = { pt: paths[0]![0]!, kids: new Map(), isLeaf: false };
@@ -341,22 +354,42 @@ function chainsFromPaths(paths: Vec2[][]): Chain[] {
   const chains: Chain[] = [];
   const stack: Branch[] = [root];
   while (stack.length > 0) {
-    const start = stack.pop()!;
-    let node = start;
+    let node = stack.pop()!;
     const points = [node.pt];
-    // Extend while the branch continues in exactly one direction.
-    while (node.kids.size === 1) {
-      node = node.kids.values().next().value!;
+    for (;;) {
+      const kids = [...node.kids.values()];
+      if (kids.length === 0) break;
+      // Carry on through the straightest child that does not cross the strip's own tape.
+      // Other children start their own strips.
+      let go = 0;
+      if (kids.length > 1) {
+        const inDir = points.length >= 2 ? leftNormal(points[points.length - 2]!, node.pt) : null;
+        // comparing left normals compares headings
+        const ranked = kids
+          .map((k, i) => {
+            const d = leftNormal(node.pt, k.pt);
+            const dot = inDir && d ? d.x * inDir.x + d.y * inDir.y : 0;
+            return { i, dot };
+          })
+          .sort((a, b) => b.dot - a.dot);
+        const pick = ranked.find((r) => !crossesOwn(points, kids[r.i]!.pt));
+        if (!pick) {
+          for (const k of kids) {
+            stack.push({ pt: node.pt, kids: new Map([[ptKey(k.pt), k]]), isLeaf: false });
+          }
+          break;
+        }
+        go = pick.i;
+      }
+      kids.forEach((k, i) => {
+        if (i !== go) stack.push({ pt: node.pt, kids: new Map([[ptKey(k.pt), k]]), isLeaf: false });
+      });
+      node = kids[go]!;
       points.push(node.pt);
     }
-    if (points.length >= 2 || node.kids.size > 0) {
-      chains.push({ points, endsOnPad: node.isLeaf && node.kids.size === 0 });
-    }
-    for (const kid of node.kids.values()) {
-      stack.push({ pt: node.pt, kids: new Map([[ptKey(kid.pt), kid]]), isLeaf: false });
-    }
+    if (points.length >= 2) chains.push({ points, endsOnPad: node.isLeaf });
   }
-  return chains.filter((c) => c.points.length >= 2);
+  return chains;
 }
 
 /** Face of each route node, -1 for the battery node */
