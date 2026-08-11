@@ -1,10 +1,11 @@
 /**
  * Auto-router for the LED tool: flat pattern + Circuit in, PWR/GND copper traces out, in flat mm.
- * Traces are as few continuous strips as possible, running through junctions and ending on leg pads.
+ * Both nets ride one shared tree, per-LED polarity and approach are searched to cut crossings.
  */
 import {
   type Circuit,
   type CornerRouteGraph,
+  type FlatFace,
   type GapEdge,
   type GapGraph,
   type Led,
@@ -62,100 +63,335 @@ function placeLeds(graph: GapGraph, leds: Led[], faceCount: number, unreachable:
 }
 
 /**
- * Plan copper routes for circuit. LED polarity is free to choose, so after one routing each LED is
- * reversed in turn and kept if crossings drop. Greedy, N+1 routings, never strands an LED.
+ * Plan copper routes. Searches per LED which leg carries PWR and which waypoint each net arrives through.
+ * Only the approach can change which side of the rail pair a pad lands on (house.fkld: 3 to 2 crossings).
  */
 export function planRoutes(fold: FoldFile, circuit: Circuit): RoutedCircuit {
-  let bestLeds = circuit.leds;
-  let best = planWith(fold, circuit.battery, bestLeds);
-  if (circuit.battery == null || bestLeds.length === 0) return best;
-
-  let bestCross = countNetCrossings(best.traces);
-  let bestStranded = best.unreachable.length;
-  for (let i = 0; i < bestLeds.length; i++) {
-    const trial = bestLeds.map((l, k) => (k === i ? { a: l.b, b: l.a } : l));
-    const cand = planWith(fold, circuit.battery, trial);
-    const cross = countNetCrossings(cand.traces);
-    if (cand.unreachable.length <= bestStranded && cross < bestCross) {
-      best = cand;
-      bestLeds = trial;
-      bestCross = cross;
-      bestStranded = cand.unreachable.length;
-    }
-  }
-  return best;
-}
-
-/** Number of PWR/GND tape crossings */
-function countNetCrossings(traces: Trace2D[]): number {
-  const segs = (net: "pwr" | "gnd"): [Vec2, Vec2][] => {
-    const out: [Vec2, Vec2][] = [];
-    for (const t of traces) {
-      if (t.net !== net) continue;
-      for (let i = 1; i < t.points.length; i++) out.push([t.points[i - 1]!, t.points[i]!]);
-    }
-    return out;
-  };
-  const pwr = segs("pwr"), gnd = segs("gnd");
-  let n = 0;
-  for (const [a, b] of pwr) {
-    for (const [c, d] of gnd) if (segsProperlyIntersect(a, b, c, d)) n++;
-  }
-  return n;
-}
-
-/** One routing pass with fixed LED orientations */
-function planWith(fold: FoldFile, battery: Circuit["battery"], leds: Led[]): RoutedCircuit {
-  const circuit: Circuit = { leds, battery };
   const faces = flatFaces(fold);
   const gaps = gapGraph(fold, faces);
-  const graph = cornerRouteGraph(fold, faces);
-  // pinched gray tiles the straightener keeps chords inside
-  const tiles = tilePolys(fold, faces);
-  // diagonal from flat faces, to match the tape width used by the modal and SVG export
-  const diag = boundsDiagonal(faces.flatMap((f) => f.poly));
-  const centroid = (face: number): Vec2 => faces[face]?.centroid ?? { x: 0, y: 0 };
 
   const ledPoints = circuit.leds.map((led) => {
     const gap = gapForLed(gaps.gaps, led);
     return gap ? gap.point : { x: 0, y: 0 };
   });
-  // pads for this orientation, so the view shows the +/− the copper lands on
-  const ledPads = circuit.leds.map((led) => {
-    const gap = gapForLed(gaps.gaps, led);
-    if (!gap) return { pwr: { x: 0, y: 0 }, gnd: { x: 0, y: 0 } };
-    const aIsFaceA = gap.faceA === led.a;
-    return {
-      pwr: aIsFaceA ? gap.legA : gap.legB,
-      gnd: aIsFaceA ? gap.legB : gap.legA,
-    };
-  });
   const batteryFace = circuit.battery && circuit.battery.face >= 0 && circuit.battery.face < faces.length
     ? circuit.battery.face
     : null;
-  const batteryPoint = batteryFace != null ? centroid(batteryFace) : null;
+  const batteryPoint = batteryFace != null ? faces[batteryFace]?.centroid ?? { x: 0, y: 0 } : null;
 
-  const traces: Trace2D[] = [];
   const unreachable: number[] = [];
   const placed = placeLeds(gaps, circuit.leds, faces.length, unreachable);
   if (batteryFace == null || placed.length === 0) {
-    return { ledPoints, ledPads, batteryPoint, terminals: null, traces, unreachable };
+    const seed = placed.map(() => SEED_DECISION);
+    return {
+      ledPoints,
+      ledPads: padsForLeds(circuit.leds.length, placed, seed),
+      batteryPoint,
+      terminals: null,
+      traces: [],
+      unreachable,
+    };
   }
+
+  const ctx = buildCtx(fold, faces, gaps, batteryFace, batteryPoint!, placed, unreachable);
+  const dec = searchDecisions(ctx);
+  return {
+    ledPoints,
+    ledPads: padsForLeds(circuit.leds.length, placed, dec),
+    batteryPoint,
+    terminals: ctx.terminals,
+    traces: emitAll(ctx, dec),
+    unreachable,
+  };
+}
+
+/** Search-invariant state: geometry, the shared tree, and the terminals */
+interface RouteCtx {
+  graph: CornerRouteGraph;
+  tiles: TilePoly[];
+  /** Virtual battery node, spliced into graph */
+  battery: number;
+  terminals: { pwr: Vec2; gnd: Vec2 };
+  dj: Dijkstra;
+  faceOf: number[];
+  off: number;
+  /** One slot per LED with a gap, aligned with placed */
+  slots: Slot[];
+  paths: PathCache;
+}
+
+/** One LED's options: pads and the ring nodes each net may arrive through */
+interface Slot {
+  led: PlacedLed;
+  /** False when a leg's tile is cut off from the battery */
+  routable: boolean;
+  a: Approach;
+  b: Approach;
+}
+
+/** Ways copper can reach one leg pad, plus the pad */
+interface Approach {
+  /** Ring nodes on the pad's own tile: `[dent, cornerStart, cornerEnd]`, deduped. */
+  nodes: number[];
+  pad: Vec2;
+}
+
+type PathCache = Map<string, number[] | null>;
+
+/**
+ * Build everything the search holds fixed: geometry, graph with battery, the tree, and the terminals.
+ * Terminals are symmetric in the two legs, so the search cannot change the PWR/GND sides.
+ */
+function buildCtx(
+  fold: FoldFile,
+  faces: FlatFace[],
+  gaps: GapGraph,
+  batteryFace: number,
+  batteryPoint: Vec2,
+  placed: PlacedLed[],
+  unreachable: number[],
+): RouteCtx {
+  const graph = cornerRouteGraph(fold, faces);
+  // pinched gray tiles the straightener keeps chords inside
+  const tiles = tilePolys(fold, faces);
+  // diagonal from flat faces, to match the tape width used by the modal and SVG export
+  const diag = boundsDiagonal(faces.flatMap((f) => f.poly));
 
   // Battery node links to every ring node on its own tile, corners and edge midpoints.
   // The pinched ring is star-shaped about its centroid so these runs stay on the gray.
-  const batteryNode = graph.pos.length;
-  graph.pos.push(batteryPoint!);
+  const battery = graph.pos.length;
+  graph.pos.push(batteryPoint);
   graph.adj.push([]);
   for (const rn of graph.ringNodes[batteryFace] ?? []) {
-    const w = dist2(batteryPoint!, graph.pos[rn]!);
-    graph.adj[batteryNode]!.push({ to: rn, w });
-    graph.adj[rn]!.push({ to: batteryNode, w });
+    const w = dist2(batteryPoint, graph.pos[rn]!);
+    graph.adj[battery]!.push({ to: rn, w });
+    graph.adj[rn]!.push({ to: battery, w });
   }
 
-  const terminals = batteryTerminals(batteryPoint!, placed, graph, batteryFace, diag);
-  planTwoNet(graph, batteryNode, terminals, placed, tiles, diag, traces, unreachable);
-  return { ledPoints, ledPads, batteryPoint, terminals, traces, unreachable };
+  const dj = dijkstra(graph, battery);
+  const slots: Slot[] = placed.map((led) => {
+    const a = approachFor(graph, faces, tiles, led.gap, led.aFace, led.aLeg, dj);
+    const b = approachFor(graph, faces, tiles, led.gap, led.bFace, led.bLeg, dj);
+    const routable = a.nodes.length > 0 && b.nodes.length > 0;
+    if (!routable) unreachable.push(led.index); // a leg tile is cut off from the battery within the body
+    return { led, routable, a, b };
+  });
+
+  return {
+    graph,
+    tiles,
+    battery,
+    terminals: batteryTerminals(batteryPoint, placed, graph, batteryFace, diag),
+    dj,
+    faceOf: faceOfNode(graph),
+    off: railOffsetFor(diag),
+    slots,
+    paths: new Map(),
+  };
+}
+
+/**
+ * Ring nodes copper may arrive through: the hinge's dent node or either end corner.
+ * A corner enters the tile with the opposite rotational sense, which polarity alone cannot change.
+ */
+function approachFor(
+  graph: CornerRouteGraph,
+  faces: FlatFace[],
+  tiles: TilePoly[],
+  gap: GapEdge,
+  face: number,
+  pad: Vec2,
+  dj: Dijkstra,
+): Approach {
+  const ring = graph.ringNodes[face] ?? [];
+  const verts = faces[face]?.verts ?? [];
+  const reachable = (n: number): boolean => dj.dist[n] !== Infinity;
+  const nodes: number[] = [];
+  const push = (n: number | undefined): void => {
+    if (n != null && reachable(n) && !nodes.includes(n)) nodes.push(n);
+  };
+  // Only offer a corner if its stub stays on the gray (same 90% test as straightenTail).
+  const stubStaysOnTile = (n: number | undefined): boolean => {
+    if (n == null) return false;
+    const ringPoly = tileRing(tiles, face);
+    if (ringPoly.length < 3) return true; // no tile to test against, leave it to the router
+    const a = graph.pos[n]!;
+    const near = { x: a.x + (pad.x - a.x) * 0.9, y: a.y + (pad.y - a.y) * 0.9 };
+    return segInsidePolygon(a, near, ringPoly);
+  };
+
+  const n = verts.length;
+  for (let k = 0; k < n; k++) {
+    const va = verts[k]!, vb = verts[(k + 1) % n]!;
+    const hit = (va === gap.verts[0] && vb === gap.verts[1]) || (va === gap.verts[1] && vb === gap.verts[0]);
+    if (!hit) continue;
+    push(ring[2 * k + 1]); // dent is always offered so the seed is unchanged
+    for (const corner of [ring[2 * k], ring[(2 * k + 2) % ring.length]]) {
+      if (stubStaysOnTile(corner)) push(corner);
+    }
+    break;
+  }
+  if (nodes.length === 0) {
+    // degenerate face or hinge not found: fall back to nearest reachable node
+    let best: number | null = null, bestD = Infinity;
+    for (const r of ring) {
+      if (!reachable(r)) continue;
+      const d = dist2(graph.pos[r]!, pad);
+      if (d < bestD) { bestD = d; best = r; }
+    }
+    if (best != null) nodes.push(best);
+  }
+  return { nodes, pad };
+}
+
+/** Per-LED choice: which leg carries PWR, and each net's approach */
+interface Decision {
+  /** Mount the LED reversed so the b leg carries PWR */
+  rev: boolean;
+  /** Index into the a-leg approach nodes */
+  iA: number;
+  /** Index into the b-leg approach nodes */
+  iB: number;
+}
+
+/** Default: authored polarity, arriving through the dent node */
+const SEED_DECISION: Decision = { rev: false, iA: 0, iB: 0 };
+
+/** Each LED's pads as routed, aligned with circuit.leds (zeroes if the gap is gone). */
+function padsForLeds(
+  ledCount: number,
+  placed: PlacedLed[],
+  dec: Decision[],
+): { pwr: Vec2; gnd: Vec2 }[] {
+  const pads = Array.from({ length: ledCount }, () => ({ pwr: { x: 0, y: 0 }, gnd: { x: 0, y: 0 } }));
+  placed.forEach((p, s) => {
+    pads[p.index] = (dec[s] ?? SEED_DECISION).rev
+      ? { pwr: p.bLeg, gnd: p.aLeg }
+      : { pwr: p.aLeg, gnd: p.bLeg };
+  });
+  return pads;
+}
+
+/** Emit both nets for one set of decisions */
+function emitAll(ctx: RouteCtx, dec: Decision[]): Trace2D[] {
+  const traces: Trace2D[] = [];
+  const pwrPaths: number[][] = [], pwrPads: Vec2[] = [];
+  const gndPaths: number[][] = [], gndPads: Vec2[] = [];
+  ctx.slots.forEach((slot, s) => {
+    if (!slot.routable) return;
+    const d = dec[s] ?? SEED_DECISION;
+    // rev swaps which net serves which leg, approach indices stay with their leg
+    const forPwr = d.rev ? slot.b : slot.a;
+    const forGnd = d.rev ? slot.a : slot.b;
+    const iPwr = d.rev ? d.iB : d.iA;
+    const iGnd = d.rev ? d.iA : d.iB;
+    const pPath = straightPath(ctx, forPwr.nodes[iPwr % forPwr.nodes.length]!, forPwr.pad);
+    const gPath = straightPath(ctx, forGnd.nodes[iGnd % forGnd.nodes.length]!, forGnd.pad);
+    if (pPath) { pwrPaths.push(pPath); pwrPads.push(forPwr.pad); }
+    if (gPath) { gndPaths.push(gPath); gndPads.push(forGnd.pad); }
+  });
+  emitFromPaths(ctx, pwrPaths, pwrPads, ctx.terminals.pwr, "pwr", +ctx.off, traces);
+  emitFromPaths(ctx, gndPaths, gndPads, ctx.terminals.gnd, "gnd", -ctx.off, traces);
+  return traces;
+}
+
+/** PWR/GND crossing count. Aborts past cap, with a bounding-box reject before the exact test. */
+function countNetCrossings(traces: Trace2D[], cap = Infinity): number {
+  const segs = (net: "pwr" | "gnd"): { a: Vec2; b: Vec2; lo: Vec2; hi: Vec2 }[] => {
+    const out: { a: Vec2; b: Vec2; lo: Vec2; hi: Vec2 }[] = [];
+    for (const t of traces) {
+      if (t.net !== net) continue;
+      for (let i = 1; i < t.points.length; i++) {
+        const a = t.points[i - 1]!, b = t.points[i]!;
+        out.push({
+          a, b,
+          lo: { x: Math.min(a.x, b.x), y: Math.min(a.y, b.y) },
+          hi: { x: Math.max(a.x, b.x), y: Math.max(a.y, b.y) },
+        });
+      }
+    }
+    return out;
+  };
+  const pwr = segs("pwr"), gnd = segs("gnd");
+  let n = 0;
+  for (const p of pwr) {
+    for (const g of gnd) {
+      if (p.hi.x < g.lo.x || g.hi.x < p.lo.x || p.hi.y < g.lo.y || g.hi.y < p.lo.y) continue;
+      if (segsProperlyIntersect(p.a, p.b, g.a, g.b)) {
+        n++;
+        if (n >= cap) return n;
+      }
+    }
+  }
+  return n;
+}
+
+/** Total trace length, the last tie-break */
+function totalLength(traces: Trace2D[]): number {
+  let l = 0;
+  for (const t of traces) {
+    for (let i = 1; i < t.points.length; i++) {
+      l += Math.hypot(t.points[i]!.x - t.points[i - 1]!.x, t.points[i]!.y - t.points[i - 1]!.y);
+    }
+  }
+  return l;
+}
+
+/** Search budget per plan. Runs on every edit and again for SVG export. */
+const MAX_SWEEPS = 6;
+const MAX_EVALS = 128;
+
+/**
+ * Pick LED polarity and net approaches to minimise crossings. Only strict improvements are accepted,
+ * so a crossing-free circuit is left untouched. After sweep one, only LEDs in a crossing are retried.
+ */
+function searchDecisions(ctx: RouteCtx): Decision[] {
+  const dec: Decision[] = ctx.slots.map(() => ({ ...SEED_DECISION }));
+  const routable = ctx.slots.flatMap((s, i) => (s.routable ? [i] : []));
+  if (routable.length === 0) return dec;
+
+  let bestCross = countNetCrossings(emitAll(ctx, dec));
+  let evals = 1;
+
+  // First improvement in LED order. Best improvement spends the budget scanning before committing.
+  for (let sweep = 0; sweep < MAX_SWEEPS && bestCross > 0 && evals < MAX_EVALS; sweep++) {
+    let improved = false;
+    for (const slot of routable) {
+      if (evals >= MAX_EVALS) break;
+      for (const move of movesFor(ctx.slots[slot]!, dec[slot]!)) {
+        if (evals >= MAX_EVALS) break;
+        const saved = dec[slot]!;
+        dec[slot] = move;
+        const traces = emitAll(ctx, dec);
+        evals++;
+        const cross = countNetCrossings(traces, bestCross);
+        if (cross < bestCross) { // strict descent, no sideways moves
+          bestCross = cross;
+          improved = true;
+          break; // keep it: `dec[slot]` already holds `move`
+        }
+        dec[slot] = saved;
+      }
+    }
+    if (!improved) break; // local optimum
+  }
+  return dec;
+}
+
+/** All alternative decisions for one LED, reversal first so a tight budget tries the cheap move first */
+function movesFor(slot: Slot, cur: Decision): Decision[] {
+  const out: Decision[] = [];
+  const add = (rev: boolean, iA: number, iB: number): void => {
+    if (rev === cur.rev && iA === cur.iA && iB === cur.iB) return;
+    out.push({ rev, iA, iB });
+  };
+  add(!cur.rev, cur.iA, cur.iB); // the old lever, on its own
+  for (const rev of [cur.rev, !cur.rev]) {
+    for (let iA = 0; iA < slot.a.nodes.length; iA++) {
+      for (let iB = 0; iB < slot.b.nodes.length; iB++) add(rev, iA, iB);
+    }
+  }
+  return out;
 }
 
 /** Battery +/− pads, offset either side of the centre across the direction the wiring heads */
@@ -189,50 +425,6 @@ function batteryTerminals(
   };
 }
 
-/** Shortest-path tree from the battery as offset PWR/GND strips, each chain running onto its leg pad. */
-function planTwoNet(
-  graph: CornerRouteGraph,
-  battery: number,
-  terminals: { pwr: Vec2; gnd: Vec2 },
-  placed: PlacedLed[],
-  tiles: TilePoly[],
-  diag: number,
-  traces: Trace2D[],
-  unreachable: number[],
-): void {
-  const dj = dijkstra(graph, battery);
-  const off = railOffsetFor(diag);
-  const faceOf = faceOfNode(graph);
-
-
-  // reachable ring node of face nearest the leg pad, or null if not wired to the battery
-  const reachNode = (face: number, leg: Vec2): number | null => {
-    let best: number | null = null;
-    let bestD = Infinity;
-    for (const n of graph.ringNodes[face] ?? []) {
-      if (dj.dist[n] === Infinity) continue;
-      const d = dist2(graph.pos[n]!, leg);
-      if (d < bestD) { bestD = d; best = n; }
-    }
-    return best;
-  };
-
-  const pwrTargets: { node: number; leg: Vec2 }[] = [];
-  const gndTargets: { node: number; leg: Vec2 }[] = [];
-  for (const p of placed) {
-    const aNode = reachNode(p.aFace, p.aLeg);
-    const bNode = reachNode(p.bFace, p.bLeg);
-    if (aNode == null || bNode == null) {
-      unreachable.push(p.index); // a leg tile is cut off from the battery within the body
-      continue;
-    }
-    pwrTargets.push({ node: aNode, leg: p.aLeg });
-    gndTargets.push({ node: bNode, leg: p.bLeg });
-  }
-  emitNet(graph, dj, battery, terminals.pwr, pwrTargets, "pwr", +off, faceOf, tiles, traces);
-  emitNet(graph, dj, battery, terminals.gnd, gndTargets, "gnd", -off, faceOf, tiles, traces);
-}
-
 /** Rail offset as a fraction of tape width: centrelines 1.1 tape widths apart at any scale */
 function railOffsetFor(diag: number): number {
   return tapeWidthForDiag(diag) * 0.55;
@@ -244,38 +436,44 @@ interface Chain {
   endsOnPad: boolean;
 }
 
+/** Straightened node path from battery to node, pulled toward pad. Cached per (node, pad) for both nets. */
+function straightPath(ctx: RouteCtx, node: number, pad: Vec2): number[] | null {
+  const key = `${node}|${ptKey(pad)}`;
+  const hit = ctx.paths.get(key);
+  if (hit !== undefined) return hit;
+  const nodes = pathFromBattery(ctx.dj, ctx.battery, node);
+  const out = nodes
+    ? straightenTail(
+        straightenChain(nodes, ctx.graph, ctx.faceOf, ctx.tiles),
+        pad, ctx.graph, ctx.faceOf, ctx.tiles,
+      )
+    : null;
+  ctx.paths.set(key, out);
+  return out;
+}
+
 /**
  * Emit a net as mitered polylines. Straighten each battery-to-pad path first, then merge by prefix,
  * so both nets get identical centrelines on shared corridors and the rails stay parallel.
  */
-function emitNet(
-  graph: CornerRouteGraph,
-  dj: Dijkstra,
-  battery: number,
+function emitFromPaths(
+  ctx: RouteCtx,
+  nodePaths: number[][],
+  pads: Vec2[],
   anchor: Vec2,
-  targets: { node: number; leg: Vec2 }[],
   net: "pwr" | "gnd",
   off: number,
-  faceOf: number[],
-  tiles: TilePoly[],
   traces: Trace2D[],
 ): void {
-  if (targets.length === 0) return;
-  const posOf = (node: number): Vec2 => (node === battery ? anchor : graph.pos[node]!);
+  if (nodePaths.length === 0) return;
+  // battery node resolves to this net's own terminal pad
+  const posOf = (node: number): Vec2 => (node === ctx.battery ? anchor : ctx.graph.pos[node]!);
 
-  const paths: Vec2[][] = [];
-  for (const t of targets) {
-    const nodes = pathFromBattery(dj, battery, t.node);
-    if (!nodes) continue;
-    const straight = straightenTail(
-      straightenChain(nodes, graph, faceOf, tiles),
-      t.leg, graph, faceOf, tiles,
-    );
-    const pts = straight.map(posOf);
-    pts.push(t.leg); // the leg stub is the path's last segment, not a separate trace
-    paths.push(pts);
-  }
-  if (paths.length === 0) return;
+  const paths: Vec2[][] = nodePaths.map((nodes, i) => {
+    const pts = nodes.map(posOf);
+    pts.push(pads[i]!); // the leg stub is the path's last segment, not a separate trace
+    return pts;
+  });
 
   const chains = chainsFromPaths(paths);
 
@@ -320,9 +518,6 @@ function ptKey(p: Vec2): string {
 }
 
 /** Merge paths into as few strips as possible: carry on through the straightest child at a junction. */
-/** Cosine of the sharpest turn a strip is carried through */
-const MERGE_MIN_COS = 0.6; // ~70 degrees
-
 /** Would extending points to next cross the strip's own tape? */
 function crossesOwn(points: Vec2[], next: Vec2): boolean {
   const from = points[points.length - 1]!;

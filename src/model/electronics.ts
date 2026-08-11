@@ -96,6 +96,8 @@ export interface GapEdge {
   point: Vec2;
   /** The shared edge's two endpoints (flat mm), for lateral rail offsetting. */
   ends: [Vec2, Vec2];
+  /** The shared edge's vertex ids, to find the hinge's slot in a face ring by index */
+  verts: [number, number];
   /** Pinched edge midpoint on faceA's tile, the leg landing pad */
   legA: Vec2;
   /** Pinched edge midpoint on faceB's tile, the leg landing pad */
@@ -343,7 +345,9 @@ export function gapGraph(
     };
     link(fA);
     link(fB);
-    gaps.push({ mid: midNode, faceA: fA, faceB: fB, point, ends: [pa, pb], legA, legB });
+    gaps.push({
+      mid: midNode, faceA: fA, faceB: fB, point, ends: [pa, pb], verts: [rec.a, rec.b], legA, legB,
+    });
   }
 
   return { faceCount, pos, adj, gaps };
