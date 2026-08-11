@@ -215,8 +215,9 @@ export class ElectronicsModal {
     return Math.max(2, diag * 0.06);
   }
 
-  /** Notify the controller, which stores the circuit and pushes a new preview */
+  /** Redraw, then notify the controller, it pushes nothing back, so the redraw must happen here */
   private emit(): void {
+    this.render();
     this.editHandler(cloneCircuit(this.circuit));
   }
 
