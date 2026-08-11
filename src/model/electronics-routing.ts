@@ -517,6 +517,50 @@ export function countOverLed(traces: Trace2D[], pads: PadPair[]): number {
 }
 
 /**
+ * Chips with tape under them: centreline within clear of the body, own pad landing allowed.
+ * countOverLed misses these since it ignores tape width. Still violated on bundled models.
+ */
+export function countUnderLed(
+  traces: Trace2D[],
+  pads: PadPair[],
+  clear: number,
+  padR: number,
+): number {
+  let n = 0;
+  for (const pad of pads) {
+    if (isOrigin(pad.pwr) && isOrigin(pad.gnd)) continue;
+    let bad = false;
+    for (const t of traces) {
+      const own = t.net === "pwr" ? pad.pwr : pad.gnd;
+      for (let i = 1; i < t.pts.length && !bad; i++) {
+        const a = t.pts[i - 1]!, b = t.pts[i]!;
+        const L = len(sub(b, a));
+        const steps = Math.max(2, Math.ceil(L / (clear * 0.5)));
+        for (let k = 0; k <= steps; k++) {
+          const u = k / steps;
+          const m = { x: a.x + (b.x - a.x) * u, y: a.y + (b.y - a.y) * u };
+          if (len(sub(m, own)) <= padR) continue; // landing on its own pad is expected
+          if (segPointDist(pad.pwr, pad.gnd, m) < clear) { bad = true; break; }
+        }
+      }
+      if (bad) break;
+    }
+    if (bad) n++;
+  }
+  return n;
+}
+
+const isOrigin = (p: Vec2): boolean => p.x === 0 && p.y === 0;
+
+/** Distance from p to segment ab */
+function segPointDist(a: Vec2, b: Vec2, p: Vec2): number {
+  const ab = sub(b, a);
+  const L2 = ab.x * ab.x + ab.y * ab.y;
+  const t = L2 < 1e-18 ? 0 : Math.max(0, Math.min(1, ((p.x - a.x) * ab.x + (p.y - a.y) * ab.y) / L2));
+  return len(sub(p, { x: a.x + ab.x * t, y: a.y + ab.y * t }));
+}
+
+/**
  * Length where PWR and GND lie on each other, sampled. Same-net overlap is fine.
  * Unsolved: both nets share one spine through the pattern.
  */
