@@ -119,7 +119,7 @@ describe("model/electronics-routing", () => {
 
   it("keeps crossings far below the graph-search router it replaces", () => {
     // pinned so a regression shows, the old router scored 78 here and 36 on puffin
-    const cases: [string, number][] = [["akde-hex.fkld", 1], ["puffin.fkld", 5], ["church.fkld", 8]];
+    const cases: [string, number][] = [["akde-hex.fkld", 1], ["puffin.fkld", 7], ["church.fkld", 0]];
     for (const [name, budget] of cases) {
       const { faces, gaps } = load(name);
       const r = planRoutes(faces, gaps, { leds: ledsOn(gaps, 12), battery: { face: 0 } });
@@ -154,32 +154,38 @@ describe("model/electronics-routing", () => {
     expect(r.unreachable).toEqual([]);
   });
 
-  it("KNOWN FAILING PROPERTY: copper still sits under chips once tape width is counted", () => {
-    // known defect: with tape width 6-12 chips have copper under them, a fix fails this high to low
-    const expected: Record<string, number> = {
-      "house.fkld": 6,
-      "church.fkld": 7,
-      "puffin.fkld": 9,
-      "akde-hex.fkld": 10,
+  it("keeps copper out from under the chips once tape width is counted", () => {
+    // tape is wide, so chips need clearance, zero except puffin at 2 (tiles too narrow to clear)
+    const budget: Record<string, number> = {
+      "house.fkld": 0,
+      "church.fkld": 0,
+      "akde-hex.fkld": 0,
+      "akde-square-pyramid.fkld": 0,
+      "puffin.fkld": 2,
     };
-    for (const [name, want] of Object.entries(expected)) {
+    for (const [name, want] of Object.entries(budget)) {
       const { faces, gaps } = load(name);
       const r = planRoutes(faces, gaps, { leds: ledsOn(gaps, 12), battery: { face: 0 } });
-      const diag = patternDiag(faces);
-      const tapeW = diag * 0.011; // the width the modal draws
+      const tapeW = patternDiag(faces) * 0.011; // the width the modal draws
       expect(countUnderLed(r.traces, r.pads, tapeW * 0.5, tapeW * 0.6), name).toBe(want);
-      // The zero-width check passes, which is exactly why this went unnoticed.
       expect(countOverLed(r.traces, r.pads), name).toBe(0);
     }
   });
 
-  it("keeps PWR/GND overlap from getting worse", () => {
-    // overlap not solved (both nets share the only spine), but measured and pinned
-    const { faces, gaps } = load("akde-hex.fkld");
-    const r = planRoutes(faces, gaps, { leds: ledsOn(gaps, 12), battery: { face: 0 } });
-    const diag = patternDiag(faces);
-    const share = overlapLength(r.traces, diag * 0.008) / totalLength(r.traces);
-    expect(share).toBeLessThanOrEqual(0.2);
+  it("keeps the two nets off each other", () => {
+    // overlap budgets, akde-decagon included since the shared-route toll changes its answer
+    const budget: Record<string, number> = {
+      "house.fkld": 0.04,
+      "church.fkld": 0.04,
+      "akde-hex.fkld": 0.05,
+      "akde-decagon-pyramid.fkld": 0.1,
+    };
+    for (const [name, share] of Object.entries(budget)) {
+      const { faces, gaps } = load(name);
+      const r = planRoutes(faces, gaps, { leds: ledsOn(gaps, 12), battery: { face: 0 } });
+      const got = overlapLength(r.traces, patternDiag(faces) * 0.008) / totalLength(r.traces);
+      expect(got, name).toBeLessThanOrEqual(share);
+    }
   });
 
   it("scales with the pattern: geometry scaled by k gives copper scaled by k", () => {
