@@ -1,6 +1,6 @@
 /**
- * Electronics modal: place LEDs across gaps and the battery on a tile, emit the Circuit via onEdit.
- * Records component positions only, conductors are laid by hand. Flat-pattern mm throughout.
+ * Electronics modal: place LEDs and the battery, copper re-planned live on every edit. The router
+ * picks polarity and the pad colours show it. Flat-pattern mm throughout.
  */
 import {
   type Circuit,
@@ -17,6 +17,7 @@ import {
   pointInFace,
   tilePolys,
 } from "../model/electronics.js";
+import { type RoutedCircuit, EMPTY_ROUTE, batteryTerminals, planRoutes } from "../model/electronics-routing.js";
 import type { FoldFile } from "../model/fold-file.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -39,6 +40,7 @@ export class ElectronicsModal {
   private points: Vec2[] = [];
   private bounds = { minX: 0, minY: 0, maxX: 0, maxY: 0 };
   private circuit: Circuit = { leds: [], battery: null };
+  private routed: RoutedCircuit = EMPTY_ROUTE;
 
   // pan/zoom: content is the full pattern box, view the visible window into it
   private content = { w: 1, h: 1 };
@@ -85,6 +87,8 @@ export class ElectronicsModal {
           <div class="el-footer-row">
             <p class="el-legend">
               <span class="el-key el-key-led">● LED</span>
+              <span class="el-key el-key-pwr">▬ PWR</span>
+              <span class="el-key el-key-gnd">▬ GND</span>
               <span class="el-key el-key-batt">▮ Battery</span>
             </p>
             <span class="sim-status el-status"></span>
@@ -332,7 +336,13 @@ export class ElectronicsModal {
 
   // ---- rendering -----------------------------------------------------------
 
+  /** Re-plan copper for the circuit, cheap enough per edit */
+  private replan(): void {
+    this.routed = this.fold ? planRoutes(this.faces, this.gaps, this.circuit) : EMPTY_ROUTE;
+  }
+
   private render(): void {
+    this.replan();
     this.applyViewBox(); // keep the current pan/zoom window across re-renders
 
     const parts: string[] = [];
@@ -348,15 +358,23 @@ export class ElectronicsModal {
       const d = "M " + t.ring.map((p, k) => (k === 0 ? "" : "L ") + ptStr(this.tp(p))).join(" ") + " Z";
       parts.push(`<path d="${d}" class="el-tile" />`);
     }
+    // tape under the components so pads stay readable
+    for (const t of this.routed.traces) {
+      if (t.pts.length < 2) continue;
+      const d = "M " + t.pts.map((p, k) => (k === 0 ? "" : "L ") + ptStr(this.tp(p))).join(" ");
+      const cls = t.net === "pwr" ? "el-tape el-tape-pwr" : "el-tape el-tape-gnd";
+      parts.push(`<path d="${d}" class="${cls}" stroke-width="${fmt(this.tapeW())}" />`);
+    }
     // LED: PWR pad toward face a, GND toward face b, an LED whose gap is gone is drawn as an orphan
-    this.circuit.leds.forEach((led) => {
+    this.circuit.leds.forEach((led, i) => {
       const gap = gapForLed(this.gaps, led);
       if (!gap) return;
-      const orphan = false;
+      const orphan = this.routed.unreachable.includes(i);
       const mid = gap.point;
-      // polarity follows the LED's a face, chosen by how the author places it
-      const pwrLeg = gap.faceA === led.a ? gap.legA : gap.legB;
-      const gndLeg = gap.faceA === led.a ? gap.legB : gap.legA;
+      // polarity is what the router landed on, so the drawn +/− is the build orientation
+      const planned = this.routed.pads[i];
+      const pwrLeg = planned && !isZero(planned.pwr) ? planned.pwr : gap.legA;
+      const gndLeg = planned && !isZero(planned.gnd) ? planned.gnd : gap.legB;
       const r = this.markerR();
       const rPad = r * 0.62;
       // pads at the pinched legs, degenerate pinch straddles the hinge normal
@@ -406,10 +424,14 @@ export class ElectronicsModal {
     return this.diag() * 0.012;
   }
 
-  /** Battery terminals either side of its centre */
+  /** Battery terminals, shared with the router so copper lands on the drawn squares */
   private defaultTerminals(c: Vec2): { pwr: Vec2; gnd: Vec2 } {
-    const h = this.markerR() * 1.5;
-    return { pwr: { x: c.x + h, y: c.y }, gnd: { x: c.x - h, y: c.y } };
+    return batteryTerminals(c, this.diag());
+  }
+
+  /** Tape width relative to pattern size */
+  private tapeW(): number {
+    return this.diag() * 0.005;
   }
 
   private diag(): number {
@@ -421,6 +443,8 @@ export class ElectronicsModal {
     const batt = this.circuit.battery ? "battery set" : "no battery";
     let msg = `${n} LED${n === 1 ? "" : "s"} · ${batt}`;
     if (!this.circuit.battery && n > 0) msg += " · add a battery";
+    const un = this.routed.unreachable.length;
+    if (un > 0 && this.circuit.battery) msg += ` · ${un} unreachable`;
     this.statusEl.textContent = msg;
   }
 }
@@ -432,5 +456,6 @@ function cloneCircuit(c: Circuit): Circuit {
   };
 }
 
+const isZero = (p: Vec2): boolean => p.x === 0 && p.y === 0;
 const fmt = (n: number): string => (Number.isFinite(n) ? String(Math.round(n * 1000) / 1000) : "0");
 const ptStr = (p: Vec2): string => `${fmt(p.x)} ${fmt(p.y)}`;
