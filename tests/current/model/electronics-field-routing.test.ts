@@ -170,6 +170,26 @@ describe("model/electronics-field-routing: unrestricted router", () => {
     expect(across).toBe(0);
   });
 
+  it("emits each net as continuous strips, not one piece per tree edge", () => {
+    // tapeRibbon bevels only within a polyline, so the bus runs through pads, one trace per net here
+    const fold = row3();
+    const r = planRoutesFreeform(fold, circuit({ battery: { face: 0 }, leds: allLeds(fold) }));
+    expect(r.traces.filter((t) => t.net === "pwr")).toHaveLength(1);
+    expect(r.traces.filter((t) => t.net === "gnd")).toHaveLength(1);
+    // And it really is a run through the pads, not a two-point hop.
+    for (const t of r.traces) expect(t.points.length).toBeGreaterThanOrEqual(3);
+
+    // no two trace ends may coincide: the ribbon cannot bevel a shared end
+    const ends = new Map<string, number>();
+    for (const t of r.traces) {
+      for (const p of [t.points[0]!, t.points[t.points.length - 1]!]) {
+        const k = `${p.x.toFixed(9)},${p.y.toFixed(9)}`;
+        ends.set(k, (ends.get(k) ?? 0) + 1);
+      }
+    }
+    expect([...ends.values()].filter((n) => n > 1)).toHaveLength(0);
+  });
+
   it("is deterministic", () => {
     const fold = block2x2();
     const leds = allLeds(fold);
