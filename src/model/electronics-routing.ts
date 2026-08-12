@@ -202,6 +202,27 @@ export function planRoutes(
   // Occupied hinges are expensive to pass, so tiles behind them stay reachable.
   const occupied = new Set(targets.map((t) => ptKey(t.hinge)));
   let dirPwr = false, dirGnd = false;
+  const padsFor = (f: boolean[]): PadPair[] => {
+    const out = pads.map((p) => p);
+    for (let i = 0; i < order.length; i++) {
+      const t = targets[order[i]!]!;
+      const [l0, l1] = t.legs;
+      out[t.slot] = f[i] ? { pwr: l1, gnd: l0 } : { pwr: l0, gnd: l1 };
+    }
+    return out;
+  };
+
+  // Rank: over-LED, then crossings, then overlap. Overlap is never traded for the other two.
+  const clearW = diag * 0.0055; // half a tape width: closer than this and copper is under the chip
+  const overlapTol = diag * 0.008; // about a tape width: closer than this and the strips are on each other
+  const score = (tr: Trace2D[], f: boolean[]): number =>
+    // width-aware countUnderLed, since countOverLed reads zero with tape over a chip
+    countUnderLed(tr, padsFor(f), clearW, clearW * 1.2) * 1e9 +
+    countNetCrossings(tr) * 1e6 +
+    overlapLength(tr, overlapTol) +
+    // length ranks last, shorter wins a tie
+    totalLength(tr) * 1e-6;
+
   /** Does a straight run from a to b stay on the material */
   const onBody = (a: Vec2, b: Vec2): boolean => {
     for (let k = 1; k < 10; k++) {
@@ -261,29 +282,28 @@ export function planRoutes(
         return swap ? t.legs[1] : t.legs[0];
       });
 
-    const finish = (): Trace2D[] => [
-      ...asTree(dedupe(dodgeChips(pwr.pts, targets, onBody)), "pwr", term.pwr, padsOf(f, "pwr")),
-      ...asTree(dedupe(dodgeChips(gnd.pts, targets, onBody)), "gnd", term.gnd, padsOf(f, "gnd")),
-    ];
+    const finish = (): Trace2D[] => {
+      const bodies = targets.map((t) => [t.legs[0], t.legs[1]] as [Vec2, Vec2]);
+      const keepPwr = [term.pwr, ...padsOf(f, "pwr")];
+      const keepGnd = [term.gnd, ...padsOf(f, "gnd")];
+      // Straighten each net against the other's route, so shortcuts cannot cross where the other net goes.
+      const rawGnd = asTree(dedupe(dodgeChips(gnd.pts, targets, onBody)), "gnd", term.gnd, padsOf(f, "gnd"));
+      const outPwr = straighten(
+        asTree(dedupe(dodgeChips(pwr.pts, targets, onBody)), "pwr", term.pwr, padsOf(f, "pwr")),
+        keepPwr, bodies, onBody, rawGnd, clearW, overlapTol,
+      );
+      const outGnd = straighten(rawGnd, keepGnd, bodies, onBody, outPwr, clearW, overlapTol);
+      // Straightening drives the nets together, so build both plans and let the score pick.
+      const straightened = [...outPwr, ...outGnd];
+      const asRouted = [
+        ...asTree(dedupe(dodgeChips(pwr.pts, targets, onBody)), "pwr", term.pwr, padsOf(f, "pwr")),
+        ...rawGnd,
+      ];
+      return score(straightened, f) <= score(asRouted, f) ? straightened : asRouted;
+    };
     return finish();
   };
 
-  const padsFor = (f: boolean[]): PadPair[] => {
-    const out = pads.map((p) => p);
-    for (let i = 0; i < order.length; i++) {
-      const t = targets[order[i]!]!;
-      const [l0, l1] = t.legs;
-      out[t.slot] = f[i] ? { pwr: l1, gnd: l0 } : { pwr: l0, gnd: l1 };
-    }
-    return out;
-  };
-
-  // Rank: over-LED, then crossings, then overlap. Overlap is never traded for the other two.
-  const overlapTol = diag * 0.008; // about a tape width: closer than this and the strips are on each other
-  const score = (tr: Trace2D[], f: boolean[]): number =>
-    countOverLed(tr, padsFor(f)) * 1e9 +
-    countNetCrossings(tr) * 1e6 +
-    overlapLength(tr, overlapTol);
 
   // First-improvement flips from each seed, keep the best. No one seed wins everywhere.
   let flip = seeds[0]!;
@@ -417,6 +437,62 @@ function asTree(pts: Vec2[], net: "pwr" | "gnd", first: Vec2, required: Vec2[]):
     }
   }
   return out.length ? out : [{ pts, net }];
+}
+
+/**
+ * Pull runs straight where the direct line is legal: on the body, a tape width off chips,
+ * not crossing the other net. Pads and terminals are anchors a shortcut may not skip.
+ */
+function straighten(
+  traces: Trace2D[],
+  keep: Vec2[],
+  bodies: [Vec2, Vec2][],
+  onBody: (a: Vec2, b: Vec2) => boolean,
+  others: Trace2D[],
+  clear: number,
+  apart: number,
+): Trace2D[] {
+  const anchors = new Set(keep.map(ptKey));
+  const legal = (a: Vec2, b: Vec2): boolean => {
+    if (!onBody(a, b)) return false;
+    const L = Math.sqrt(dist2(a, b));
+    const steps = Math.max(2, Math.ceil(L / (clear * 0.5)));
+    for (const [c, d] of bodies) {
+      // only the landing pad's neighbourhood is exempt, same rule as the under-chip measure
+      const own = anchors.has(ptKey(c)) ? c : anchors.has(ptKey(d)) ? d : null;
+      for (let k = 0; k <= steps; k++) {
+        const u = k / steps;
+        const m = { x: a.x + (b.x - a.x) * u, y: a.y + (b.y - a.y) * u };
+        if (own && Math.sqrt(dist2(m, own)) <= clear * 1.2) continue;
+        if (segPointDist(c, d, m) < clear) return false;
+      }
+    }
+    // shortcut must stay a tape width from the other net, or straightening makes them shadow each other
+    for (const o of others) {
+      for (let i = 1; i < o.pts.length; i++) {
+        if (segNearSeg(a, b, o.pts[i - 1]!, o.pts[i]!) < apart) return false;
+      }
+    }
+    return true;
+  };
+
+  return traces.map((t) => {
+    const pts = t.pts;
+    const out: Vec2[] = [pts[0]!];
+    let i = 0;
+    while (i < pts.length - 1) {
+      // reach as far ahead as the direct line allows, stopping at the first anchor
+      let best = i + 1;
+      for (let j = i + 2; j < pts.length; j++) {
+        if (anchors.has(ptKey(pts[j - 1]!))) break; // cannot skip past a pad or a terminal
+        if (!legal(pts[i]!, pts[j]!)) continue;
+        best = j;
+      }
+      out.push(pts[best]!);
+      i = best;
+    }
+    return { pts: out, net: t.net };
+  });
 }
 
 /** Binary min-heap keyed by string, for the corridor search */
@@ -785,6 +861,15 @@ export function countUnderLed(
 }
 
 const isOrigin = (p: Vec2): boolean => p.x === 0 && p.y === 0;
+
+/** Closest approach of segments ab and cd, 0 if they intersect */
+function segNearSeg(a: Vec2, b: Vec2, c: Vec2, d: Vec2): number {
+  if (segsCross(a, b, c, d)) return 0;
+  return Math.min(
+    segPointDist(a, b, c), segPointDist(a, b, d),
+    segPointDist(c, d, a), segPointDist(c, d, b),
+  );
+}
 
 /** Distance from p to segment ab */
 function segPointDist(a: Vec2, b: Vec2, p: Vec2): number {
