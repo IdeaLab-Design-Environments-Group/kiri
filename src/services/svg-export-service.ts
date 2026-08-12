@@ -1,5 +1,6 @@
 /** Picks the pattern the SVG export targets (viewer model, else loaded fold) and builds the payload. Pure. */
 import { buildFkldSvgExport, type SvgExportPayload } from "../model/fkld-svg-export.js";
+import type { Circuit } from "../model/electronics.js";
 import type { LoadedModel } from "../model/fold-file.js";
 import type { ShownModel } from "./sim-scene-service.js";
 

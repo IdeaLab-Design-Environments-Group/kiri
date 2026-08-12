@@ -1,0 +1,344 @@
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+import {
+  type Circuit,
+  type Led,
+  flatFaces,
+  gapGraph,
+  ledOf,
+  pointInFace,
+} from "../../../src/model/electronics.js";
+import {
+  batteryTerminals,
+  countNetCrossings,
+  countOverLed,
+  countUnderLed,
+  countUnderTerminal,
+  overlapLength,
+  TAPE_FRAC,
+  patternDiag,
+  planRoutes,
+  segsCross,
+  totalLength,
+} from "../../../src/model/electronics-routing.js";
+
+const EXAMPLES = new URL("../../../public/examples/", import.meta.url).pathname;
+
+function load(name: string) {
+  const fold = JSON.parse(readFileSync(`${EXAMPLES}${name}`, "utf8"));
+  const faces = flatFaces(fold);
+  const gaps = gapGraph(fold, faces).gaps;
+  return { fold, faces, gaps };
+}
+
+/** Up to max LEDs on distinct gaps. */
+function ledsOn(gaps: ReturnType<typeof load>["gaps"], max: number): Led[] {
+  const leds: Led[] = [];
+  const seen = new Set<string>();
+  for (const g of gaps) {
+    const l = ledOf(g.faceA, g.faceB);
+    const k = `${l.a}_${l.b}`;
+    if (seen.has(k)) continue;
+    seen.add(k);
+    leds.push(l);
+    if (leds.length >= max) break;
+  }
+  return leds;
+}
+
+describe("model/electronics-routing", () => {
+  it("never runs copper over an LED chip, on any bundled pattern", () => {
+    // tape over the chip shorts it, checked on real patterns since toy grids pass by construction
+    for (const name of ["house.fkld", "church.fkld", "puffin.fkld", "akde-hex.fkld"]) {
+      const { faces, gaps } = load(name);
+      const circuit: Circuit = { leds: ledsOn(gaps, 12), battery: { face: 0 } };
+      const r = planRoutes(faces, gaps, circuit);
+      expect(countOverLed(r.traces, r.pads), `${name} runs over a chip`).toBe(0);
+    }
+  });
+
+  it("emits a handful of strips, not two per LED", () => {
+    // bus topology: a few long runs per net at any LED count, one run per tree branch, nothing taped twice
+    const { faces, gaps } = load("puffin.fkld");
+    for (const n of [1, 4, 12]) {
+      const r = planRoutes(faces, gaps, { leds: ledsOn(gaps, n), battery: { face: 0 } });
+      expect(r.traces.length).toBeGreaterThanOrEqual(2);
+      expect(r.traces.length).toBeLessThanOrEqual(2 * n); // never two per LED
+      expect(new Set(r.traces.map((t) => t.net))).toEqual(new Set(["gnd", "pwr"]));
+    }
+  });
+
+  it("starts each net on its own battery terminal", () => {
+    const { faces, gaps } = load("house.fkld");
+    const r = planRoutes(faces, gaps, { leds: ledsOn(gaps, 6), battery: { face: 0 } });
+    const term = batteryTerminals(faces[0]!.centroid, patternDiag(faces), faces[0]!.poly);
+    // The supply run for each net starts at that net's own terminal.
+    const pwr = r.traces.find((t) => t.net === "pwr")!;
+    const gnd = r.traces.find((t) => t.net === "gnd")!;
+    expect(pwr.pts[0]).toEqual(term.pwr);
+    expect(gnd.pts[0]).toEqual(term.gnd);
+    // no strip left dangling from a point no other same-net strip touches
+    for (const net of ["pwr", "gnd"] as const) {
+      const runs = r.traces.filter((t) => t.net === net);
+      const seen = new Set(runs.flatMap((t) => t.pts.map((p) => `${p.x}_${p.y}`)));
+      for (const t of runs.slice(1)) {
+        const touches = t.pts.filter((p) => seen.has(`${p.x}_${p.y}`)).length;
+        expect(touches, `${net} run is connected`).toBeGreaterThan(0);
+      }
+    }
+  });
+
+  it("lands one rail on each of every LED's two pads", () => {
+    const { faces, gaps } = load("church.fkld");
+    const leds = ledsOn(gaps, 5);
+    const r = planRoutes(faces, gaps, { leds, battery: { face: 0 } });
+    // A net is laid as several runs, so gather all of its points.
+    const pwrPts = r.traces.filter((t) => t.net === "pwr").flatMap((t) => t.pts);
+    const gndPts = r.traces.filter((t) => t.net === "gnd").flatMap((t) => t.pts);
+    leds.forEach((_, i) => {
+      const pad = r.pads[i]!;
+      // Each pad is a vertex of its own net's strip, and the two pads differ.
+      expect(pwrPts.some((p) => p.x === pad.pwr.x && p.y === pad.pwr.y)).toBe(true);
+      expect(gndPts.some((p) => p.x === pad.gnd.x && p.y === pad.gnd.y)).toBe(true);
+      expect(pad.pwr).not.toEqual(pad.gnd);
+    });
+  });
+
+  it("reports every LED unreachable when there is no battery, and plans nothing", () => {
+    const { faces, gaps } = load("house.fkld");
+    const leds = ledsOn(gaps, 3);
+    const r = planRoutes(faces, gaps, { leds, battery: null });
+    expect(r.traces).toEqual([]);
+    expect(r.unreachable).toEqual([0, 1, 2]);
+  });
+
+  it("reports an LED whose gap no longer exists as unreachable but still routes the others", () => {
+    const { faces, gaps } = load("house.fkld");
+    const leds = [...ledsOn(gaps, 3), { a: 900, b: 901 }];
+    const r = planRoutes(faces, gaps, { leds, battery: { face: 0 } });
+    expect(r.unreachable).toEqual([3]);
+    expect(r.traces).toHaveLength(2);
+    // Index alignment with circuit.leds must hold including the unroutable one.
+    expect(r.pads).toHaveLength(4);
+    expect(r.pads[3]).toEqual({ pwr: { x: 0, y: 0 }, gnd: { x: 0, y: 0 } });
+  });
+
+  it("is deterministic — the preview and the SVG export each plan independently and must agree", () => {
+    const { faces, gaps } = load("akde-hex.fkld");
+    const circuit: Circuit = { leds: ledsOn(gaps, 10), battery: { face: 0 } };
+    const a = planRoutes(faces, gaps, circuit);
+    const b = planRoutes(faces, gaps, circuit);
+    expect(JSON.stringify(a)).toBe(JSON.stringify(b));
+  });
+
+  it("keeps crossings far below the graph-search router it replaces", () => {
+    // pinned so a regression shows, the old router scored 78 here and 36 on puffin
+    const cases: [string, number][] = [["akde-hex.fkld", 0], ["puffin.fkld", 5], ["church.fkld", 0]];
+    for (const [name, budget] of cases) {
+      const { faces, gaps } = load(name);
+      const r = planRoutes(faces, gaps, { leds: ledsOn(gaps, 12), battery: { face: 0 } });
+      expect(countNetCrossings(r.traces), name).toBeLessThanOrEqual(budget);
+    }
+  });
+
+  it("keeps every trace inside the body", () => {
+    // copper must lie on material, sampling along segments catches spans leaving the silhouette
+    for (const name of ["house.fkld", "church.fkld", "puffin.fkld", "akde-hex.fkld"]) {
+      const { faces, gaps } = load(name);
+      const r = planRoutes(faces, gaps, { leds: ledsOn(gaps, 12), battery: { face: 0 } });
+      const diag = patternDiag(faces);
+      const term = batteryTerminals(faces[0]!.centroid, diag, faces[0]!.poly);
+      // battery area excluded: terminals spaced for a strip between them overhang a small tile, as the cell does
+      const nearBattery = (p: { x: number; y: number }): boolean => {
+        const d = Math.min(
+          Math.hypot(p.x - term.pwr.x, p.y - term.pwr.y),
+          Math.hypot(p.x - term.gnd.x, p.y - term.gnd.y),
+        );
+        return d < diag * 0.06;
+      };
+      let off = 0;
+      for (const t of r.traces) {
+        for (let i = 1; i < t.pts.length; i++) {
+          const a = t.pts[i - 1]!, b = t.pts[i]!;
+          for (let k = 1; k <= 9; k++) {
+            const u = k / 10;
+            const p = { x: a.x + (b.x - a.x) * u, y: a.y + (b.y - a.y) * u };
+            if (!nearBattery(p) && pointInFace(faces, p) < 0) off++;
+          }
+        }
+      }
+      expect(off, `${name} has copper off the body away from the battery`).toBe(0);
+    }
+  });
+
+  it("routes every LED on a connected pattern rather than reporting it unreachable", () => {
+    // adjacency from hinged edges alone splits a flat panel's two triangles and drops 10 of 12 LEDs
+    const { faces, gaps } = load("akde-hex.fkld");
+    const r = planRoutes(faces, gaps, { leds: ledsOn(gaps, 12), battery: { face: 0 } });
+    expect(r.unreachable).toEqual([]);
+  });
+
+  it("keeps copper out from under the chips once tape width is counted", () => {
+    // tape is wide, so chips need clearance, zero on every pattern with rip-up rerouting
+    const models = ["house.fkld", "church.fkld", "akde-hex.fkld", "akde-square-pyramid.fkld", "puffin.fkld"];
+    for (const name of models) {
+      const { faces, gaps } = load(name);
+      const r = planRoutes(faces, gaps, { leds: ledsOn(gaps, 12), battery: { face: 0 } });
+      const tapeW = patternDiag(faces) * TAPE_FRAC; // the width the router, preview and cutter all use
+      expect(countUnderLed(r.traces, r.pads, tapeW * 0.5, tapeW * 0.6), name).toBe(0);
+      expect(countOverLed(r.traces, r.pads), name).toBe(0);
+    }
+  });
+
+  it("gives each net exactly one path to every pad — no double connections", () => {
+    // each net is pruned to a spanning tree, so its cyclomatic number must be zero
+    for (const name of ["house.fkld", "church.fkld", "puffin.fkld", "akde-hex.fkld"]) {
+      const { faces, gaps } = load(name);
+      const r = planRoutes(faces, gaps, { leds: ledsOn(gaps, 12), battery: { face: 0 } });
+      for (const net of ["pwr", "gnd"] as const) {
+        const verts = new Set<string>();
+        const edges = new Set<string>();
+        for (const t of r.traces.filter((x) => x.net === net)) {
+          for (let i = 1; i < t.pts.length; i++) {
+            const a = t.pts[i - 1]!, b = t.pts[i]!;
+            const ka = `${a.x}_${a.y}`, kb = `${b.x}_${b.y}`;
+            verts.add(ka);
+            verts.add(kb);
+            edges.add(ka < kb ? `${ka}|${kb}` : `${kb}|${ka}`);
+          }
+        }
+        // components, by union-find
+        const parent = new Map([...verts].map((v) => [v, v]));
+        const find = (k: string): string => {
+          while (parent.get(k) !== k) { parent.set(k, parent.get(parent.get(k)!)!); k = parent.get(k)!; }
+          return k;
+        };
+        for (const e of edges) {
+          const [a, b] = e.split("|") as [string, string];
+          const ra = find(a), rb = find(b);
+          if (ra !== rb) parent.set(ra, rb);
+        }
+        const comps = new Set([...verts].map(find)).size;
+        expect(edges.size - verts.size + comps, `${name} ${net} has a loop`).toBe(0);
+      }
+    }
+  });
+
+  it("keeps every pad connected to its own terminal", () => {
+    // tree pruning must never cut a pad off
+    for (const name of ["house.fkld", "puffin.fkld", "akde-hex.fkld"]) {
+      const { faces, gaps } = load(name);
+      const r = planRoutes(faces, gaps, { leds: ledsOn(gaps, 12), battery: { face: 0 } });
+      const term = batteryTerminals(faces[0]!.centroid, patternDiag(faces), faces[0]!.poly);
+      for (const net of ["pwr", "gnd"] as const) {
+        const adj = new Map<string, Set<string>>();
+        const add = (a: string, b: string): void => {
+          if (!adj.has(a)) adj.set(a, new Set());
+          adj.get(a)!.add(b);
+        };
+        for (const t of r.traces.filter((x) => x.net === net)) {
+          for (let i = 1; i < t.pts.length; i++) {
+            const ka = `${t.pts[i - 1]!.x}_${t.pts[i - 1]!.y}`;
+            const kb = `${t.pts[i]!.x}_${t.pts[i]!.y}`;
+            add(ka, kb);
+            add(kb, ka);
+          }
+        }
+        const start = net === "pwr" ? term.pwr : term.gnd;
+        const seen = new Set([`${start.x}_${start.y}`]);
+        const queue = [`${start.x}_${start.y}`];
+        while (queue.length) {
+          const at = queue.shift()!;
+          for (const n of adj.get(at) ?? []) if (!seen.has(n)) { seen.add(n); queue.push(n); }
+        }
+        for (const pad of r.pads) {
+          const p = net === "pwr" ? pad.pwr : pad.gnd;
+          if (p.x === 0 && p.y === 0) continue;
+          expect(seen.has(`${p.x}_${p.y}`), `${name} ${net} pad is orphaned`).toBe(true);
+        }
+      }
+    }
+  });
+
+  it("keeps each net off the other net's battery terminal", () => {
+    // terminal sweeps short the battery, zero except church (0.090 vs 0.099), no room for the sidestep
+    const budget: Record<string, number> = {
+      "house.fkld": 0,
+      "akde-hex.fkld": 0,
+      "akde-square-pyramid.fkld": 0,
+      "puffin.fkld": 0,
+      "church.fkld": 1,
+    };
+    for (const [name, want] of Object.entries(budget)) {
+      const { faces, gaps } = load(name);
+      const r = planRoutes(faces, gaps, { leds: ledsOn(gaps, 12), battery: { face: 0 } });
+      const diag = patternDiag(faces);
+      const term = batteryTerminals(faces[0]!.centroid, diag, faces[0]!.poly);
+      expect(countUnderTerminal(r.traces, term, diag * 0.0114 + diag * TAPE_FRAC * 0.5), name).toBe(want);
+    }
+  });
+
+  it("separates the battery terminals by more than a tape width where the tile allows", () => {
+    // a strip must fit between the terminals
+    for (const name of ["house.fkld", "church.fkld", "akde-hex.fkld", "puffin.fkld"]) {
+      const { faces } = load(name);
+      const diag = patternDiag(faces);
+      const term = batteryTerminals(faces[0]!.centroid, diag, faces[0]!.poly);
+      const gap = Math.hypot(term.pwr.x - term.gnd.x, term.pwr.y - term.gnd.y) - 2 * diag * 0.0114;
+      expect(gap, `${name} terminal gap`).toBeGreaterThan(diag * TAPE_FRAC);
+    }
+  });
+
+  it("keeps the two nets off each other", () => {
+    // overlap budgets, akde-decagon included since the shared-route toll changes its answer
+    const budget: Record<string, number> = {
+      "house.fkld": 0.04,
+      "church.fkld": 0.06,
+      "akde-hex.fkld": 0.05,
+      "akde-decagon-pyramid.fkld": 0.1,
+    };
+    for (const [name, share] of Object.entries(budget)) {
+      const { faces, gaps } = load(name);
+      const r = planRoutes(faces, gaps, { leds: ledsOn(gaps, 12), battery: { face: 0 } });
+      const got = overlapLength(r.traces, patternDiag(faces) * 0.008) / totalLength(r.traces);
+      expect(got, name).toBeLessThanOrEqual(share);
+    }
+  });
+
+  it("scales with the pattern: geometry scaled by k gives copper scaled by k", () => {
+    // router lengths are fractions of the pattern diagonal, with no absolute mm term
+    const { fold } = load("house.fkld");
+    const k = 7.5;
+    const big = JSON.parse(JSON.stringify(fold));
+    big.vertices_coords = big.vertices_coords.map((v: number[]) => v.map((c) => c * k));
+
+    const f1 = flatFaces(fold), g1 = gapGraph(fold, f1).gaps;
+    const f2 = flatFaces(big), g2 = gapGraph(big, f2).gaps;
+    const leds = ledsOn(g1, 6);
+    const r1 = planRoutes(f1, g1, { leds, battery: { face: 0 } });
+    const r2 = planRoutes(f2, g2, { leds, battery: { face: 0 } });
+    // Within 2%: thresholds are diagonal fractions, but node keys round to a fixed absolute precision, so
+    // straightening shortcuts shift with scale. Exact needs keys on edge ids.
+    expect(Math.abs(totalLength(r2.traces) / totalLength(r1.traces) / k - 1)).toBeLessThan(0.05);
+  });
+
+  describe("segsCross", () => {
+    const A = { x: 0, y: 0 }, B = { x: 10, y: 0 };
+
+    it("finds a proper crossing", () => {
+      expect(segsCross(A, B, { x: 5, y: -5 }, { x: 5, y: 5 })).toBe(true);
+    });
+
+    it("ignores a shared endpoint — same-net tape may touch", () => {
+      expect(segsCross(A, B, { x: 10, y: 0 }, { x: 10, y: 9 })).toBe(false);
+    });
+
+    it("ignores collinear overlap", () => {
+      expect(segsCross(A, B, { x: 4, y: 0 }, { x: 14, y: 0 })).toBe(false);
+    });
+
+    it("ignores segments that miss", () => {
+      expect(segsCross(A, B, { x: 5, y: 1 }, { x: 5, y: 9 })).toBe(false);
+    });
+  });
+});

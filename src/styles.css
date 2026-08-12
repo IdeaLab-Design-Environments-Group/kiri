@@ -716,3 +716,148 @@ body {
   background: #fff;
   cursor: pointer;
 }
+
+/* ---- Electronics modal (LED copper-tape routing) ------------------------- */
+.el-modal {
+  width: min(980px, 96vw);
+}
+.el-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.75rem 1rem 0.9rem;
+}
+/* toolbar: groups split by hairline dividers, soft buttons, gentle active state */
+.el-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.8rem;
+  padding: 0.9rem 1.1rem 1rem;
+  background: #fff;
+}
+.el-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+}
+.el-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+}
+.el-group + .el-group {
+  margin-left: 0.6rem;
+  padding-left: 0.85rem;
+  border-left: 1px solid var(--border, #e4e7ec);
+}
+.el-tool,
+.el-clear,
+.el-export,
+.el-export-carrier,
+.el-view,
+.el-zoom-in,
+.el-zoom-out,
+.el-fit {
+  font: inherit;
+  font-size: 0.85rem;
+  padding: 0.3rem 0.7rem;
+  border: 1px solid var(--border, #e4e7ec);
+  border-radius: var(--radius-sm, 8px);
+  background: #fff;
+  color: #344054;
+  cursor: pointer;
+  transition: background 0.12s, border-color 0.12s, color 0.12s;
+}
+.el-zoom-in,
+.el-zoom-out {
+  min-width: 1.9rem;
+  font-weight: 600;
+  line-height: 1;
+}
+.el-tool:hover,
+.el-clear:hover,
+.el-export:hover,
+.el-export-carrier:hover,
+.el-view:hover,
+.el-zoom-in:hover,
+.el-zoom-out:hover,
+.el-fit:hover { background: var(--surface-soft, #f3f5f9); border-color: #cdd3df; }
+.el-view.is-active,
+.el-tool.is-active {
+  background: var(--accent-soft, #eef3ff);
+  color: var(--accent-strong, #1741c4);
+  border-color: var(--accent, #1f6feb);
+  font-weight: 600;
+}
+.el-canvas-wrap {
+  display: flex;
+  justify-content: center;
+  align-items: stretch;
+  background: #fff;
+  border: 1px solid #e2e2e2;
+  border-radius: 4px;
+  padding: 0.5rem;
+}
+.el-svg {
+  width: 100%;
+  height: 62vh; /* fixed frame so the pattern always fits the same on-screen size (preserveAspectRatio) */
+  touch-action: none;
+  cursor: crosshair;
+}
+.el-svg:active { cursor: grabbing; }
+/* non-scaling strokes, so they stay thin on small-coordinate models */
+.el-cloth { fill: #e4e8ee; stroke: #cdd3dc; stroke-width: 0.6; vector-effect: non-scaling-stroke; }
+/* fill-only tiles so F-edge triangles merge into one panel, gaps show the cloth */
+.el-tile { fill: #b3b8c1; stroke: none; }
+/* carrier frame: one copper piece, window is the unfolded pattern, traces held on thin tabs */
+.el-carrier { fill: #c9863f; fill-opacity: 0.3; stroke: #a8702f; stroke-width: 0.6; vector-effect: non-scaling-stroke; }
+.el-carrier-tab { stroke: #a8702f; stroke-opacity: 0.85; stroke-linecap: butt; }
+/* copper tape in the pad colours, one butt-capped segment each, semi-transparent so overlaps show */
+.el-tape { fill: none; stroke-linecap: butt; stroke-linejoin: miter; opacity: 0.55; }
+.el-tape-pwr { stroke: #ff0000; }
+.el-tape-gnd { stroke: #222222; }
+/* LED: PWR red and GND dark pads joined by an amber body */
+.el-led-body { stroke: #d8b24a; stroke-linecap: round; }
+.el-led-pwr { fill: #ee3b30; stroke: #fff; stroke-width: 1; vector-effect: non-scaling-stroke; }
+.el-led-gnd { fill: #2b2f36; stroke: #fff; stroke-width: 1; vector-effect: non-scaling-stroke; }
+.el-led-body.el-led-orphan { stroke: #e6a3a3; }
+.el-led-pwr.el-led-orphan,
+.el-led-gnd.el-led-orphan { stroke: #d24545; stroke-width: 1.6; }
+/* battery: red PWR and dark GND terminals, matching the tape */
+.el-batt { stroke: #fff; stroke-width: 1; vector-effect: non-scaling-stroke; }
+.el-batt-pwr { fill: #ee3b30; }
+.el-batt-gnd { fill: #2b2f36; }
+.el-batt-sign {
+  fill: #fff;
+  font-weight: 700;
+  font-family: system-ui, sans-serif;
+  text-anchor: middle;
+  dominant-baseline: central;
+  pointer-events: none;
+}
+/* bottom row: swatch legend left, status right */
+.el-footer-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem 1rem;
+}
+.el-legend {
+  margin: 0;
+  font-size: 0.78rem;
+  color: var(--muted, #667085);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 0.85rem;
+}
+.el-footer-row .el-status {
+  flex: 0 1 auto;
+  font-size: 0.78rem;
+  color: var(--muted, #667085);
+}
+.el-key-led { color: #b5860a; }
+.el-key-pwr { color: #ff0000; }
+.el-key-gnd { color: #222222; }

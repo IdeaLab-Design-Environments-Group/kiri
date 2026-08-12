@@ -1,0 +1,1076 @@
+/**
+ * Copper tape router: a 2-opted tour past every LED, PWR and GND on its two banks, two strips total.
+ * Never over an LED body, crossings reduced but not eliminated where the tour meets a hinge end-on.
+ */
+import {
+  type Battery,
+  type Circuit,
+  type FlatFace,
+  type GapEdge,
+  type Vec2,
+  dist2,
+  gapForLed,
+  pointInFace,
+} from "./electronics.js";
+
+/** One strip of copper tape: centreline and net */
+export interface Trace2D {
+  pts: Vec2[];
+  net: "pwr" | "gnd";
+}
+
+/** An LED's two pads per net, aligned with circuit.leds */
+export interface PadPair {
+  pwr: Vec2;
+  gnd: Vec2;
+}
+
+export interface RoutedCircuit {
+  traces: Trace2D[];
+  /** Aligned with circuit.leds, unroutable ones get zeroed pads */
+  pads: PadPair[];
+  /** LEDs that could not be reached (no gap or no battery) */
+  unreachable: number[];
+}
+
+export const EMPTY_ROUTE: RoutedCircuit = { traces: [], pads: [], unreachable: [] };
+
+/** Extra cost to pass a hinge with an LED on it. Finite so dead-end tiles stay reachable. */
+const OCCUPIED_TOLL = 500;
+
+/** Crossing points along a shared edge, symmetric and away from the chip at the midpoint */
+const EDGE_CROSSINGS = [1 / 4, 3 / 4];
+
+/** Toll per previous use of a waypoint by the other net, so the nets take different routes */
+const SHARED_TOLL = 2;
+
+/** Tape width as a fraction of the pattern diagonal. Router clearances, preview and export all use it. */
+export const TAPE_FRAC = 0.02;
+
+/** Cost multiplier for routing in the other net's lane. 1.5 keeps copper out from under every chip. */
+const LANE_TOLL = 1.5;
+
+/** Cost to pass the other net's battery terminal. Large (shorts the source), finite so it stays reachable. */
+const TERMINAL_TOLL = 400;
+
+/** Position key for marking occupied hinges, rounded well below feature size */
+const ptKey = (p: Vec2): string => `${Math.round(p.x * 1e6)}_${Math.round(p.y * 1e6)}`;
+
+// ---- small vector helpers ---------------------------------------------------
+
+const sub = (a: Vec2, b: Vec2): Vec2 => ({ x: a.x - b.x, y: a.y - b.y });
+const add = (a: Vec2, b: Vec2): Vec2 => ({ x: a.x + b.x, y: a.y + b.y });
+const scale = (a: Vec2, k: number): Vec2 => ({ x: a.x * k, y: a.y * k });
+const cross = (a: Vec2, b: Vec2): number => a.x * b.y - a.y * b.x;
+const len = (a: Vec2): number => Math.hypot(a.x, a.y);
+
+function unit(a: Vec2): Vec2 {
+  const l = len(a);
+  return l < 1e-12 ? { x: 1, y: 0 } : { x: a.x / l, y: a.y / l };
+}
+
+/** Left normal (90° CCW) */
+const leftOf = (d: Vec2): Vec2 => ({ x: -d.y, y: d.x });
+
+/** Side of the ray origin + t·dir that p is on: +1 left, -1 right */
+function sideOf(origin: Vec2, dir: Vec2, p: Vec2): number {
+  const c = cross(dir, sub(p, origin));
+  return c >= 0 ? 1 : -1;
+}
+
+/** Proper crossing of ab and cd. Shared endpoints and collinear touches do not count. */
+export function segsCross(a: Vec2, b: Vec2, c: Vec2, d: Vec2): boolean {
+  const d1 = cross(sub(b, a), sub(c, a));
+  const d2 = cross(sub(b, a), sub(d, a));
+  const d3 = cross(sub(d, c), sub(a, c));
+  const d4 = cross(sub(d, c), sub(b, c));
+  if (d1 === 0 || d2 === 0 || d3 === 0 || d4 === 0) return false;
+  return (d1 > 0) !== (d2 > 0) && (d3 > 0) !== (d4 > 0);
+}
+
+/** Does polyline pts properly cross segment cd */
+function polyCrosses(pts: Vec2[], c: Vec2, d: Vec2): boolean {
+  for (let i = 1; i < pts.length; i++) {
+    if (segsCross(pts[i - 1]!, pts[i]!, c, d)) return true;
+  }
+  return false;
+}
+
+// ---- battery ----------------------------------------------------------------
+
+/** Battery terminals either side of the face centroid. Shared by preview and router so they match. */
+export function batteryTerminals(centre: Vec2, diag: number, poly?: Vec2[]): PadPair {
+  // Terminals either side of the battery centre, as far apart as the tile allows.
+  // Too narrow and a tape cannot pass between the pads, so neither net can leave its pad.
+  const want = diag * 0.045;
+  const need = diag * 0.0114 + diag * TAPE_FRAC * 0.5; // the square, plus half a tape width
+  let h = want;
+  if (poly && poly.length >= 3) {
+    let room = Infinity;
+    for (let n = 0; n < poly.length; n++) {
+      const d = segPointDist(poly[n]!, poly[(n + 1) % poly.length]!, centre);
+      if (d < room) room = d;
+    }
+    // floor scales with tape width so a strip can always pass between the pads
+    h = Math.max(need + diag * TAPE_FRAC, Math.min(want, room - need));
+  }
+  return { pwr: { x: centre.x + h, y: centre.y }, gnd: { x: centre.x - h, y: centre.y } };
+}
+
+/** Pattern diagonal, the scale for all relative lengths here */
+export function patternDiag(faces: FlatFace[]): number {
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const f of faces) {
+    for (const p of f.poly) {
+      if (p.x < minX) minX = p.x;
+      if (p.y < minY) minY = p.y;
+      if (p.x > maxX) maxX = p.x;
+      if (p.y > maxY) maxY = p.y;
+    }
+  }
+  if (!Number.isFinite(minX)) return 1;
+  return Math.hypot(maxX - minX, maxY - minY) || 1;
+}
+
+// ---- the router -------------------------------------------------------------
+
+/** An LED that will be wired */
+interface Target {
+  /** Index into circuit.leds */
+  slot: number;
+  /** Hinge midpoint, where the bus passes */
+  hinge: Vec2;
+  /** Hinge end corners. Running along this puts the LED's pads on opposite banks. */
+  ends: [Vec2, Vec2];
+  /** The two landing pads (pinched tile legs) */
+  legs: [Vec2, Vec2];
+  /** Face of each leg, to join a pad to the corridor graph */
+  legFaces: [number, number];
+}
+
+/** Plan copper for circuit. Deterministic, since preview and SVG export route separately and must agree. */
+export function planRoutes(
+  faces: FlatFace[],
+  gaps: GapEdge[],
+  circuit: Circuit,
+): RoutedCircuit {
+  const pads: PadPair[] = circuit.leds.map(() => ({ pwr: { x: 0, y: 0 }, gnd: { x: 0, y: 0 } }));
+  const unreachable: number[] = [];
+  const battery: Battery | null = circuit.battery;
+  if (!battery || !faces[battery.face]) {
+    circuit.leds.forEach((_, i) => unreachable.push(i));
+    return { traces: [], pads, unreachable };
+  }
+
+  const diag = patternDiag(faces);
+  const centre = faces[battery.face]!.centroid;
+  const term = batteryTerminals(centre, diag, faces[battery.face]!.poly);
+
+  // wirable LEDs. One whose gap is gone has no pads
+  const targets: Target[] = [];
+  circuit.leds.forEach((led, slot) => {
+    const gap = gapForLed(gaps, led);
+    if (!gap) {
+      unreachable.push(slot);
+      return;
+    }
+    targets.push({
+      slot,
+      hinge: gap.point,
+      ends: gap.ends,
+      legs: [gap.legA, gap.legB],
+      legFaces: [gap.faceA, gap.faceB],
+    });
+  });
+  if (!targets.length) return { traces: [], pads, unreachable };
+
+  // Drop LEDs on islands the battery cannot reach over material, and report them.
+  const corridor = buildCorridor(faces, gaps);
+  const reach = reachableFaces(corridor, battery.face);
+  for (let i = targets.length - 1; i >= 0; i--) {
+    const t = targets[i]!;
+    if (reach.has(t.legFaces[0]) || reach.has(t.legFaces[1])) continue;
+    unreachable.push(t.slot);
+    targets.splice(i, 1);
+  }
+  unreachable.sort((a, b) => a - b);
+  if (!targets.length) return { traces: [], pads, unreachable };
+
+  // Tour: nearest neighbour from the battery, then 2-opt.
+  // A 2-opt optimum has no self-crossings, and the rails only cross where the tour does.
+  const order = twoOpt(nearestTour(centre, targets), centre, targets);
+
+  // each net takes the pad on its own bank of the travel direction
+  const dirs: Vec2[] = [];
+  for (let i = 0; i < order.length; i++) {
+    const prev = i === 0 ? centre : targets[order[i - 1]!]!.hinge;
+    const next = i === order.length - 1 ? null : targets[order[i + 1]!]!.hinge;
+    const here = targets[order[i]!]!.hinge;
+    dirs.push(unit(next ? sub(next, prev) : sub(here, prev)));
+  }
+
+  // PWR bank is the side the + terminal is on as the bus leaves the battery
+  const bank = sideOf(centre, dirs[0]!, term.pwr) || 1;
+
+  const spine: Vec2[] = [centre, ...order.map((oi) => targets[oi]!.hinge)];
+  const laneOf = (p: Vec2): number => {
+    let best = Infinity, side = 1;
+    for (let i = 1; i < spine.length; i++) {
+      const a = spine[i - 1]!, b = spine[i]!;
+      const d = segPointDist(a, b, p);
+      if (d < best) { best = d; side = sideOf(a, unit(sub(b, a)), p); }
+    }
+    return side;
+  };
+  const lanePref = new Map<string, { pwr: number; gnd: number }>();
+  for (const [key, p] of corridor.point) {
+    const lane = laneOf(p);
+    lanePref.set(key, {
+      pwr: lane === bank ? 0 : LANE_TOLL,
+      gnd: lane === bank ? LANE_TOLL : 0,
+    });
+  }
+
+  // flip[i] swaps LED i's pads between banks, a local change on a chain
+  const seeds: boolean[][] = [
+    // geometric seed: each pad on the bank it already faces
+    order.map((oi, i) => sideOf(targets[oi]!.hinge, dirs[i]!, targets[oi]!.legs[0]!) !== bank),
+    order.map(() => false),
+    order.map(() => true),
+  ];
+
+  // Each net runs pad to pad in tour order on its own bank, through the corridor graph to stay on the body.
+  // Occupied hinges are expensive to pass, so tiles behind them stay reachable.
+  const occupied = new Set(targets.map((t) => ptKey(t.hinge)));
+  let dirPwr = false, dirGnd = false;
+  const padsFor = (f: boolean[]): PadPair[] => {
+    const out = pads.map((p) => p);
+    for (let i = 0; i < order.length; i++) {
+      const t = targets[order[i]!]!;
+      const [l0, l1] = t.legs;
+      out[t.slot] = f[i] ? { pwr: l1, gnd: l0 } : { pwr: l0, gnd: l1 };
+    }
+    return out;
+  };
+
+  // Rank: over-LED, then crossings, then overlap. Overlap is never traded for the other two.
+  const clearW = diag * TAPE_FRAC * 0.5; // half a tape width: closer than this and copper is under the chip
+  // pad half-width plus half a tape, so copper clears the square itself
+  const termClear = diag * 0.0114 + clearW;
+  const overlapTol = diag * TAPE_FRAC * 0.75; // closer than this and the strips are on each other
+  const score = (tr: Trace2D[], f: boolean[]): number =>
+    // Both chip measures, ranked first: width-aware misses clips at the own pad, zero-width misses tape alongside
+    (countUnderLed(tr, padsFor(f), clearW, clearW * 1.2) +
+      countOverLed(tr, padsFor(f)) +
+      countUnderTerminal(tr, term, termClear)) * 1e9 +
+    countNetCrossings(tr) * 1e6 +
+    overlapLength(tr, overlapTol) +
+    // length ranks last, shorter wins a tie
+    totalLength(tr) * 1e-6;
+
+  /** Does a straight run from a to b stay on the material */
+  const onBody = (a: Vec2, b: Vec2): boolean => {
+    for (let k = 1; k < 10; k++) {
+      const u = k / 10;
+      if (pointInFace(faces, { x: a.x + (b.x - a.x) * u, y: a.y + (b.y - a.y) * u }) < 0) return false;
+    }
+    return true;
+  };
+
+  const build = (f: boolean[]): Trace2D[] => {
+    // what the first net routed, the second pays a toll to reuse it
+    /** Route one net with a toll on waypoints in avoid. Returns the route and its waypoints. */
+    const railPts = (
+      net: "pwr" | "gnd",
+      rev: boolean,
+      avoid: Map<string, number>,
+    ): { pts: Vec2[]; used: Map<string, number> } => {
+      const lane = (key: string): number => (net === "pwr" ? lanePref.get(key)?.pwr : lanePref.get(key)?.gnd) ?? 0;
+      // never route through the other net's terminal
+      const forbidden = net === "pwr" ? term.gnd : term.pwr;
+      // Each net may work the tour from either end.
+      const seq = rev ? order.map((_, k) => order.length - 1 - k) : order.map((_, k) => k);
+      const pick = (i: number): { pad: Vec2; face: number } => {
+        const t = targets[order[i]!]!;
+        const swap = net === "pwr" ? f[i]! : !f[i]!;
+        return swap
+          ? { pad: t.legs[1], face: t.legFaces[1] }
+          : { pad: t.legs[0], face: t.legFaces[0] };
+      };
+      const mine = net === "pwr" ? term.pwr : term.gnd;
+      const out: Vec2[] = [mine];
+      // leave the terminal heading away from the other one, so the first segment cannot sweep across it
+      const away = add(mine, scale(unit(sub(mine, forbidden)), termClear * 0.9));
+      if (onBody(mine, away)) out.push(away);
+      const used = new Map<string, number>();
+      let fromFace = battery.face;
+      for (const i of seq) {
+        const { pad, face } = pick(i);
+        // the LED being landed on is allowed
+        const t = targets[order[i]!]!;
+        const blocked = new Set(occupied);
+        blocked.delete(ptKey(t.hinge));
+        // toll the other net's route and this net's own so far, so neither doubles back
+        const toll = new Map(avoid);
+        for (const [k, v] of used) toll.set(k, (toll.get(k) ?? 0) + v);
+        for (const k of lanePref.keys()) toll.set(k, (toll.get(k) ?? 0) + lane(k));
+        for (const [k, p] of corridor.point) {
+          if (Math.sqrt(dist2(p, forbidden)) < termClear) toll.set(k, (toll.get(k) ?? 0) + TERMINAL_TOLL);
+        }
+        for (const p of corridorPath(corridor, fromFace, face, blocked, toll, {
+          at: forbidden,
+          r: termClear,
+        })) {
+          out.push(p);
+          used.set(ptKey(p), (used.get(ptKey(p)) ?? 0) + 1);
+        }
+        out.push(pad);
+        fromFace = face;
+      }
+      return { pts: out, used };
+    };
+
+    // PWR routes first, GND pays a toll on PWR's waypoints to go round the other way
+    const pwr = railPts("pwr", dirPwr, new Map());
+    const gnd = railPts("gnd", dirGnd, pwr.used);
+    /** Pads this net must reach, the only valid branch ends */
+    const padsOf = (fl: boolean[], net: "pwr" | "gnd"): Vec2[] =>
+      order.map((oi, i) => {
+        const t = targets[oi]!;
+        const swap = net === "pwr" ? fl[i]! : !fl[i]!;
+        return swap ? t.legs[1] : t.legs[0];
+      });
+
+    const finish = (): Trace2D[] => {
+      const bodies = targets.map((t) => [t.legs[0], t.legs[1]] as [Vec2, Vec2]);
+      const keepPwr = [term.pwr, ...padsOf(f, "pwr")];
+      const keepGnd = [term.gnd, ...padsOf(f, "gnd")];
+      // Push runs that pass too close to the other net's terminal out around it.
+      // Pad-landing segments are not covered by the corridor or straightening.
+      const clearTerm = (rail: Vec2[], forbidden: Vec2): Vec2[] => {
+        const out: Vec2[] = [rail[0]!];
+        for (let i = 1; i < rail.length; i++) {
+          const a = out[out.length - 1]!, b = rail[i]!;
+          if (segPointDist(a, b, forbidden) >= termClear) {
+            out.push(b);
+            continue;
+          }
+          // Step aside, perpendicular to the run, on the far side from the terminal.
+          const d = unit(sub(b, a));
+          const n = leftOf(d);
+          const side = sideOf(a, d, forbidden) > 0 ? -1 : 1;
+          const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+          const w = add(mid, scale(n, side * termClear * 1.2));
+          const ok =
+            segPointDist(a, w, forbidden) >= termClear &&
+            segPointDist(w, b, forbidden) >= termClear &&
+            onBody(a, w) && onBody(w, b);
+          if (ok) out.push(w);
+          out.push(b);
+        }
+        return out;
+      };
+      const rawGnd = asTree(dedupe(dodgeChips(gnd.pts, targets, onBody)), "gnd", term.gnd, padsOf(f, "gnd"))
+        .map((t) => ({ ...t, pts: clearTerm(t.pts, term.pwr) }));
+      const rawPwr = asTree(dedupe(dodgeChips(pwr.pts, targets, onBody)), "pwr", term.pwr, padsOf(f, "pwr"))
+        .map((t) => ({ ...t, pts: clearTerm(t.pts, term.gnd) }));
+      const outPwr = straighten(
+        rawPwr, [...keepPwr, ...junctions(rawPwr)], bodies, onBody, rawGnd, clearW, overlapTol,
+        term.gnd, termClear,
+      );
+      const outGnd = straighten(
+        rawGnd, [...keepGnd, ...junctions(rawGnd)], bodies, onBody, outPwr, clearW, overlapTol,
+        term.pwr, termClear,
+      );
+      // Straightening drives the nets together, so build both plans and let the score pick.
+      const straightened = [...outPwr, ...outGnd];
+      const asRouted = [...rawPwr, ...rawGnd];
+      return score(straightened, f) <= score(asRouted, f) ? straightened : asRouted;
+    };
+    return finish();
+  };
+
+
+  // First-improvement flips from each seed, keep the best. No one seed wins everywhere.
+  let flip = seeds[0]!;
+  let best = build(flip);
+  let bestS = score(best, flip);
+  for (const seed of seeds) {
+    const f = seed.slice();
+    let tr = build(f);
+    let sc = score(tr, f);
+    for (let sweep = 0; sweep < order.length && sc > 0; sweep++) {
+      let moved = false;
+      for (let i = 0; i < order.length && sc > 0; i++) {
+        f[i] = !f[i];
+        const cand = build(f);
+        const cs = score(cand, f);
+        if (cs < sc) {
+          tr = cand;
+          sc = cs;
+          moved = true;
+        } else {
+          f[i] = !f[i];
+        }
+      }
+      if (!moved) break;
+    }
+    if (sc < bestS) {
+      bestS = sc;
+      best = tr;
+      flip = f.slice();
+    }
+  }
+
+  // with polarity fixed, try each net in both directions (four builds)
+  for (const [dp, dg] of [[false, false], [true, false], [false, true], [true, true]] as [boolean, boolean][]) {
+    const keepP: boolean = dirPwr;
+    const keepG: boolean = dirGnd;
+    dirPwr = dp;
+    dirGnd = dg;
+    const cand = build(flip);
+    const sc = score(cand, flip);
+    if (sc < bestS) {
+      bestS = sc;
+      best = cand;
+    } else {
+      dirPwr = keepP;
+      dirGnd = keepG;
+    }
+  }
+
+  for (let i = 0; i < order.length; i++) {
+    const t = targets[order[i]!]!;
+    const [l0, l1] = t.legs;
+    pads[t.slot] = flip[i] ? { pwr: l1, gnd: l0 } : { pwr: l0, gnd: l1 };
+  }
+
+  return { traces: best, pads, unreachable };
+}
+
+/** Turn a net's walk into tape to lay: drop retraced segments and split the tree into long chains. */
+function asTree(pts: Vec2[], net: "pwr" | "gnd", first: Vec2, required: Vec2[]): Trace2D[] {
+  if (pts.length < 2) return [{ pts, net }];
+
+  const nodes = new Map<string, Vec2>();
+  const edges = new Map<string, { a: string; b: string; w: number }>();
+  for (let i = 1; i < pts.length; i++) {
+    const a = pts[i - 1]!, b = pts[i]!;
+    const ka = ptKey(a), kb = ptKey(b);
+    if (ka === kb) continue;
+    nodes.set(ka, a);
+    nodes.set(kb, b);
+    // Keyed, so a segment walked twice is stored once.
+    edges.set(chordKey(a, b), { a: ka, b: kb, w: Math.sqrt(dist2(a, b)) });
+  }
+  if (!edges.size) return [{ pts, net }];
+
+  // spanning tree, shortest edges first, drops cycles so each pad has one path
+  const parent = new Map<string, string>();
+  const find = (k: string): string => {
+    let r = k;
+    while (parent.get(r) !== r) r = parent.get(r)!;
+    while (parent.get(k) !== r) { const nxt = parent.get(k)!; parent.set(k, r); k = nxt; }
+    return r;
+  };
+  for (const k of nodes.keys()) parent.set(k, k);
+
+  const adj = new Map<string, Set<string>>();
+  for (const k of nodes.keys()) adj.set(k, new Set());
+  const sorted = [...edges.values()].sort((x, y) => x.w - y.w || (x.a < y.a ? -1 : 1));
+  for (const e of sorted) {
+    const ra = find(e.a), rb = find(e.b);
+    if (ra === rb) continue; // would close a loop: that is the double connection
+    parent.set(ra, rb);
+    adj.get(e.a)!.add(e.b);
+    adj.get(e.b)!.add(e.a);
+  }
+
+  // prune dead ends that are not pads or the terminal
+  const keep = new Set(required.map(ptKey));
+  keep.add(ptKey(first));
+  for (;;) {
+    const dead = [...adj.keys()].filter((k) => adj.get(k)!.size === 1 && !keep.has(k));
+    if (!dead.length) break;
+    for (const k of dead) {
+      for (const n of adj.get(k)!) adj.get(n)!.delete(k);
+      adj.get(k)!.clear();
+    }
+  }
+
+  // longest runs from this net's terminal
+  const out: Trace2D[] = [];
+  const firstKey = ptKey(first);
+  const starts = [...adj.keys()].sort((a, b) => {
+    if (a === firstKey) return -1;
+    if (b === firstKey) return 1;
+    return (adj.get(a)!.size - adj.get(b)!.size) || (a < b ? -1 : 1);
+  });
+  for (const from of starts) {
+    while (adj.get(from)!.size) {
+      const chain: Vec2[] = [nodes.get(from)!];
+      let at = from;
+      for (;;) {
+        const next = adj.get(at)!.values().next();
+        if (next.done) break;
+        const to = next.value;
+        adj.get(at)!.delete(to);
+        adj.get(to)!.delete(at);
+        chain.push(nodes.get(to)!);
+        at = to;
+      }
+      if (chain.length >= 2) out.push({ pts: chain, net });
+    }
+  }
+  return out.length ? out : [{ pts, net }];
+}
+
+/** Points where one run of a net joins another. Straightening must keep these or the circuit opens. */
+function junctions(traces: Trace2D[]): Vec2[] {
+  const count = new Map<string, { p: Vec2; n: number }>();
+  for (const t of traces) {
+    // count a point once per run
+    for (const key of new Set(t.pts.map(ptKey))) {
+      const at = t.pts.find((p) => ptKey(p) === key)!;
+      const rec = count.get(key);
+      if (rec) rec.n++;
+      else count.set(key, { p: at, n: 1 });
+    }
+  }
+  return [...count.values()].filter((r) => r.n > 1).map((r) => r.p);
+}
+
+/**
+ * Pull runs straight where the direct line is legal: on the body, a tape width off chips,
+ * not crossing the other net. Pads and terminals are anchors a shortcut may not skip.
+ */
+function straighten(
+  traces: Trace2D[],
+  keep: Vec2[],
+  bodies: [Vec2, Vec2][],
+  onBody: (a: Vec2, b: Vec2) => boolean,
+  others: Trace2D[],
+  clear: number,
+  apart: number,
+  forbidden: Vec2,
+  forbiddenClear: number,
+): Trace2D[] {
+  const anchors = new Set(keep.map(ptKey));
+  const legal = (a: Vec2, b: Vec2): boolean => {
+    if (!onBody(a, b)) return false;
+    // A shortcut may not sweep across the other net's battery terminal.
+    if (segPointDist(a, b, forbidden) < forbiddenClear) return false;
+    const L = Math.sqrt(dist2(a, b));
+    const steps = Math.max(2, Math.ceil(L / (clear * 0.5)));
+    for (const [c, d] of bodies) {
+      // no shortcut may cross a chip, pad exemption or not
+      if (segsCross(a, b, c, d)) return false;
+      // only the landing pad's neighbourhood is exempt, same rule as the under-chip measure
+      const own = anchors.has(ptKey(c)) ? c : anchors.has(ptKey(d)) ? d : null;
+      for (let k = 0; k <= steps; k++) {
+        const u = k / steps;
+        const m = { x: a.x + (b.x - a.x) * u, y: a.y + (b.y - a.y) * u };
+        if (own && Math.sqrt(dist2(m, own)) <= clear * 1.2) continue;
+        if (segPointDist(c, d, m) < clear) return false;
+      }
+    }
+    // shortcut must stay a tape width from the other net, or straightening makes them shadow each other
+    for (const o of others) {
+      for (let i = 1; i < o.pts.length; i++) {
+        if (segNearSeg(a, b, o.pts[i - 1]!, o.pts[i]!) < apart) return false;
+      }
+    }
+    return true;
+  };
+
+  return traces.map((t) => {
+    const pts = t.pts;
+    const out: Vec2[] = [pts[0]!];
+    let i = 0;
+    while (i < pts.length - 1) {
+      // reach as far ahead as the direct line allows, stopping at the first anchor
+      let best = i + 1;
+      for (let j = i + 2; j < pts.length; j++) {
+        if (anchors.has(ptKey(pts[j - 1]!))) break; // cannot skip past a pad or a terminal
+        if (!legal(pts[i]!, pts[j]!)) continue;
+        best = j;
+      }
+      out.push(pts[best]!);
+      i = best;
+    }
+    return { pts: out, net: t.net };
+  });
+}
+
+/** Binary min-heap keyed by string, for the corridor search */
+class MinHeap {
+  private readonly keys: string[] = [];
+  private readonly cost: number[] = [];
+
+  push(key: string, c: number): void {
+    this.keys.push(key);
+    this.cost.push(c);
+    let i = this.keys.length - 1;
+    while (i > 0) {
+      const p = (i - 1) >> 1;
+      if (this.cost[p]! <= this.cost[i]!) break;
+      this.swap(i, p);
+      i = p;
+    }
+  }
+
+  pop(): string | null {
+    if (!this.keys.length) return null;
+    const top = this.keys[0]!;
+    const lastKey = this.keys.pop()!;
+    const lastCost = this.cost.pop()!;
+    if (this.keys.length) {
+      this.keys[0] = lastKey;
+      this.cost[0] = lastCost;
+      let i = 0;
+      for (;;) {
+        const l = 2 * i + 1, r = l + 1;
+        let m = i;
+        if (l < this.keys.length && this.cost[l]! < this.cost[m]!) m = l;
+        if (r < this.keys.length && this.cost[r]! < this.cost[m]!) m = r;
+        if (m === i) break;
+        this.swap(i, m);
+        i = m;
+      }
+    }
+    return top;
+  }
+
+  private swap(a: number, b: number): void {
+    [this.keys[a], this.keys[b]] = [this.keys[b]!, this.keys[a]!];
+    [this.cost[a], this.cost[b]] = [this.cost[b]!, this.cost[a]!];
+  }
+}
+
+/** Unordered key for a chord between two midpoints */
+function chordKey(a: Vec2, b: Vec2): string {
+  const ka = ptKey(a), kb = ptKey(b);
+  return ka < kb ? `${ka}|${kb}` : `${kb}|${ka}`;
+}
+
+/** Does a chord between two boundary points stay on the face. Sampled to catch concave faces. */
+function chordInside(f: FlatFace, a: Vec2, b: Vec2): boolean {
+  for (let k = 1; k < 8; k++) {
+    const u = k / 8;
+    const m = { x: a.x + (b.x - a.x) * u, y: a.y + (b.y - a.y) * u };
+    if (!pointInPolyLocal(f.poly, m)) return false;
+  }
+  return true;
+}
+
+/** Even-odd point in polygon, independent of face indices */
+function pointInPolyLocal(poly: Vec2[], p: Vec2): boolean {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const a = poly[i]!, b = poly[j]!;
+    if (a.y > p.y !== b.y > p.y && p.x < ((b.x - a.x) * (p.y - a.y)) / (b.y - a.y) + a.x) inside = !inside;
+  }
+  return inside;
+}
+
+/** Faces reachable from start over the material */
+function reachableFaces(c: Corridor, start: number): Set<number> {
+  const seen = new Set<number>([start]);
+  const queue = [start];
+  while (queue.length) {
+    const at = queue.shift()!;
+    for (const m of c.mids.get(at) ?? []) {
+      for (const f of c.faceOf.get(ptKey(m)) ?? []) {
+        if (seen.has(f)) continue;
+        seen.add(f);
+        queue.push(f);
+      }
+    }
+  }
+  return seen;
+}
+
+/** Move waypoints on occupied hinges to the nearer end corner when that clears the chip. */
+function dodgeChips(pts: Vec2[], targets: Target[], onBody: (a: Vec2, b: Vec2) => boolean): Vec2[] {
+  const byHinge = new Map<string, Target>();
+  for (const t of targets) byHinge.set(ptKey(t.hinge), t);
+  const out = pts.slice();
+  for (let i = 1; i < out.length - 1; i++) {
+    const t = byHinge.get(ptKey(out[i]!));
+    if (!t) continue;
+    const a = out[i - 1]!, b = out[i + 1]!;
+    const body: [Vec2, Vec2] = [t.legs[0], t.legs[1]];
+    if (!segsCross(a, out[i]!, ...body) && !segsCross(out[i]!, b, ...body)) continue;
+    // take the first end corner that clears the chip on both sides
+    for (const end of [t.ends[0], t.ends[1]].sort((x, y) => dist2(x, a) - dist2(y, a))) {
+      // dodge only counts if it clears the chip and stays on the body
+      if (
+        !segsCross(a, end, ...body) &&
+        !segsCross(end, b, ...body) &&
+        onBody(a, end) &&
+        onBody(end, b)
+      ) {
+        out[i] = end;
+        break;
+      }
+    }
+  }
+  return out;
+}
+
+/** Travel network: face centres joined to their hinge midpoints, so paths stay inside the silhouette. */
+interface Corridor {
+  /** Per face: its edge midpoints, the ways in and out */
+  mids: Map<number, Vec2[]>;
+  /** Faces owning each midpoint. A shared-edge midpoint belongs to both tiles. */
+  faceOf: Map<string, number[]>;
+  point: Map<string, Vec2>;
+  /** Per face: midpoint pairs whose chord stays on the tile */
+  chords: Map<number, Set<string>>;
+}
+
+/** Travel network over edge midpoints, with chords across each face so a second net has other routes. */
+function buildCorridor(faces: FlatFace[], gaps: GapEdge[]): Corridor {
+  const mids = new Map<number, Vec2[]>();
+  const faceOf = new Map<string, number[]>();
+  const point = new Map<string, Vec2>();
+  const gapKeys = new Set(gaps.map((g) => ptKey(g.point)));
+
+  faces.forEach((f, fi) => {
+    const list: Vec2[] = [];
+    const n = f.verts.length;
+    for (let k = 0; k < n; k++) {
+      // measure from the lower vertex id so both faces compute identical crossing points
+      const va = f.verts[k]!, vb = f.verts[(k + 1) % n]!;
+      const fwd = va <= vb;
+      const pa = fwd ? f.poly[k]! : f.poly[(k + 1) % n]!;
+      const pb = fwd ? f.poly[(k + 1) % n]! : f.poly[k]!;
+      // two crossing points per edge so the nets need not meet at every tile boundary
+      for (const u of EDGE_CROSSINGS) {
+        const m = { x: pa.x + (pb.x - pa.x) * u, y: pa.y + (pb.y - pa.y) * u };
+        const key = ptKey(m);
+        list.push(m);
+        point.set(key, m);
+        const owners = faceOf.get(key) ?? [];
+        if (!owners.includes(fi)) owners.push(fi);
+        faceOf.set(key, owners);
+      }
+    }
+    mids.set(fi, list);
+  });
+
+  // keep only chords that stay on the tile, concave faces have some that leave it
+  const chords = new Map<number, Set<string>>();
+  faces.forEach((f, fi) => {
+    const list = mids.get(fi) ?? [];
+    const ok = new Set<string>();
+    for (let a = 0; a < list.length; a++) {
+      for (let b = a + 1; b < list.length; b++) {
+        if (chordInside(f, list[a]!, list[b]!)) {
+          ok.add(chordKey(list[a]!, list[b]!));
+        }
+      }
+    }
+    chords.set(fi, ok);
+  });
+  // gap midpoints should already be edge midpoints, drop any that are not
+  for (const key of gapKeys) {
+    if (!point.has(key)) continue;
+  }
+  return { mids, faceOf, point, chords };
+}
+
+/** Waypoints from tile from to tile to, pads excluded. taken makes waypoints the other net used dearer. */
+function corridorPath(
+  c: Corridor,
+  from: number,
+  to: number,
+  blocked: Set<string>,
+  taken: Map<string, number>,
+  forbid: { at: Vec2; r: number } | null,
+): Vec2[] {
+  // Try with terminal-sweeping chords forbidden first, fall back to tolled search if no route.
+  if (forbid) {
+    const strict = searchCorridor(c, from, to, blocked, taken, forbid, true);
+    if (strict.length) return strict;
+  }
+  return searchCorridor(c, from, to, blocked, taken, forbid, false);
+}
+
+function searchCorridor(
+  c: Corridor,
+  from: number,
+  to: number,
+  blocked: Set<string>,
+  taken: Map<string, number>,
+  forbid: { at: Vec2; r: number } | null,
+  strict: boolean,
+): Vec2[] {
+  if (from === to) return [];
+  const starts = c.mids.get(from) ?? [];
+  const goal = new Set((c.mids.get(to) ?? []).map(ptKey));
+  if (!starts.length || !goal.size) return [];
+
+  const cost = (key: string, step: number): number => {
+    const chip = blocked.has(key) ? OCCUPIED_TOLL : 1;
+    const shared = 1 + (taken.get(key) ?? 0) * SHARED_TOLL;
+    return step * chip * shared;
+  };
+
+  const dist = new Map<string, number>();
+  const prev = new Map<string, string>();
+  const seen = new Set<string>();
+  const heap = new MinHeap();
+  for (const m of starts) {
+    const k = ptKey(m);
+    const d = cost(k, 0);
+    dist.set(k, d);
+    heap.push(k, d);
+  }
+
+  let end: string | null = null;
+  while (true) {
+    // heap since this runs inside a descent loop
+    const top = heap.pop();
+    if (!top) break;
+    const at: string | null = top;
+    if (seen.has(at)) continue;
+    const best = dist.get(at)!;
+    if (goal.has(at)) { end = at; break; }
+    seen.add(at);
+    const here = c.point.get(at)!;
+    // neighbours: other midpoints of every face this one belongs to
+    for (const f of c.faceOf.get(at) ?? []) {
+      const ok = c.chords.get(f);
+      for (const m of c.mids.get(f) ?? []) {
+        const k = ptKey(m);
+        if (k === at) continue;
+        if (ok && !ok.has(chordKey(here, m))) continue; // that chord would leave the tile
+        // a chord can pass near the terminal with both ends clear, so measure the chord
+        const sweeps = forbid ? segPointDist(here, m, forbid.at) < forbid.r : false;
+        if (sweeps && strict) continue;
+        const w = best + cost(k, Math.sqrt(dist2(here, m))) * (sweeps ? TERMINAL_TOLL : 1);
+        if (w < (dist.get(k) ?? Infinity)) {
+          dist.set(k, w);
+          prev.set(k, at);
+          heap.push(k, w);
+        }
+      }
+    }
+  }
+  if (!end) return [];
+  const out: Vec2[] = [];
+  let cur: string | undefined = end;
+  while (cur) {
+    out.push(c.point.get(cur)!);
+    cur = prev.get(cur);
+  }
+  out.reverse();
+  return out;
+}
+
+/** Greedy nearest-neighbour order from the battery */
+function nearestTour(centre: Vec2, targets: Target[]): number[] {
+  const left = targets.map((_, i) => i);
+  const order: number[] = [];
+  let at = centre;
+  while (left.length) {
+    let best = 0;
+    for (let k = 1; k < left.length; k++) {
+      if (dist2(targets[left[k]!]!.hinge, at) < dist2(targets[left[best]!]!.hinge, at)) best = k;
+    }
+    const pick = left.splice(best, 1)[0]!;
+    order.push(pick);
+    at = targets[pick]!.hinge;
+  }
+  return order;
+}
+
+/** 2-opt on the open path from the battery, run to a local optimum to remove self-crossings */
+function twoOpt(order: number[], centre: Vec2, targets: Target[]): number[] {
+  const pos = (i: number): Vec2 => (i < 0 ? centre : targets[order[i]!]!.hinge);
+  const tourLen = (): number => {
+    let s = 0;
+    for (let i = 0; i < order.length; i++) s += len(sub(pos(i), pos(i - 1)));
+    return s;
+  };
+  let improved = true;
+  let guard = 0;
+  while (improved && guard++ < 64) {
+    improved = false;
+    for (let i = 0; i < order.length - 1 && !improved; i++) {
+      for (let j = i + 1; j < order.length && !improved; j++) {
+        const before = tourLen();
+        const span = order.slice(i, j + 1).reverse();
+        const trial = [...order.slice(0, i), ...span, ...order.slice(j + 1)];
+        const kept = order;
+        order = trial;
+        if (tourLen() < before - 1e-12) improved = true;
+        else order = kept;
+      }
+    }
+  }
+  return order;
+}
+
+/** Drop consecutive duplicate points to avoid zero-length segments */
+function dedupe(pts: Vec2[]): Vec2[] {
+  const out: Vec2[] = [];
+  for (const p of pts) {
+    const last = out[out.length - 1];
+    if (last && dist2(last, p) < 1e-18) continue;
+    out.push(p);
+  }
+  return out;
+}
+
+/** Count proper PWR/GND crossings */
+export function countNetCrossings(traces: Trace2D[]): number {
+  let n = 0;
+  for (let i = 0; i < traces.length; i++) {
+    for (let j = i + 1; j < traces.length; j++) {
+      const A = traces[i]!, B = traces[j]!;
+      if (A.net === B.net) continue; // same net may overlap freely: single-sided tape, one potential
+      for (let a = 1; a < A.pts.length; a++) {
+        for (let b = 1; b < B.pts.length; b++) {
+          if (segsCross(A.pts[a - 1]!, A.pts[a]!, B.pts[b - 1]!, B.pts[b]!)) n++;
+        }
+      }
+    }
+  }
+  return n;
+}
+
+/** Count traces running over an LED body */
+export function countOverLed(traces: Trace2D[], pads: PadPair[]): number {
+  let n = 0;
+  for (const t of traces) {
+    for (const p of pads) {
+      if (p.pwr.x === 0 && p.pwr.y === 0 && p.gnd.x === 0 && p.gnd.y === 0) continue;
+      // landing on its own pad is fine
+      if (polyCrosses(t.pts, p.pwr, p.gnd)) n++;
+    }
+  }
+  return n;
+}
+
+/**
+ * Chips with tape under them: centreline within clear of the body, own pad landing allowed.
+ * countOverLed misses these since it ignores tape width. Still violated on bundled models.
+ */
+export function countUnderLed(
+  traces: Trace2D[],
+  pads: PadPair[],
+  clear: number,
+  padR: number,
+): number {
+  let n = 0;
+  for (const pad of pads) {
+    if (isOrigin(pad.pwr) && isOrigin(pad.gnd)) continue;
+    let bad = false;
+    for (const t of traces) {
+      const own = t.net === "pwr" ? pad.pwr : pad.gnd;
+      for (let i = 1; i < t.pts.length && !bad; i++) {
+        const a = t.pts[i - 1]!, b = t.pts[i]!;
+        const L = len(sub(b, a));
+        const steps = Math.max(2, Math.ceil(L / (clear * 0.5)));
+        for (let k = 0; k <= steps; k++) {
+          const u = k / steps;
+          const m = { x: a.x + (b.x - a.x) * u, y: a.y + (b.y - a.y) * u };
+          if (len(sub(m, own)) <= padR) continue; // landing on its own pad is expected
+          if (segPointDist(pad.pwr, pad.gnd, m) < clear) { bad = true; break; }
+        }
+      }
+      if (bad) break;
+    }
+    if (bad) n++;
+  }
+  return n;
+}
+
+const isOrigin = (p: Vec2): boolean => p.x === 0 && p.y === 0;
+
+/** Closest approach of segments ab and cd, 0 if they intersect */
+function segNearSeg(a: Vec2, b: Vec2, c: Vec2, d: Vec2): number {
+  if (segsCross(a, b, c, d)) return 0;
+  return Math.min(
+    segPointDist(a, b, c), segPointDist(a, b, d),
+    segPointDist(c, d, a), segPointDist(c, d, b),
+  );
+}
+
+/** Distance from p to segment ab */
+function segPointDist(a: Vec2, b: Vec2, p: Vec2): number {
+  const ab = sub(b, a);
+  const L2 = ab.x * ab.x + ab.y * ab.y;
+  const t = L2 < 1e-18 ? 0 : Math.max(0, Math.min(1, ((p.x - a.x) * ab.x + (p.y - a.y) * ab.y) / L2));
+  return len(sub(p, { x: a.x + ab.x * t, y: a.y + ab.y * t }));
+}
+
+/** Runs passing under the other net's battery terminal, which shorts the battery */
+export function countUnderTerminal(
+  traces: Trace2D[],
+  term: PadPair,
+  clear: number,
+): number {
+  let n = 0;
+  for (const t of traces) {
+    const forbidden = t.net === "pwr" ? term.gnd : term.pwr;
+    for (let i = 1; i < t.pts.length; i++) {
+      if (segPointDist(t.pts[i - 1]!, t.pts[i]!, forbidden) < clear) {
+        n++;
+        break; // one fault per run is enough to report
+      }
+    }
+  }
+  return n;
+}
+
+/**
+ * Length where PWR and GND lie on each other, sampled. Same-net overlap is fine.
+ * Unsolved: both nets share one spine through the pattern.
+ */
+export function overlapLength(traces: Trace2D[], tol: number): number {
+  const pwr = traces.filter((t) => t.net === "pwr");
+  const gnd = traces.filter((t) => t.net === "gnd");
+  let shared = 0;
+  for (const a of pwr) {
+    for (let i = 1; i < a.pts.length; i++) {
+      const p = a.pts[i - 1]!, q = a.pts[i]!;
+      const L = len(sub(q, p));
+      if (L < 1e-12) continue;
+      const steps = Math.max(2, Math.ceil(L / tol));
+      let hits = 0;
+      for (let k = 0; k < steps; k++) {
+        const u = (k + 0.5) / steps;
+        const m = { x: p.x + (q.x - p.x) * u, y: p.y + (q.y - p.y) * u };
+        if (gnd.some((b) => nearPolyline(b.pts, m) <= tol)) hits++;
+      }
+      shared += (L * hits) / steps;
+    }
+  }
+  return shared;
+}
+
+/** Distance from p to polyline pts */
+function nearPolyline(pts: Vec2[], p: Vec2): number {
+  let best = Infinity;
+  for (let i = 1; i < pts.length; i++) {
+    const a = pts[i - 1]!, b = pts[i]!;
+    const ab = sub(b, a);
+    const L2 = ab.x * ab.x + ab.y * ab.y;
+    const t = L2 < 1e-18 ? 0 : Math.max(0, Math.min(1, ((p.x - a.x) * ab.x + (p.y - a.y) * ab.y) / L2));
+    const d = len(sub(p, { x: a.x + ab.x * t, y: a.y + ab.y * t }));
+    if (d < best) best = d;
+  }
+  return best;
+}
+
+/** Total copper length */
+export function totalLength(traces: Trace2D[]): number {
+  let s = 0;
+  for (const t of traces) {
+    for (let i = 1; i < t.pts.length; i++) s += len(sub(t.pts[i]!, t.pts[i - 1]!));
+  }
+  return s;
+}
