@@ -190,6 +190,22 @@ export function planRoutes(
   // PWR bank is the side the + terminal is on as the bus leaves the battery
   const bank = sideOf(centre, dirs[0]!, term.pwr) || 1;
 
+  const spine: Vec2[] = [centre, ...order.map((oi) => targets[oi]!.hinge)];
+  const laneOf = (p: Vec2): number => {
+    let best = Infinity, side = 1;
+    for (let i = 1; i < spine.length; i++) {
+      const a = spine[i - 1]!, b = spine[i]!;
+      const d = segPointDist(a, b, p);
+      if (d < best) { best = d; side = sideOf(a, unit(sub(b, a)), p); }
+    }
+    return side;
+  };
+  const lanePref = new Map<string, { pwr: number; gnd: number }>();
+  for (const [key, p] of corridor.point) {
+    const lane = laneOf(p);
+    lanePref.set(key, { pwr: lane === bank ? 0 : 1.5, gnd: lane === bank ? 1.5 : 0 });
+  }
+
   // flip[i] swaps LED i's pads between banks, a local change on a chain
   const seeds: boolean[][] = [
     // geometric seed: each pad on the bank it already faces
@@ -216,8 +232,8 @@ export function planRoutes(
   const clearW = diag * 0.0055; // half a tape width: closer than this and copper is under the chip
   const overlapTol = diag * 0.008; // about a tape width: closer than this and the strips are on each other
   const score = (tr: Trace2D[], f: boolean[]): number =>
-    // width-aware countUnderLed, since countOverLed reads zero with tape over a chip
-    countUnderLed(tr, padsFor(f), clearW, clearW * 1.2) * 1e9 +
+    // Both chip measures, ranked first: width-aware misses clips at the own pad, zero-width misses tape alongside
+    (countUnderLed(tr, padsFor(f), clearW, clearW * 1.2) + countOverLed(tr, padsFor(f))) * 1e9 +
     countNetCrossings(tr) * 1e6 +
     overlapLength(tr, overlapTol) +
     // length ranks last, shorter wins a tie
@@ -240,6 +256,7 @@ export function planRoutes(
       rev: boolean,
       avoid: Map<string, number>,
     ): { pts: Vec2[]; used: Map<string, number> } => {
+      const lane = (key: string): number => (net === "pwr" ? lanePref.get(key)?.pwr : lanePref.get(key)?.gnd) ?? 0;
       // Each net may work the tour from either end.
       const seq = rev ? order.map((_, k) => order.length - 1 - k) : order.map((_, k) => k);
       const pick = (i: number): { pad: Vec2; face: number } => {
@@ -261,6 +278,7 @@ export function planRoutes(
         // toll the other net's route and this net's own so far, so neither doubles back
         const toll = new Map(avoid);
         for (const [k, v] of used) toll.set(k, (toll.get(k) ?? 0) + v);
+        for (const k of lanePref.keys()) toll.set(k, (toll.get(k) ?? 0) + lane(k));
         for (const p of corridorPath(corridor, fromFace, face, blocked, toll)) {
           out.push(p);
           used.set(ptKey(p), (used.get(ptKey(p)) ?? 0) + 1);
@@ -288,17 +306,16 @@ export function planRoutes(
       const keepGnd = [term.gnd, ...padsOf(f, "gnd")];
       // Straighten each net against the other's route, so shortcuts cannot cross where the other net goes.
       const rawGnd = asTree(dedupe(dodgeChips(gnd.pts, targets, onBody)), "gnd", term.gnd, padsOf(f, "gnd"));
+      const rawPwr = asTree(dedupe(dodgeChips(pwr.pts, targets, onBody)), "pwr", term.pwr, padsOf(f, "pwr"));
       const outPwr = straighten(
-        asTree(dedupe(dodgeChips(pwr.pts, targets, onBody)), "pwr", term.pwr, padsOf(f, "pwr")),
-        keepPwr, bodies, onBody, rawGnd, clearW, overlapTol,
+        rawPwr, [...keepPwr, ...junctions(rawPwr)], bodies, onBody, rawGnd, clearW, overlapTol,
       );
-      const outGnd = straighten(rawGnd, keepGnd, bodies, onBody, outPwr, clearW, overlapTol);
+      const outGnd = straighten(
+        rawGnd, [...keepGnd, ...junctions(rawGnd)], bodies, onBody, outPwr, clearW, overlapTol,
+      );
       // Straightening drives the nets together, so build both plans and let the score pick.
       const straightened = [...outPwr, ...outGnd];
-      const asRouted = [
-        ...asTree(dedupe(dodgeChips(pwr.pts, targets, onBody)), "pwr", term.pwr, padsOf(f, "pwr")),
-        ...rawGnd,
-      ];
+      const asRouted = [...rawPwr, ...rawGnd];
       return score(straightened, f) <= score(asRouted, f) ? straightened : asRouted;
     };
     return finish();
@@ -439,6 +456,21 @@ function asTree(pts: Vec2[], net: "pwr" | "gnd", first: Vec2, required: Vec2[]):
   return out.length ? out : [{ pts, net }];
 }
 
+/** Points where one run of a net joins another. Straightening must keep these or the circuit opens. */
+function junctions(traces: Trace2D[]): Vec2[] {
+  const count = new Map<string, { p: Vec2; n: number }>();
+  for (const t of traces) {
+    // count a point once per run
+    for (const key of new Set(t.pts.map(ptKey))) {
+      const at = t.pts.find((p) => ptKey(p) === key)!;
+      const rec = count.get(key);
+      if (rec) rec.n++;
+      else count.set(key, { p: at, n: 1 });
+    }
+  }
+  return [...count.values()].filter((r) => r.n > 1).map((r) => r.p);
+}
+
 /**
  * Pull runs straight where the direct line is legal: on the body, a tape width off chips,
  * not crossing the other net. Pads and terminals are anchors a shortcut may not skip.
@@ -458,6 +490,8 @@ function straighten(
     const L = Math.sqrt(dist2(a, b));
     const steps = Math.max(2, Math.ceil(L / (clear * 0.5)));
     for (const [c, d] of bodies) {
+      // no shortcut may cross a chip, pad exemption or not
+      if (segsCross(a, b, c, d)) return false;
       // only the landing pad's neighbourhood is exempt, same rule as the under-chip measure
       const own = anchors.has(ptKey(c)) ? c : anchors.has(ptKey(d)) ? d : null;
       for (let k = 0; k <= steps; k++) {
