@@ -754,6 +754,8 @@ body {
 .el-tool,
 .el-clear,
 .el-export,
+.el-export-carrier,
+.el-view,
 .el-zoom-in,
 .el-zoom-out,
 .el-fit {
@@ -776,9 +778,12 @@ body {
 .el-tool:hover,
 .el-clear:hover,
 .el-export:hover,
+.el-export-carrier:hover,
+.el-view:hover,
 .el-zoom-in:hover,
 .el-zoom-out:hover,
 .el-fit:hover { background: var(--surface-soft, #f3f5f9); border-color: #cdd3df; }
+.el-view.is-active,
 .el-tool.is-active {
   background: var(--accent-soft, #eef3ff);
   color: var(--accent-strong, #1741c4);
@@ -805,6 +810,9 @@ body {
 .el-cloth { fill: #e4e8ee; stroke: #cdd3dc; stroke-width: 0.6; vector-effect: non-scaling-stroke; }
 /* fill-only tiles so F-edge triangles merge into one panel, gaps show the cloth */
 .el-tile { fill: #b3b8c1; stroke: none; }
+/* carrier frame: one copper piece, window is the unfolded pattern, traces held on thin tabs */
+.el-carrier { fill: #c9863f; fill-opacity: 0.3; stroke: #a8702f; stroke-width: 0.6; vector-effect: non-scaling-stroke; }
+.el-carrier-tab { stroke: #a8702f; stroke-opacity: 0.85; stroke-linecap: butt; }
 /* copper tape in the pad colours, one butt-capped segment each, semi-transparent so overlaps show */
 .el-tape { fill: none; stroke-linecap: butt; stroke-linejoin: miter; opacity: 0.55; }
 .el-tape-pwr { stroke: #ff0000; }
