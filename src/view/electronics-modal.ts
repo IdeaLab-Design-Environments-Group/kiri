@@ -18,7 +18,13 @@ import {
   tilePolys,
 } from "../model/electronics.js";
 import { buildCopperCarrierExport, buildCopperSvgExport } from "../model/copper-svg-export.js";
-import { type RoutedCircuit, EMPTY_ROUTE, batteryTerminals, planRoutes } from "../model/electronics-routing.js";
+import {
+  type RoutedCircuit,
+  EMPTY_ROUTE,
+  TAPE_FRAC,
+  batteryTerminals,
+  planRoutes,
+} from "../model/electronics-routing.js";
 import type { FoldFile } from "../model/fold-file.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -474,45 +480,24 @@ export class ElectronicsModal {
     this.renderStatus();
   }
 
-  /** Carrier frame 5mm outside the bbox, each trace tabbed to the nearest edge, in preview coords */
+  /** Carrier frame and tabs from the export itself, preview world coords are the export's sheet coords */
   private carrierParts(): string[] {
     if (!this.fold) return [];
-    const b = this.bounds;
-    const pad = 5; // mm, export's frame buffer
-    const inner = { x0: b.minX, y0: b.minY, x1: b.maxX, y1: b.maxY };
-    const ring = (x0: number, y0: number, x1: number, y1: number): string => {
+    const out = buildCopperCarrierExport(this.fold, this.routed.traces, this.tapeW());
+    const ring = (r: { x0: number; y0: number; x1: number; y1: number }): string => {
       const c = [
-        this.tp({ x: x0, y: y0 }), this.tp({ x: x1, y: y0 }),
-        this.tp({ x: x1, y: y1 }), this.tp({ x: x0, y: y1 }),
+        { x: r.x0, y: r.y0 }, { x: r.x1, y: r.y0 }, { x: r.x1, y: r.y1 }, { x: r.x0, y: r.y1 },
       ];
       return "M " + c.map((p, i) => (i === 0 ? "" : "L ") + ptStr(p)).join(" ") + " Z";
     };
-    const parts: string[] = [];
-    // outer ring with the window as a hole so it reads as a border
-    parts.push(
-      `<path d="${ring(inner.x0 - pad, inner.y0 - pad, inner.x1 + pad, inner.y1 + pad)} ` +
-        `${ring(inner.x0, inner.y0, inner.x1, inner.y1)}" class="el-carrier" fill-rule="evenodd" />`,
-    );
-    // one tab per run to the nearest edge, as the export does
-    for (const t of this.routed.traces) {
-      let best: { p: Vec2; q: Vec2; d: number } | null = null;
-      for (const p of t.pts) {
-        const opts: [Vec2, number][] = [
-          [{ x: inner.x0 - pad, y: p.y }, p.x - inner.x0],
-          [{ x: inner.x1 + pad, y: p.y }, inner.x1 - p.x],
-          [{ x: p.x, y: inner.y0 - pad }, p.y - inner.y0],
-          [{ x: p.x, y: inner.y1 + pad }, inner.y1 - p.y],
-        ];
-        for (const [q, d] of opts) {
-          if (!best || d < best.d) best = { p, q, d };
-        }
-      }
-      if (!best) continue;
-      const a = this.tp(best.p), z = this.tp(best.q);
-      parts.push(
-        `<line x1="${fmt(a.x)}" y1="${fmt(a.y)}" x2="${fmt(z.x)}" y2="${fmt(z.y)}" ` +
-          `class="el-carrier-tab" stroke-width="${fmt(this.tapeW() * 0.35)}" />`,
-      );
+    const parts: string[] = [
+      // outer edge with the window as a hole so it reads as a border
+      `<path d="${ring(out.frame.outer)} ${ring(out.frame.window)}" class="el-carrier" fill-rule="evenodd" />`,
+    ];
+    for (const path of out.tabPaths) {
+      if (path.length < 2) continue;
+      const d = "M " + path.map((p, i) => (i === 0 ? "" : "L ") + ptStr(p)).join(" ");
+      parts.push(`<path d="${d}" class="el-carrier-tab" fill="none" stroke-width="${fmt(this.tapeW())}" />`);
     }
     return parts;
   }
@@ -530,6 +515,9 @@ export class ElectronicsModal {
       `Exported ${out.filename} — one frame holding ${out.counts.traces} trace` +
       `${out.counts.traces === 1 ? "" : "s"}, ${out.counts.tabs} tab` +
       `${out.counts.tabs === 1 ? "" : "s"} to snip, ${w}mm wide`;
+    if (out.crossingTabs > 0) {
+      msg += ` — warning: ${out.crossingTabs} tab${out.crossingTabs === 1 ? "" : "s"} cross another trace`;
+    }
     if (out.tooNarrow) msg += " — too narrow to cut; scale the pattern up before cutting";
     this.statusEl.textContent = msg;
   }
@@ -555,9 +543,9 @@ export class ElectronicsModal {
     return batteryTerminals(c, this.diag(), poly);
   }
 
-  /** Tape width relative to pattern size, chunky since real tape is wide next to these features */
+  /** Tape width, shared with the router so drawn strips match planned clearances */
   private tapeW(): number {
-    return this.diag() * 0.011;
+    return this.diag() * TAPE_FRAC;
   }
 
   private diag(): number {
