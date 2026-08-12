@@ -407,7 +407,7 @@ export class ElectronicsModal {
     if (this.circuit.battery) {
       const f = this.faces[this.circuit.battery.face];
       if (f) {
-        const term = this.defaultTerminals(f.centroid);
+        const term = this.defaultTerminals(f.centroid, f.poly);
         const rSq = this.markerR() * 0.95;
         const sq = (p: Vec2, cls: string, sign: string): void => {
           const c = this.tp(p);
@@ -430,8 +430,8 @@ export class ElectronicsModal {
   }
 
   /** Battery terminals, shared with the router so copper lands on the drawn squares */
-  private defaultTerminals(c: Vec2): { pwr: Vec2; gnd: Vec2 } {
-    return batteryTerminals(c, this.diag());
+  private defaultTerminals(c: Vec2, poly?: Vec2[]): { pwr: Vec2; gnd: Vec2 } {
+    return batteryTerminals(c, this.diag(), poly);
   }
 
   /** Tape width relative to pattern size, chunky since real tape is wide next to these features */
