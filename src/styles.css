@@ -813,8 +813,14 @@ body {
 /* carrier frame: one copper piece, window is the unfolded pattern, traces held on thin tabs */
 .el-carrier { fill: #c9863f; fill-opacity: 0.3; stroke: #a8702f; stroke-width: 0.6; vector-effect: non-scaling-stroke; }
 .el-carrier-tab { stroke: #a8702f; stroke-opacity: 0.85; stroke-linecap: butt; }
-/* copper tape in the pad colours, one butt-capped segment each, semi-transparent so overlaps show */
-.el-tape { fill: none; stroke-linecap: butt; stroke-linejoin: miter; opacity: 0.55; }
+/* copper tape in the pad colours, one mitred path per run, square ends, semi-transparent */
+.el-tape {
+  fill: none;
+  stroke-linecap: butt;
+  stroke-linejoin: miter;
+  stroke-miterlimit: 2;
+  opacity: 0.55;
+}
 .el-tape-pwr { stroke: #ff0000; }
 .el-tape-gnd { stroke: #222222; }
 /* LED: PWR red and GND dark pads joined by an amber body */

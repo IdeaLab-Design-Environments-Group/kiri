@@ -511,9 +511,19 @@ function asTree(pts: Vec2[], net: "pwr" | "gnd", first: Vec2, required: Vec2[]):
       const chain: Vec2[] = [nodes.get(from)!];
       let at = from;
       for (;;) {
-        const next = adj.get(at)!.values().next();
-        if (next.done) break;
-        const to = next.value;
+        const options = [...adj.get(at)!];
+        if (!options.length) break;
+        // at a junction, carry straight on so a strip does not turn at every fork
+        let to = options[0]!;
+        if (options.length > 1 && chain.length >= 2) {
+          const came = unit(sub(nodes.get(at)!, chain[chain.length - 2]!));
+          let bestDot = -Infinity;
+          for (const cand of options) {
+            const d = unit(sub(nodes.get(cand)!, nodes.get(at)!));
+            const dot = came.x * d.x + came.y * d.y;
+            if (dot > bestDot) { bestDot = dot; to = cand; }
+          }
+        }
         adj.get(at)!.delete(to);
         adj.get(to)!.delete(at);
         chain.push(nodes.get(to)!);

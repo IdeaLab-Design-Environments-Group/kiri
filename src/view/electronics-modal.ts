@@ -417,14 +417,10 @@ export class ElectronicsModal {
     // tape under the components so pads stay readable
     for (const t of this.routed.traces) {
       const cls = t.net === "pwr" ? "el-tape el-tape-pwr" : "el-tape el-tape-gnd";
-      // one segment at a time so butt caps give square tape ends
-      for (let k = 1; k < t.pts.length; k++) {
-        const a = this.tp(t.pts[k - 1]!);
-        const b = this.tp(t.pts[k]!);
-        parts.push(
-          `<path d="M ${ptStr(a)} L ${ptStr(b)}" class="${cls}" stroke-width="${fmt(this.tapeW())}" />`,
-        );
-      }
+      // one path per run with mitred joins, per-segment paths showed a seam at every bend
+      if (t.pts.length < 2) continue;
+      const d = "M " + t.pts.map((p, k) => (k === 0 ? "" : "L ") + ptStr(this.tp(p))).join(" ");
+      parts.push(`<path d="${d}" class="${cls}" stroke-width="${fmt(this.tapeW())}" />`);
     }
     // LED: PWR pad toward face a, GND toward face b, an LED whose gap is gone is drawn as an orphan
     this.circuit.leds.forEach((led, i) => {
@@ -483,7 +479,7 @@ export class ElectronicsModal {
   /** Carrier frame and tabs from the export itself, preview world coords are the export's sheet coords */
   private carrierParts(): string[] {
     if (!this.fold) return [];
-    const out = buildCopperCarrierExport(this.fold, this.routed.traces, this.tapeW());
+    const out = buildCopperCarrierExport(this.fold, this.routed.traces, this.tapeW(), "kiri", this.keepOff());
     const ring = (r: { x0: number; y0: number; x1: number; y1: number }): string => {
       const c = [
         { x: r.x0, y: r.y0 }, { x: r.x1, y: r.y0 }, { x: r.x1, y: r.y1 }, { x: r.x0, y: r.y1 },
@@ -502,19 +498,40 @@ export class ElectronicsModal {
     return parts;
   }
 
+  /** Pads and battery terminals, where a carrier tab must not grip */
+  private keepOff(): Vec2[] {
+    const out: Vec2[] = [];
+    for (const p of this.routed.pads) {
+      if (!isZero(p.pwr)) out.push(p.pwr);
+      if (!isZero(p.gnd)) out.push(p.gnd);
+    }
+    const batt = this.circuit.battery;
+    const face = batt ? this.faces[batt.face] : null;
+    if (face) {
+      const t = this.defaultTerminals(face.centroid, face.poly);
+      out.push(t.pwr, t.gnd);
+    }
+    return out;
+  }
+
   /** Download the carrier frame */
   private exportCarrier(): void {
     if (!this.fold || !this.routed.traces.length) {
       this.statusEl.textContent = "Nothing to export — place a battery and at least one LED first";
       return;
     }
-    const out = buildCopperCarrierExport(this.fold, this.routed.traces, this.tapeW());
+    const out = buildCopperCarrierExport(
+      this.fold, this.routed.traces, this.tapeW(), "kiri", this.keepOff(),
+    );
     this.download(out.filename, out.svg);
     const w = Math.round(out.widthMm * 100) / 100;
     let msg =
       `Exported ${out.filename} — one frame holding ${out.counts.traces} trace` +
       `${out.counts.traces === 1 ? "" : "s"}, ${out.counts.tabs} tab` +
       `${out.counts.tabs === 1 ? "" : "s"} to snip, ${w}mm wide`;
+    if (out.padTabs > 0) {
+      msg += ` — ${out.padTabs} tab${out.padTabs === 1 ? "" : "s"} grip a pad (run too short to grip elsewhere)`;
+    }
     if (out.crossingTabs > 0) {
       msg += ` — warning: ${out.crossingTabs} tab${out.crossingTabs === 1 ? "" : "s"} cross another trace`;
     }
