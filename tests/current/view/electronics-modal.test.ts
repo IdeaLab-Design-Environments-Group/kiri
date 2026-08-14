@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { ElectronicsModal } from "../../../src/view/electronics-modal.js";
 import type { FoldFile } from "../../../src/model/fold-file.js";
+import { flatFaces } from "../../../src/model/electronics.js";
+import { batteryTerminals, patternDiag, tapeWidthFor } from "../../../src/model/electronics-routing.js";
 import { installDom } from "./mock-dom.js";
 
 /** 2x2 grid of unit quads, hinges between neighbours */
@@ -67,6 +69,38 @@ describe("view/electronics-modal", () => {
     expect(modal.svg.innerHTML).not.toBe(before);
     expect(modal.svg.innerHTML).toContain("el-batt-pwr");
     expect(modal.svg.innerHTML).toContain("el-batt-gnd");
+  });
+
+  it("draws the battery pads where the router put them, not at some other tape width", () => {
+    // pad spacing follows tape width, so it must use the router's width or the pads land off the sheet
+    const fold = grid2x2();
+    const { modal } = openOn(fold);
+    modal.selectTool("battery");
+    tapFlat(modal, { x: 0.5, y: 0.5 });
+
+    const rects = [...(modal.svg.innerHTML as string).matchAll(
+      /<rect x="([\d.-]+)" y="([\d.-]+)" width="([\d.-]+)" height="([\d.-]+)"[^>]*class="el-batt /g,
+    )].map((m) => ({ x: Number(m[1]) + Number(m[3]) / 2, y: Number(m[2]) + Number(m[4]) / 2 }));
+    expect(rects).toHaveLength(2);
+
+    // same separation as the router's terminals, sheet transform is a flip and translate, distances kept
+    const faces = flatFaces(fold);
+    const term = batteryTerminals(faces[0]!.centroid, patternDiag(faces), faces[0]!.poly, tapeWidthFor(faces));
+    const want = Math.hypot(term.pwr.x - term.gnd.x, term.pwr.y - term.gnd.y);
+    const got = Math.hypot(rects[0]!.x - rects[1]!.x, rects[0]!.y - rects[1]!.y);
+    // fmt() rounds to 3 decimals, so compare at that precision
+    expect(Math.abs(got - want), `pad spacing ${got} vs router ${want}`).toBeLessThan(2e-3);
+
+    // both pads on the sheet
+    const MARGIN = 8;
+    const b = modal.bounds;
+    const w = b.maxX - b.minX + 2 * MARGIN, h = b.maxY - b.minY + 2 * MARGIN;
+    for (const r of rects) {
+      expect(r.x, "battery pad off the sheet in x").toBeGreaterThanOrEqual(0);
+      expect(r.x, "battery pad off the sheet in x").toBeLessThanOrEqual(w);
+      expect(r.y, "battery pad off the sheet in y").toBeGreaterThanOrEqual(0);
+      expect(r.y, "battery pad off the sheet in y").toBeLessThanOrEqual(h);
+    }
   });
 
   it("draws a placed LED's two pads immediately", () => {
