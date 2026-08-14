@@ -15,7 +15,7 @@ import {
   countUnderLed,
   countUnderTerminal,
   overlapLength,
-  TAPE_FRAC,
+  tapeWidthFor,
   patternDiag,
   planRoutes,
   segsCross,
@@ -71,7 +71,7 @@ describe("model/electronics-routing", () => {
   it("starts each net on its own battery terminal", () => {
     const { faces, gaps } = load("house.fkld");
     const r = planRoutes(faces, gaps, { leds: ledsOn(gaps, 6), battery: { face: 0 } });
-    const term = batteryTerminals(faces[0]!.centroid, patternDiag(faces), faces[0]!.poly);
+    const term = batteryTerminals(faces[0]!.centroid, patternDiag(faces), faces[0]!.poly, tapeWidthFor(faces));
     // The supply run for each net starts at that net's own terminal.
     const pwr = r.traces.find((t) => t.net === "pwr")!;
     const gnd = r.traces.find((t) => t.net === "gnd")!;
@@ -147,7 +147,7 @@ describe("model/electronics-routing", () => {
       const { faces, gaps } = load(name);
       const r = planRoutes(faces, gaps, { leds: ledsOn(gaps, 12), battery: { face: 0 } });
       const diag = patternDiag(faces);
-      const term = batteryTerminals(faces[0]!.centroid, diag, faces[0]!.poly);
+      const term = batteryTerminals(faces[0]!.centroid, diag, faces[0]!.poly, tapeWidthFor(faces));
       // battery area excluded: terminals spaced for a strip between them overhang a small tile, as the cell does
       const nearBattery = (p: { x: number; y: number }): boolean => {
         const d = Math.min(
@@ -184,7 +184,7 @@ describe("model/electronics-routing", () => {
     for (const name of models) {
       const { faces, gaps } = load(name);
       const r = planRoutes(faces, gaps, { leds: ledsOn(gaps, 12), battery: { face: 0 } });
-      const tapeW = patternDiag(faces) * TAPE_FRAC; // the width the router, preview and cutter all use
+      const tapeW = tapeWidthFor(faces); // the width the router, preview and cutter all use
       expect(countUnderLed(r.traces, r.pads, tapeW * 0.5, tapeW * 0.6), name).toBe(0);
       expect(countOverLed(r.traces, r.pads), name).toBe(0);
     }
@@ -229,7 +229,7 @@ describe("model/electronics-routing", () => {
     for (const name of ["house.fkld", "puffin.fkld", "akde-hex.fkld"]) {
       const { faces, gaps } = load(name);
       const r = planRoutes(faces, gaps, { leds: ledsOn(gaps, 12), battery: { face: 0 } });
-      const term = batteryTerminals(faces[0]!.centroid, patternDiag(faces), faces[0]!.poly);
+      const term = batteryTerminals(faces[0]!.centroid, patternDiag(faces), faces[0]!.poly, tapeWidthFor(faces));
       for (const net of ["pwr", "gnd"] as const) {
         const adj = new Map<string, Set<string>>();
         const add = (a: string, b: string): void => {
@@ -267,14 +267,15 @@ describe("model/electronics-routing", () => {
       "akde-hex.fkld": 0,
       "akde-square-pyramid.fkld": 0,
       "puffin.fkld": 0,
-      "church.fkld": 1,
+      // church clean once read as a 130mm sheet, putting the tape in proportion, pinned at 0
+      "church.fkld": 0,
     };
     for (const [name, want] of Object.entries(budget)) {
       const { faces, gaps } = load(name);
       const r = planRoutes(faces, gaps, { leds: ledsOn(gaps, 12), battery: { face: 0 } });
       const diag = patternDiag(faces);
-      const term = batteryTerminals(faces[0]!.centroid, diag, faces[0]!.poly);
-      expect(countUnderTerminal(r.traces, term, diag * 0.0114 + diag * TAPE_FRAC * 0.5), name).toBe(want);
+      const term = batteryTerminals(faces[0]!.centroid, diag, faces[0]!.poly, tapeWidthFor(faces));
+      expect(countUnderTerminal(r.traces, term, diag * 0.0114 + tapeWidthFor(faces) * 0.5), name).toBe(want);
     }
   });
 
@@ -283,9 +284,9 @@ describe("model/electronics-routing", () => {
     for (const name of ["house.fkld", "church.fkld", "akde-hex.fkld", "puffin.fkld"]) {
       const { faces } = load(name);
       const diag = patternDiag(faces);
-      const term = batteryTerminals(faces[0]!.centroid, diag, faces[0]!.poly);
+      const term = batteryTerminals(faces[0]!.centroid, diag, faces[0]!.poly, tapeWidthFor(faces));
       const gap = Math.hypot(term.pwr.x - term.gnd.x, term.pwr.y - term.gnd.y) - 2 * diag * 0.0114;
-      expect(gap, `${name} terminal gap`).toBeGreaterThan(diag * TAPE_FRAC);
+      expect(gap, `${name} terminal gap`).toBeGreaterThan(tapeWidthFor(faces));
     }
   });
 
@@ -317,9 +318,9 @@ describe("model/electronics-routing", () => {
     const leds = ledsOn(g1, 6);
     const r1 = planRoutes(f1, g1, { leds, battery: { face: 0 } });
     const r2 = planRoutes(f2, g2, { leds, battery: { face: 0 } });
-    // Within 2%: thresholds are diagonal fractions, but node keys round to a fixed absolute precision, so
-    // straightening shortcuts shift with scale. Exact needs keys on edge ids.
-    expect(Math.abs(totalLength(r2.traces) / totalLength(r1.traces) / k - 1)).toBeLessThan(0.05);
+    // Node keys round to a fixed absolute precision, so straightening shifts with scale. Bound 0.08: the
+    // pad-clearance pass adds a vertex per pad (0.038 without, 0.065 with). Tighten if keyed on edge ids.
+    expect(Math.abs(totalLength(r2.traces) / totalLength(r1.traces) / k - 1)).toBeLessThan(0.08);
   });
 
   describe("segsCross", () => {

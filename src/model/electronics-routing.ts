@@ -12,6 +12,7 @@ import {
   gapForLed,
   pointInFace,
 } from "./electronics.js";
+import { DEFAULT_PRINT_SIZE } from "./stl-export.js";
 
 /** One strip of copper tape: centreline and net */
 export interface Trace2D {
@@ -44,8 +45,39 @@ const EDGE_CROSSINGS = [1 / 4, 3 / 4];
 /** Toll per previous use of a waypoint by the other net, so the nets take different routes */
 const SHARED_TOLL = 2;
 
-/** Tape width as a fraction of the pattern diagonal. Router clearances, preview and export all use it. */
-export const TAPE_FRAC = 0.02;
+/**
+ * Copper tape width in mm. Router clearances, preview and export all use it.
+ * Absolute, so the pattern must be at physical scale before routing.
+ */
+export const TAPE_MM = 6.5;
+
+/** Sheet size assumed for scale-less patterns, same as the STL export's DEFAULT_PRINT_SIZE */
+export const PRINT_SHEET_MM = DEFAULT_PRINT_SIZE;
+
+/**
+ * Tape width in pattern units. Patterns smaller than the sheet on both axes are treated as cut at
+ * PRINT_SHEET_MM. Larger patterns keep their own scale.
+ */
+export function tapeWidthFor(faces: FlatFace[]): number {
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const f of faces) {
+    for (const p of f.poly) {
+      if (p.x < minX) minX = p.x;
+      if (p.y < minY) minY = p.y;
+      if (p.x > maxX) maxX = p.x;
+      if (p.y > maxY) maxY = p.y;
+    }
+  }
+  if (!Number.isFinite(minX)) return TAPE_MM;
+  const longest = Math.max(maxX - minX, maxY - minY);
+  if (!(longest > 0)) return TAPE_MM;
+  // longest axis under the sheet means scale-less
+  return longest < PRINT_SHEET_MM ? (TAPE_MM * longest) / PRINT_SHEET_MM : TAPE_MM;
+}
+
+/** Pad step-off and max shortcut reach toward the mate pad, as fractions of the LED's pad gap */
+const PAD_STEP_OFF = 0.5;
+const PAD_INTRUDE_MAX = 0.35;
 
 /** Cost multiplier for routing in the other net's lane. 1.5 keeps copper out from under every chip. */
 const LANE_TOLL = 1.5;
@@ -99,11 +131,11 @@ function polyCrosses(pts: Vec2[], c: Vec2, d: Vec2): boolean {
 // ---- battery ----------------------------------------------------------------
 
 /** Battery terminals either side of the face centroid. Shared by preview and router so they match. */
-export function batteryTerminals(centre: Vec2, diag: number, poly?: Vec2[]): PadPair {
+export function batteryTerminals(centre: Vec2, diag: number, poly?: Vec2[], tapeW: number = TAPE_MM): PadPair {
   // Terminals either side of the battery centre, as far apart as the tile allows.
   // Too narrow and a tape cannot pass between the pads, so neither net can leave its pad.
   const want = diag * 0.045;
-  const need = diag * 0.0114 + diag * TAPE_FRAC * 0.5; // the square, plus half a tape width
+  const need = diag * 0.0114 + tapeW * 0.5; // the square, plus half a tape width
   let h = want;
   if (poly && poly.length >= 3) {
     let room = Infinity;
@@ -112,7 +144,7 @@ export function batteryTerminals(centre: Vec2, diag: number, poly?: Vec2[]): Pad
       if (d < room) room = d;
     }
     // floor scales with tape width so a strip can always pass between the pads
-    h = Math.max(need + diag * TAPE_FRAC, Math.min(want, room - need));
+    h = Math.max(need + tapeW, Math.min(want, room - need));
   }
   return { pwr: { x: centre.x + h, y: centre.y }, gnd: { x: centre.x - h, y: centre.y } };
 }
@@ -163,8 +195,9 @@ export function planRoutes(
   }
 
   const diag = patternDiag(faces);
+  const tapeW = tapeWidthFor(faces); // tape in this pattern's units, see tapeWidthFor
   const centre = faces[battery.face]!.centroid;
-  const term = batteryTerminals(centre, diag, faces[battery.face]!.poly);
+  const term = batteryTerminals(centre, diag, faces[battery.face]!.poly, tapeW);
 
   // wirable LEDs. One whose gap is gone has no pads
   const targets: Target[] = [];
@@ -254,10 +287,10 @@ export function planRoutes(
   };
 
   // Rank: over-LED, then crossings, then overlap. Overlap is never traded for the other two.
-  const clearW = diag * TAPE_FRAC * 0.5; // half a tape width: closer than this and copper is under the chip
+  const clearW = tapeW * 0.5; // half a tape width: closer than this and copper is under the chip
   // pad half-width plus half a tape, so copper clears the square itself
   const termClear = diag * 0.0114 + clearW;
-  const overlapTol = diag * TAPE_FRAC * 0.75; // closer than this and the strips are on each other
+  const overlapTol = tapeW * 0.75; // closer than this and the strips are on each other
   const score = (tr: Trace2D[], f: boolean[]): number =>
     // Both chip measures, ranked first: width-aware misses clips at the own pad, zero-width misses tape alongside
     (countUnderLed(tr, padsFor(f), clearW, clearW * 1.2) +
@@ -370,6 +403,52 @@ export function planRoutes(
         }
         return out;
       };
+      /**
+       * Pull a run back out of the chip it just landed on. If a pad segment reaches past PAD_INTRUDE_MAX
+       * across the chip, step off on the far side first. Skipped when the detour leaves material or hits a chip.
+       */
+      const padOf = new Map<string, { own: Vec2; mate: Vec2 }>();
+      for (const t of targets) {
+        padOf.set(ptKey(t.legs[0]), { own: t.legs[0], mate: t.legs[1] });
+        padOf.set(ptKey(t.legs[1]), { own: t.legs[1], mate: t.legs[0] });
+      }
+      const hitsAnyBody = (a: Vec2, b: Vec2): boolean => bodies.some(([c, d]) => segsCross(a, b, c, d));
+      const clearPads = (rail: Vec2[]): Vec2[] => {
+        const out: Vec2[] = [rail[0]!];
+        for (let i = 1; i < rail.length; i++) {
+          const a = out[out.length - 1]!, b = rail[i]!;
+          // pad can be at either end: leaving it, or arriving over the chip
+          const pad = padOf.get(ptKey(a)) ?? padOf.get(ptKey(b));
+          if (!pad) {
+            out.push(b);
+            continue;
+          }
+          const gap2 = dist2(pad.own, pad.mate);
+          if (gap2 < 1e-18) {
+            out.push(b);
+            continue;
+          }
+          // How far along its own chip's axis does this departure reach?
+          const ax = sub(pad.mate, pad.own);
+          let reach = 0;
+          for (let k = 0; k <= 12; k++) {
+            const u = k / 12;
+            const m = { x: a.x + (b.x - a.x) * u, y: a.y + (b.y - a.y) * u };
+            reach = Math.max(reach, ((m.x - pad.own.x) * ax.x + (m.y - pad.own.y) * ax.y) / gap2);
+          }
+          if (reach <= PAD_INTRUDE_MAX) {
+            out.push(b);
+            continue;
+          }
+          const away = add(pad.own, scale(unit(sub(pad.own, pad.mate)), Math.sqrt(gap2) * PAD_STEP_OFF));
+          if (onBody(a, away) && onBody(away, b) && !hitsAnyBody(a, away) && !hitsAnyBody(away, b)) out.push(away);
+          out.push(b);
+        }
+        return out;
+      };
+      const padClear = (ts: Trace2D[]): Trace2D[] => ts.map((t) => ({ ...t, pts: clearPads(t.pts) }));
+
+
       const rawGnd = asTree(dedupe(dodgeChips(gnd.pts, targets, onBody)), "gnd", term.gnd, padsOf(f, "gnd"))
         .map((t) => ({ ...t, pts: clearTerm(t.pts, term.pwr) }));
       const rawPwr = asTree(dedupe(dodgeChips(pwr.pts, targets, onBody)), "pwr", term.pwr, padsOf(f, "pwr"))
@@ -382,9 +461,9 @@ export function planRoutes(
         rawGnd, [...keepGnd, ...junctions(rawGnd)], bodies, onBody, outPwr, clearW, overlapTol,
         term.pwr, termClear,
       );
-      // Straightening drives the nets together, so build both plans and let the score pick.
-      const straightened = [...outPwr, ...outGnd];
-      const asRouted = [...rawPwr, ...rawGnd];
+      // pad clearance on both candidates before scoring, so neither wins with an overshoot
+      const straightened = padClear([...outPwr, ...outGnd]);
+      const asRouted = padClear([...rawPwr, ...rawGnd]);
       return score(straightened, f) <= score(asRouted, f) ? straightened : asRouted;
     };
     return finish();
@@ -439,6 +518,8 @@ export function planRoutes(
     }
   }
 
+  // Square runs as a post-step, kept only if the score does not get worse.
+  // Inside the polarity search it pushed the descent into worse optima.
   for (let i = 0; i < order.length; i++) {
     const t = targets[order[i]!]!;
     const [l0, l1] = t.legs;

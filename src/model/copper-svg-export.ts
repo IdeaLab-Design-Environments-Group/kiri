@@ -14,7 +14,7 @@ const FRAME_BUFFER = 5;
 
 
 /** Narrowest cuttable strip in mm, only reported so the preview stays registered */
-const MIN_CUTTABLE_MM = 1.5;
+const MIN_CUTTABLE_MM = 6.5;
 
 /** Cut colours, one per net so the cutter treats each as a layer. */
 const PWR_FILL = "#ff0000";
