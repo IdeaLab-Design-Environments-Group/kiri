@@ -21,7 +21,7 @@ import { buildCopperCarrierExport, buildCopperSvgExport } from "../model/copper-
 import {
   type RoutedCircuit,
   EMPTY_ROUTE,
-  TAPE_FRAC,
+  tapeWidthFor,
   batteryTerminals,
   planRoutes,
 } from "../model/electronics-routing.js";
@@ -540,12 +540,13 @@ export class ElectronicsModal {
 
   /** Battery terminals, shared with the router so copper lands on the drawn squares */
   private defaultTerminals(c: Vec2, poly?: Vec2[]): { pwr: Vec2; gnd: Vec2 } {
-    return batteryTerminals(c, this.diag(), poly);
+    // must use the router's tape width, since terminal spacing derives from it
+    return batteryTerminals(c, this.diag(), poly, this.tapeW());
   }
 
   /** Tape width, shared with the router so drawn strips match planned clearances */
   private tapeW(): number {
-    return this.diag() * TAPE_FRAC;
+    return tapeWidthFor(this.faces);
   }
 
   private diag(): number {
