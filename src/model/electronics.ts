@@ -12,6 +12,8 @@ export interface Vec2 {
 /** LED bridging the gap between faces a and b (a < b). Body at the hinge midpoint. */export interface Led {
   a: number;
   b: number;
+  /** Author's LED orientation. Unset lets the router flip it, set is respected. */
+  flip?: boolean;
 }
 /** The single power source, pinned to a face */export interface Battery {
   face: number;
