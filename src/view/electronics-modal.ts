@@ -20,11 +20,11 @@ import {
 import { buildCopperCarrierExport, buildCopperSvgExport } from "../model/copper-svg-export.js";
 import {
   type RoutedCircuit,
+  type Terminals,
   EMPTY_ROUTE,
   tapeWidthFor,
   batteryTerminals,
   planRoutes,
-  terminalHalfWidth,
 } from "../model/electronics-routing.js";
 import type { FoldFile } from "../model/fold-file.js";
 
@@ -461,8 +461,8 @@ export class ElectronicsModal {
       const f = this.faces[this.circuit.battery.face];
       if (f) {
         const term = this.defaultTerminals(f.centroid, f.poly);
-        // half a trace wide, same definition the router uses, so drawn and planned pads match
-        const rSq = terminalHalfWidth(this.tapeW());
+        // router's settled size, maybe smaller on a tight tile, so drawn and planned pads match
+        const rSq = term.half;
         const sq = (p: Vec2, cls: string, sign: string): void => {
           const c = this.tp(p);
           parts.push(
@@ -558,7 +558,7 @@ export class ElectronicsModal {
   }
 
   /** Battery terminals, shared with the router so copper lands on the drawn squares */
-  private defaultTerminals(c: Vec2, poly?: Vec2[]): { pwr: Vec2; gnd: Vec2 } {
+  private defaultTerminals(c: Vec2, poly?: Vec2[]): Terminals {
     // must use the router's tape width, since terminal spacing derives from it
     return batteryTerminals(c, this.diag(), poly, this.tapeW());
   }

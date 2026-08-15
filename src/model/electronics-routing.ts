@@ -85,8 +85,8 @@ export function tapeWidthFor(faces: FlatFace[]): number {
 const PAD_STEP_OFF = 0.5;
 const PAD_INTRUDE_MAX = 0.35;
 
-/** Cost multiplier for routing in the other net's lane. 1.5 keeps copper out from under every chip. */
-const LANE_TOLL = 1.5;
+/** Cost multiplier for routing in the other net's lane, tuned for 3.25mm tape */
+const LANE_TOLL = 3;
 
 /** Cost to pass the other net's battery terminal. Large (shorts the source), finite so it stays reachable. */
 const TERMINAL_TOLL = 400;
@@ -137,27 +137,36 @@ function polyCrosses(pts: Vec2[], c: Vec2, d: Vec2): boolean {
 // ---- battery ----------------------------------------------------------------
 
 /** Battery terminals either side of the face centroid. Shared by preview and router so they match. */
-/** Battery pad half-width: half a trace, so pads read as wiring and can sit close together */
-export function terminalHalfWidth(tapeW: number): number {
-  return tapeW * 0.25;
+/** Battery terminal positions and pad size */
+export interface Terminals {
+  pwr: Vec2;
+  gnd: Vec2;
+  /** Half-width of each pad after clamping to the tile */
+  half: number;
 }
 
-export function batteryTerminals(centre: Vec2, diag: number, poly?: Vec2[], tapeW: number = TAPE_MM): PadPair {
-  // Terminals either side of the battery centre, spaced in tape widths so a strip fits between them.
-  const half = terminalHalfWidth(tapeW);
-  const need = half + tapeW * 0.5; // the pad, plus half a strip
-  const want = half + tapeW * 0.7; // leaves a strip and 40% clearance between the two pads
-  let h = want;
+/** Wanted battery pad half-width, a bit over a trace. batteryTerminals shrinks it to fit the tile. */
+export function terminalHalfWidth(tapeW: number): number {
+  return tapeW * 0.6;
+}
+
+export function batteryTerminals(centre: Vec2, diag: number, poly?: Vec2[], tapeW: number = TAPE_MM): Terminals {
+  // Pads either side of the battery centre, spaced in tape widths so a strip fits between them.
+  // Size and spacing are clamped to the tile so pads never overhang.
+  let half = terminalHalfWidth(tapeW);
+  let h = half + tapeW * 0.7; // leaves a strip and 40% clearance between the two pads
   if (poly && poly.length >= 3) {
     let room = Infinity;
     for (let n = 0; n < poly.length; n++) {
       const d = segPointDist(poly[n]!, poly[(n + 1) % poly.length]!, centre);
       if (d < room) room = d;
     }
-    // never closer than a strip can pass, even if that overhangs a small tile
-    h = Math.max(need + tapeW * 0.2, Math.min(want, room - need));
+    // Pad far corner sits at (h + half, half). Shrink the pad to fit, never the spacing.
+    const fit = (hh: number): boolean => Math.hypot(2 * hh + tapeW * 0.7, hh) <= room;
+    while (half > tapeW * 0.2 && !fit(half)) half *= 0.85;
+    h = half + tapeW * 0.7;
   }
-  return { pwr: { x: centre.x + h, y: centre.y }, gnd: { x: centre.x - h, y: centre.y } };
+  return { pwr: { x: centre.x + h, y: centre.y }, gnd: { x: centre.x - h, y: centre.y }, half };
 }
 
 /** Pattern diagonal, the scale for all relative lengths here */
@@ -300,7 +309,7 @@ export function planRoutes(
   // Rank: over-LED, then crossings, then overlap. Overlap is never traded for the other two.
   const clearW = tapeW * 0.5; // half a tape width: closer than this and copper is under the chip
   // pad half-width plus half a strip, so copper clears the pad itself
-  const termClear = terminalHalfWidth(tapeW) + clearW;
+  const termClear = term.half + clearW;
   const overlapTol = tapeW * 0.75; // closer than this and the strips are on each other
   const score = (tr: Trace2D[], f: boolean[]): number =>
     // Both chip measures, ranked first: width-aware misses clips at the own pad, zero-width misses tape alongside
