@@ -357,7 +357,18 @@ export function planRoutes(
     return true;
   };
 
-  const build = (f: boolean[]): Trace2D[] => {
+  // memoise tours by pads, the descent revisits the same assignments
+  const tourCache = new Map<string, number[]>();
+  const cachedTour = (from: Vec2, pts: Vec2[]): number[] => {
+    const key = `${ptKey(from)}|${pts.map(ptKey).join(",")}`;
+    const hit = tourCache.get(key);
+    if (hit) return hit;
+    const made = tourOf(from, pts);
+    tourCache.set(key, made);
+    return made;
+  };
+
+  const build = (f: boolean[], perNetOrder = false): Trace2D[] => {
     // what the first net routed, the second pays a toll to reuse it
     /** Route one net with a toll on waypoints in avoid. Returns the route and its waypoints. */
     const railPts = (
@@ -376,7 +387,7 @@ export function planRoutes(
         const swap = net === "pwr" ? f[i]! : !f[i]!;
         return swap ? t.legs[1] : t.legs[0];
       });
-      const own = perNet ? tourOf(mineFirst, myPads) : order.map((_, k) => k);
+      const own = perNet ? cachedTour(mineFirst, myPads) : order.map((_, k) => k);
       const seq = rev ? own.slice().reverse() : own;
       const pick = (i: number): { pad: Vec2; face: number } => {
         const t = targets[order[i]!]!;
@@ -387,9 +398,8 @@ export function planRoutes(
       };
       const mine = net === "pwr" ? term.pwr : term.gnd;
       const out: Vec2[] = [mine];
-      // leave the terminal heading away from the other one, so the first segment cannot sweep across it
-      const away = add(mine, scale(unit(sub(mine, forbidden)), termClear * 0.9));
-      if (onBody(mine, away)) out.push(away);
+      // Escape point off the terminal, away from the other one. Spliced in only if the first segment sweeps it.
+      const escape = add(mine, scale(unit(sub(mine, forbidden)), termClear * 0.9));
       const used = new Map<string, number>();
       let fromFace = battery.face;
       for (const i of seq) {
@@ -405,15 +415,21 @@ export function planRoutes(
         for (const [k, p] of corridor.point) {
           if (Math.sqrt(dist2(p, forbidden)) < termClear) toll.set(k, (toll.get(k) ?? 0) + TERMINAL_TOLL);
         }
+        // hop starts at the terminal, then at the last pad
+        const origin = out.length ? out[out.length - 1]! : mine;
         for (const p of corridorPath(corridor, fromFace, face, blocked, toll, {
           at: forbidden,
           r: termClear,
-        })) {
+        }, origin, onBody)) {
           out.push(p);
           used.set(ptKey(p), (used.get(ptKey(p)) ?? 0) + 1);
         }
         out.push(pad);
         fromFace = face;
+      }
+      // Now decide: does leaving the pad actually cross the other terminal?
+      if (out.length >= 2 && segPointDist(out[0]!, out[1]!, forbidden) < termClear && onBody(mine, escape)) {
+        out.splice(1, 0, escape);
       }
       return { pts: out, used };
     };
@@ -543,11 +559,11 @@ export function planRoutes(
         .map((t) => ({ ...t, pts: clearChips(clearTerm(t.pts, term.gnd), "pwr", f) }));
       const outPwr = straighten(
         rawPwr, [...keepPwr, ...junctions(rawPwr)], bodies, onBody, rawGnd, clearW, overlapTol,
-        term.gnd, termClear,
+        term.gnd, termClear, [term.pwr, term.gnd], termClear * 2.5,
       );
       const outGnd = straighten(
         rawGnd, [...keepGnd, ...junctions(rawGnd)], bodies, onBody, outPwr, clearW, overlapTol,
-        term.pwr, termClear,
+        term.pwr, termClear, [term.pwr, term.gnd], termClear * 2.5,
       );
       // pad clearance on both candidates before scoring, so neither wins with an overshoot
       const straightened = padClear([...outPwr, ...outGnd]);
@@ -555,6 +571,8 @@ export function planRoutes(
       return score(straightened, f) <= score(asRouted, f) ? straightened : asRouted;
     };
     // Shared hinge order keeps nets parallel, per-net order stops zigzags. Neither wins everywhere.
+    if (perNetOrder) return finish(routeBoth(true));
+    // try both visiting orders and let the score pick
     const shared = finish(routeBoth(false));
     const perNet = finish(routeBoth(true));
     return score(perNet, f) < score(shared, f) ? perNet : shared;
@@ -737,6 +755,8 @@ function straighten(
   apart: number,
   forbidden: Vec2,
   forbiddenClear: number,
+  terminals: [Vec2, Vec2],
+  near: number,
 ): Trace2D[] {
   const anchors = new Set(keep.map(ptKey));
   const legal = (a: Vec2, b: Vec2): boolean => {
@@ -757,10 +777,16 @@ function straighten(
         if (segPointDist(c, d, m) < clear) return false;
       }
     }
+    // near the terminals the nets are always close, so only crossing is forbidden there
+    const nearBattery =
+      len(sub(a, terminals[0])) < near || len(sub(a, terminals[1])) < near ||
+      len(sub(b, terminals[0])) < near || len(sub(b, terminals[1])) < near;
+
     // shortcut must stay a tape width from the other net, or straightening makes them shadow each other
     for (const o of others) {
       for (let i = 1; i < o.pts.length; i++) {
-        if (segNearSeg(a, b, o.pts[i - 1]!, o.pts[i]!) < apart) return false;
+        const gap = segNearSeg(a, b, o.pts[i - 1]!, o.pts[i]!);
+        if (nearBattery ? gap <= 0 : gap < apart) return false;
       }
     }
     return true;
@@ -842,8 +868,10 @@ function chordInside(f: FlatFace, a: Vec2, b: Vec2, faces: FlatFace[], tapeW: nu
   const half = tapeW * 0.5;
   const nx = L < 1e-12 ? 0 : (-(b.y - a.y) / L) * half;
   const ny = L < 1e-12 ? 0 : ((b.x - a.x) / L) * half;
-  for (let k = 1; k < 8; k++) {
-    const u = k / 8;
+  // sample by tape width so long chords cannot skip off the material between samples
+  const steps = Math.max(8, Math.ceil(L / half));
+  for (let k = 1; k < steps; k++) {
+    const u = k / steps;
     const m = { x: a.x + (b.x - a.x) * u, y: a.y + (b.y - a.y) * u };
     if (!pointInPolyLocal(f.poly, m)) return false;
     // strip edges may cross onto a neighbour tile but not off the material
@@ -995,13 +1023,15 @@ function corridorPath(
   blocked: Set<string>,
   taken: Map<string, number>,
   forbid: { at: Vec2; r: number } | null,
+  origin: Vec2 | null,
+  legOk: ((a: Vec2, b: Vec2) => boolean) | null,
 ): Vec2[] {
   // Try with terminal-sweeping chords forbidden first, fall back to tolled search if no route.
   if (forbid) {
-    const strict = searchCorridor(c, from, to, blocked, taken, forbid, true);
+    const strict = searchCorridor(c, from, to, blocked, taken, forbid, true, origin, legOk);
     if (strict.length) return strict;
   }
-  return searchCorridor(c, from, to, blocked, taken, forbid, false);
+  return searchCorridor(c, from, to, blocked, taken, forbid, false, origin, legOk);
 }
 
 function searchCorridor(
@@ -1012,6 +1042,8 @@ function searchCorridor(
   taken: Map<string, number>,
   forbid: { at: Vec2; r: number } | null,
   strict: boolean,
+  origin: Vec2 | null,
+  legOk: ((a: Vec2, b: Vec2) => boolean) | null,
 ): Vec2[] {
   if (from === to) return [];
   const starts = c.mids.get(from) ?? [];
@@ -1031,8 +1063,11 @@ function searchCorridor(
   const seen = new Set<string>();
   const heap = new MinHeap();
   for (const m of starts) {
+    // the origin leg is not a chord, check it stays on the material
+    if (origin && legOk && !legOk(origin, m)) continue;
     const k = ptKey(m);
-    const d = cost(k, 0);
+    // price from the actual start so the first leg is not free
+    const d = cost(k, origin ? Math.sqrt(dist2(origin, m)) : 0);
     dist.set(k, d);
     heap.push(k, d);
   }
@@ -1335,6 +1370,9 @@ export function selfOverlapLength(traces: Trace2D[], tol: number): number {
             for (let j = 1; j < b.pts.length && !near; j++) {
               if (tj === ti && Math.abs(j - i) <= 1) continue;
               const c = b.pts[j - 1]!, d = b.pts[j]!;
+              // bounding-box reject before the distance test
+              if (m.x < Math.min(c.x, d.x) - tol || m.x > Math.max(c.x, d.x) + tol) continue;
+              if (m.y < Math.min(c.y, d.y) - tol || m.y > Math.max(c.y, d.y) + tol) continue;
               if (sharesEnd(p, q, c, d)) continue;
               if (segPointDist(c, d, m) <= tol) near = true;
             }
