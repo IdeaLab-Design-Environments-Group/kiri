@@ -53,9 +53,9 @@ const SHARED_TOLL = 2;
 
 /**
  * Copper tape width in mm. Router clearances, preview and export all use it.
- * Absolute, so the pattern must be at physical scale before routing.
+ * Absolute, so the pattern must be at physical scale before routing. 3mm and 5mm rolls exist.
  */
-export const TAPE_MM = 6.5;
+export const TAPE_MM = 3.25;
 
 /** Sheet size assumed for scale-less patterns, same as the STL export's DEFAULT_PRINT_SIZE */
 export const PRINT_SHEET_MM = DEFAULT_PRINT_SIZE;
@@ -391,6 +391,36 @@ export function planRoutes(
       const keepGnd = [term.gnd, ...padsOf(f, "gnd")];
       // Push runs that pass too close to the other net's terminal out around it.
       // Pad-landing segments are not covered by the corridor or straightening.
+      /** Push spans that end up too close to a chip out around it, on finished geometry. Own pads exempt. */
+      const clearChips = (rail: Vec2[], net: "pwr" | "gnd", f: boolean[]): Vec2[] => {
+        const pads = padsFor(f).filter((p) => !(isOrigin(p.pwr) && isOrigin(p.gnd)));
+        const out: Vec2[] = [rail[0]!];
+        for (let i = 1; i < rail.length; i++) {
+          const a = out[out.length - 1]!;
+          const b = rail[i]!;
+          const hit = pads.find((p) => {
+            const own = net === "pwr" ? p.pwr : p.gnd;
+            if (len(sub(a, own)) < clearW * 1.2 || len(sub(b, own)) < clearW * 1.2) return false;
+            return segNearSeg(a, b, p.pwr, p.gnd) < clearW;
+          });
+          if (hit) {
+            const c = { x: (hit.pwr.x + hit.gnd.x) / 2, y: (hit.pwr.y + hit.gnd.y) / 2 };
+            const d = unit(sub(b, a));
+            const n = leftOf(d);
+            const side = sideOf(a, d, c) > 0 ? -1 : 1;
+            const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+            const w = add(mid, scale(n, side * clearW * 1.6));
+            const better =
+              segNearSeg(a, w, hit.pwr, hit.gnd) >= clearW &&
+              segNearSeg(w, b, hit.pwr, hit.gnd) >= clearW &&
+              onBody(a, w) && onBody(w, b);
+            if (better) out.push(w);
+          }
+          out.push(b);
+        }
+        return out;
+      };
+
       const clearTerm = (rail: Vec2[], forbidden: Vec2): Vec2[] => {
         const out: Vec2[] = [rail[0]!];
         for (let i = 1; i < rail.length; i++) {
@@ -461,9 +491,9 @@ export function planRoutes(
 
 
       const rawGnd = asTree(dedupe(dodgeChips(gnd.pts, targets, onBody)), "gnd", term.gnd, padsOf(f, "gnd"))
-        .map((t) => ({ ...t, pts: clearTerm(t.pts, term.pwr) }));
+        .map((t) => ({ ...t, pts: clearChips(clearTerm(t.pts, term.pwr), "gnd", f) }));
       const rawPwr = asTree(dedupe(dodgeChips(pwr.pts, targets, onBody)), "pwr", term.pwr, padsOf(f, "pwr"))
-        .map((t) => ({ ...t, pts: clearTerm(t.pts, term.gnd) }));
+        .map((t) => ({ ...t, pts: clearChips(clearTerm(t.pts, term.gnd), "pwr", f) }));
       const outPwr = straighten(
         rawPwr, [...keepPwr, ...junctions(rawPwr)], bodies, onBody, rawGnd, clearW, overlapTol,
         term.gnd, termClear,
