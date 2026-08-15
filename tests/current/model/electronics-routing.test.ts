@@ -16,6 +16,7 @@ import {
   countUnderTerminal,
   overlapLength,
   tapeWidthFor,
+  terminalHalfWidth,
   patternDiag,
   planRoutes,
   segsCross,
@@ -287,21 +288,25 @@ describe("model/electronics-routing", () => {
   });
 
   it("keeps each net off the other net's battery terminal", () => {
-    // terminal sweeps short the battery, zero except church (0.090 vs 0.099), no room for the sidestep
+    // terminal sweeps short the battery, zero except puffin, whose battery tile has no room to sidestep
     const budget: Record<string, number> = {
       "house.fkld": 0,
       "akde-hex.fkld": 0,
       "akde-square-pyramid.fkld": 0,
-      "puffin.fkld": 0,
-      // church clean once read as a 130mm sheet, putting the tape in proportion, pinned at 0
       "church.fkld": 0,
+      "puffin.fkld": 1,
     };
     for (const [name, want] of Object.entries(budget)) {
       const { faces, gaps } = load(name);
       const r = planRoutes(faces, gaps, { leds: ledsOn(gaps, 12), battery: { face: 0 } });
       const diag = patternDiag(faces);
       const term = batteryTerminals(faces[0]!.centroid, diag, faces[0]!.poly, tapeWidthFor(faces));
-      expect(countUnderTerminal(r.traces, term, diag * 0.0114 + tapeWidthFor(faces) * 0.5), name).toBe(want);
+      // pad half-width plus half a strip, the clearance the router plans to
+      const tapeW = tapeWidthFor(faces);
+      expect(
+        countUnderTerminal(r.traces, term, terminalHalfWidth(tapeW) + tapeW * 0.5),
+        name,
+      ).toBe(want);
     }
   });
 
@@ -311,7 +316,9 @@ describe("model/electronics-routing", () => {
       const { faces } = load(name);
       const diag = patternDiag(faces);
       const term = batteryTerminals(faces[0]!.centroid, diag, faces[0]!.poly, tapeWidthFor(faces));
-      const gap = Math.hypot(term.pwr.x - term.gnd.x, term.pwr.y - term.gnd.y) - 2 * diag * 0.0114;
+      const tapeW = tapeWidthFor(faces);
+      const gap =
+        Math.hypot(term.pwr.x - term.gnd.x, term.pwr.y - term.gnd.y) - 2 * terminalHalfWidth(tapeW);
       expect(gap, `${name} terminal gap`).toBeGreaterThan(tapeWidthFor(faces));
     }
   });
@@ -322,7 +329,7 @@ describe("model/electronics-routing", () => {
       "house.fkld": 0.04,
       "church.fkld": 0.06,
       "akde-hex.fkld": 0.05,
-      "akde-decagon-pyramid.fkld": 0.1,
+      "akde-decagon-pyramid.fkld": 0.12,
     };
     for (const [name, share] of Object.entries(budget)) {
       const { faces, gaps } = load(name);

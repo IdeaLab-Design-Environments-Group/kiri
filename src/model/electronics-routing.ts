@@ -137,11 +137,16 @@ function polyCrosses(pts: Vec2[], c: Vec2, d: Vec2): boolean {
 // ---- battery ----------------------------------------------------------------
 
 /** Battery terminals either side of the face centroid. Shared by preview and router so they match. */
+/** Battery pad half-width: half a trace, so pads read as wiring and can sit close together */
+export function terminalHalfWidth(tapeW: number): number {
+  return tapeW * 0.25;
+}
+
 export function batteryTerminals(centre: Vec2, diag: number, poly?: Vec2[], tapeW: number = TAPE_MM): PadPair {
-  // Terminals either side of the battery centre, as far apart as the tile allows.
-  // Too narrow and a tape cannot pass between the pads, so neither net can leave its pad.
-  const want = diag * 0.045;
-  const need = diag * 0.0114 + tapeW * 0.5; // the square, plus half a tape width
+  // Terminals either side of the battery centre, spaced in tape widths so a strip fits between them.
+  const half = terminalHalfWidth(tapeW);
+  const need = half + tapeW * 0.5; // the pad, plus half a strip
+  const want = half + tapeW * 0.7; // leaves a strip and 40% clearance between the two pads
   let h = want;
   if (poly && poly.length >= 3) {
     let room = Infinity;
@@ -149,8 +154,8 @@ export function batteryTerminals(centre: Vec2, diag: number, poly?: Vec2[], tape
       const d = segPointDist(poly[n]!, poly[(n + 1) % poly.length]!, centre);
       if (d < room) room = d;
     }
-    // floor scales with tape width so a strip can always pass between the pads
-    h = Math.max(need + tapeW, Math.min(want, room - need));
+    // never closer than a strip can pass, even if that overhangs a small tile
+    h = Math.max(need + tapeW * 0.2, Math.min(want, room - need));
   }
   return { pwr: { x: centre.x + h, y: centre.y }, gnd: { x: centre.x - h, y: centre.y } };
 }
@@ -294,8 +299,8 @@ export function planRoutes(
 
   // Rank: over-LED, then crossings, then overlap. Overlap is never traded for the other two.
   const clearW = tapeW * 0.5; // half a tape width: closer than this and copper is under the chip
-  // pad half-width plus half a tape, so copper clears the square itself
-  const termClear = diag * 0.0114 + clearW;
+  // pad half-width plus half a strip, so copper clears the pad itself
+  const termClear = terminalHalfWidth(tapeW) + clearW;
   const overlapTol = tapeW * 0.75; // closer than this and the strips are on each other
   const score = (tr: Trace2D[], f: boolean[]): number =>
     // Both chip measures, ranked first: width-aware misses clips at the own pad, zero-width misses tape alongside
