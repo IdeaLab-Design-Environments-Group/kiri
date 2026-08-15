@@ -151,8 +151,9 @@ describe("view/electronics-modal", () => {
     expect(after.gnd).toEqual(before.pwr);
     expect(modal.circuit.leds[0].flip).toBeTypeOf("boolean");
 
-    // And again turns it back.
+    // pressing again hands orientation back to the router, since a forced flip can cause crossings
     (globalThis as any).document.dispatch("keydown", { key: "r" });
+    expect(modal.circuit.leds[0].flip).toBeUndefined();
     expect(modal.routed.pads[0].pwr).toEqual(before.pwr);
   });
 
