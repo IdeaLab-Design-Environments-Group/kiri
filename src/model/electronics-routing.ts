@@ -85,6 +85,9 @@ export function tapeWidthFor(faces: FlatFace[]): number {
 const PAD_STEP_OFF = 0.5;
 const PAD_INTRUDE_MAX = 0.35;
 
+/** Cost factor for stepping along this net's own tape, so branches merge into the trunk */
+const OWN_TAPE_DISCOUNT = 0.2;
+
 /** How much nearer (squared) an earlier pad must be before a branch leaves it. Below 1. */
 const BRANCH_GAIN = 0.25;
 
@@ -334,10 +337,9 @@ export function planRoutes(
   const termClear = term.half + clearW;
   const overlapTol = tapeW * 0.75; // closer than this and the strips are on each other
   const score = (tr: Trace2D[], f: boolean[]): number =>
-    // Both chip measures, ranked first: width-aware misses clips at the own pad, zero-width misses tape alongside
-    (countUnderLed(tr, padsFor(f), clearW, clearW * 1.2) +
-      countOverLed(tr, padsFor(f)) +
-      countUnderTerminal(tr, term, termClear)) * 1e9 +
+    // Chips first, then terminals, weighted apart so one fault is never traded for the other.
+    (countUnderLed(tr, padsFor(f), clearW, clearW * 1.2) + countOverLed(tr, padsFor(f))) * 1e12 +
+    countUnderTerminal(tr, term, termClear) * 1e9 +
     countNetCrossings(tr) * 1e6 +
     // score cross-net overlap and a net overlapping itself
     overlapLength(tr, overlapTol) +
@@ -374,6 +376,8 @@ export function planRoutes(
 
   // branching off earlier pads is tried once after the polarity search, kept if it scores better
   let branching = false;
+  // cheap travel along own tape, tried after the polarity search and kept if it scores better
+  let merging = false;
   const build = (f: boolean[], perNetOrder = false): Trace2D[] => {
     // what the first net routed, the second pays a toll to reuse it
     /** Route one net with a toll on waypoints in avoid. Returns the route and its waypoints. */
@@ -383,6 +387,7 @@ export function planRoutes(
       avoid: Map<string, number>,
       perNet: boolean,
       mayBranch: boolean,
+      merging: boolean,
     ): { paths: Vec2[][]; used: Map<string, number> } => {
       const lane = (key: string): number => (net === "pwr" ? lanePref.get(key)?.pwr : lanePref.get(key)?.gnd) ?? 0;
       // never route through the other net's terminal
@@ -418,7 +423,6 @@ export function planRoutes(
         blocked.delete(ptKey(t.hinge));
         // toll the other net's route and this net's own so far, so neither doubles back
         const toll = new Map(avoid);
-        for (const [k, v] of used) toll.set(k, (toll.get(k) ?? 0) + v);
         for (const k of lanePref.keys()) toll.set(k, (toll.get(k) ?? 0) + lane(k));
         for (const [k, p] of corridor.point) {
           if (Math.sqrt(dist2(p, forbidden)) < termClear) toll.set(k, (toll.get(k) ?? 0) + TERMINAL_TOLL);
@@ -435,7 +439,7 @@ export function planRoutes(
         for (const p of corridorPath(corridor, from.face, face, blocked, toll, {
           at: forbidden,
           r: termClear,
-        }, from.pt, onBody)) {
+        }, from.pt, onBody, merging ? new Set(used.keys()) : null)) {
           branch.push(p);
           used.set(ptKey(p), (used.get(ptKey(p)) ?? 0) + 1);
         }
@@ -457,8 +461,8 @@ export function planRoutes(
     // PWR routes first, GND pays a toll on PWR's waypoints to go round the other way
     /** Route both nets: PWR first, GND paying a toll on PWR's waypoints */
     const routeBoth = (perNet: boolean, mayBranch: boolean): { pwr: Rail; gnd: Rail } => {
-      const a = railPts("pwr", dirPwr, new Map(), perNet, mayBranch);
-      return { pwr: a, gnd: railPts("gnd", dirGnd, a.used, perNet, mayBranch) };
+      const a = railPts("pwr", dirPwr, new Map(), perNet, mayBranch, merging);
+      return { pwr: a, gnd: railPts("gnd", dirGnd, a.used, perNet, mayBranch, merging) };
     };
     /** Pads this net must reach, the only valid branch ends */
     const padsOf = (fl: boolean[], net: "pwr" | "gnd"): Vec2[] =>
@@ -632,6 +636,15 @@ export function planRoutes(
   }
 
   // pad-to-pad branching cuts overlap and copper but can add crossings, so keep it only if it scores better
+  merging = true;
+  const merged = build(flip);
+  if (score(merged, flip) < bestS) {
+    best = merged;
+    bestS = score(merged, flip);
+  } else {
+    merging = false;
+  }
+
   branching = true;
   const branched = build(flip);
   if (score(branched, flip) < bestS) {
@@ -1058,13 +1071,14 @@ function corridorPath(
   forbid: { at: Vec2; r: number } | null,
   origin: Vec2 | null,
   legOk: ((a: Vec2, b: Vec2) => boolean) | null,
+  mine: Set<string> | null,
 ): Vec2[] {
   // Try with terminal-sweeping chords forbidden first, fall back to tolled search if no route.
   if (forbid) {
-    const strict = searchCorridor(c, from, to, blocked, taken, forbid, true, origin, legOk);
+    const strict = searchCorridor(c, from, to, blocked, taken, forbid, true, origin, legOk, mine);
     if (strict.length) return strict;
   }
-  return searchCorridor(c, from, to, blocked, taken, forbid, false, origin, legOk);
+  return searchCorridor(c, from, to, blocked, taken, forbid, false, origin, legOk, mine);
 }
 
 function searchCorridor(
@@ -1077,6 +1091,7 @@ function searchCorridor(
   strict: boolean,
   origin: Vec2 | null,
   legOk: ((a: Vec2, b: Vec2) => boolean) | null,
+  mine: Set<string> | null,
 ): Vec2[] {
   if (from === to) return [];
   const starts = c.mids.get(from) ?? [];
@@ -1084,11 +1099,13 @@ function searchCorridor(
   if (!starts.length || !goal.size) return [];
 
   const cost = (key: string, step: number): number => {
+    // Own tape is discounted so branches merge into the trunk. A discount, since negative weights break Dijkstra.
+    const own = mine?.has(key) ? OWN_TAPE_DISCOUNT : 1;
     // fold penalty is a fixed price per crease
     const fold = c.cost.get(key) ?? 0;
     const chip = blocked.has(key) ? OCCUPIED_TOLL : 1;
     const shared = 1 + (taken.get(key) ?? 0) * SHARED_TOLL;
-    return step * chip * shared + fold;
+    return step * chip * shared * own + fold;
   };
 
   const dist = new Map<string, number>();

@@ -316,7 +316,8 @@ describe("model/electronics-routing", () => {
       "akde-hex.fkld": 0,
       "akde-square-pyramid.fkld": 0,
       "church.fkld": 0,
-      "puffin.fkld": 1,
+      // cleared once chip faults ranked above terminal faults, puffin traded one for the other
+      "puffin.fkld": 0,
     };
     for (const [name, want] of Object.entries(budget)) {
       const { faces, gaps } = load(name);
@@ -351,8 +352,9 @@ describe("model/electronics-routing", () => {
       "house.fkld": 0.02,
       "church.fkld": 0.02,
       "akde-decagon-pyramid.fkld": 0.05,
-      "akde-hex.fkld": 0.14,
-      "akde-square-pyramid.fkld": 0.2,
+      "akde-hex.fkld": 0.13,
+      // 20% -> 6%: branches merge into tape the net already laid
+      "akde-square-pyramid.fkld": 0.08,
     };
     for (const [name, share] of Object.entries(budget)) {
       const { faces, gaps } = load(name);
