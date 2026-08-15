@@ -229,7 +229,7 @@ export function planRoutes(
   if (!targets.length) return { traces: [], pads, unreachable };
 
   // Drop LEDs on islands the battery cannot reach. Crease crossing penalty scales with the diagonal.
-  const corridor = buildCorridor(faces, gaps, patternDiag(faces) * FOLD_PENALTY_FRAC);
+  const corridor = buildCorridor(faces, gaps, patternDiag(faces) * FOLD_PENALTY_FRAC, tapeW);
   const reach = reachableFaces(corridor, battery.face);
   for (let i = targets.length - 1; i >= 0; i--) {
     const t = targets[i]!;
@@ -312,11 +312,18 @@ export function planRoutes(
     // length ranks last, shorter wins a tie
     totalLength(tr) * 1e-6;
 
-  /** Does a straight run from a to b stay on the material */
+  /** Does a tape strip from a to b stay on the material. Checks both edges of the strip. */
   const onBody = (a: Vec2, b: Vec2): boolean => {
-    for (let k = 1; k < 10; k++) {
-      const u = k / 10;
-      if (pointInFace(faces, { x: a.x + (b.x - a.x) * u, y: a.y + (b.y - a.y) * u }) < 0) return false;
+    const L = Math.hypot(b.x - a.x, b.y - a.y);
+    const half = tapeW * 0.5;
+    const nx = L < 1e-12 ? 0 : (-(b.y - a.y) / L) * half;
+    const ny = L < 1e-12 ? 0 : ((b.x - a.x) / L) * half;
+    const steps = Math.max(9, Math.ceil(L / half));
+    for (let k = 0; k <= steps; k++) {
+      const u = k / steps;
+      const m = { x: a.x + (b.x - a.x) * u, y: a.y + (b.y - a.y) * u };
+      if (pointInFace(faces, { x: m.x + nx, y: m.y + ny }) < 0) return false;
+      if (pointInFace(faces, { x: m.x - nx, y: m.y - ny }) < 0) return false;
     }
     return true;
   };
@@ -786,11 +793,18 @@ function chordKey(a: Vec2, b: Vec2): string {
 }
 
 /** Does a chord between two boundary points stay on the face. Sampled to catch concave faces. */
-function chordInside(f: FlatFace, a: Vec2, b: Vec2): boolean {
+function chordInside(f: FlatFace, a: Vec2, b: Vec2, faces: FlatFace[], tapeW: number): boolean {
+  const L = Math.hypot(b.x - a.x, b.y - a.y);
+  const half = tapeW * 0.5;
+  const nx = L < 1e-12 ? 0 : (-(b.y - a.y) / L) * half;
+  const ny = L < 1e-12 ? 0 : ((b.x - a.x) / L) * half;
   for (let k = 1; k < 8; k++) {
     const u = k / 8;
     const m = { x: a.x + (b.x - a.x) * u, y: a.y + (b.y - a.y) * u };
     if (!pointInPolyLocal(f.poly, m)) return false;
+    // strip edges may cross onto a neighbour tile but not off the material
+    if (pointInFace(faces, { x: m.x + nx, y: m.y + ny }) < 0) return false;
+    if (pointInFace(faces, { x: m.x - nx, y: m.y - ny }) < 0) return false;
   }
   return true;
 }
@@ -867,7 +881,7 @@ interface Corridor {
 const edgeKeyOf = (a: number, b: number): string => (a < b ? `${a}_${b}` : `${b}_${a}`);
 
 /** Travel network over edge midpoints, with chords across each face so a second net has other routes. */
-function buildCorridor(faces: FlatFace[], gaps: GapEdge[], foldPenalty: number): Corridor {
+function buildCorridor(faces: FlatFace[], gaps: GapEdge[], foldPenalty: number, tapeW: number): Corridor {
   const mids = new Map<number, Vec2[]>();
   const faceOf = new Map<string, number[]>();
   const point = new Map<string, Vec2>();
@@ -915,7 +929,7 @@ function buildCorridor(faces: FlatFace[], gaps: GapEdge[], foldPenalty: number):
     const ok = new Set<string>();
     for (let a = 0; a < list.length; a++) {
       for (let b = a + 1; b < list.length; b++) {
-        if (chordInside(f, list[a]!, list[b]!)) {
+        if (chordInside(f, list[a]!, list[b]!, faces, tapeW)) {
           ok.add(chordKey(list[a]!, list[b]!));
         }
       }
