@@ -153,8 +153,8 @@ describe("model/copper-svg-export", () => {
 
     it("tabs at the tape's own width, clear of the other net, using whichever wall is free", () => {
       // tabs must not cross other-net traces. Same-net runs meet at junctions
-      // budget is zero except church, which has one run with no clear line out
-      const budget: Record<string, number> = { "house.fkld": 0, "akde-hex.fkld": 0, "church.fkld": 1 };
+      // house and church keep a couple, mountain-fold detours narrow their corridors
+      const budget: Record<string, number> = { "akde-hex.fkld": 0, "house.fkld": 2, "church.fkld": 1 };
       for (const [name, want] of Object.entries(budget)) {
         const { fold, traces, tapeW } = planned(name, 12);
         const out = buildCopperCarrierExport(fold, traces, tapeW);

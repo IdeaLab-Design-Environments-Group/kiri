@@ -117,7 +117,9 @@ describe("model/electronics-routing", () => {
     const leds = [...ledsOn(gaps, 3), { a: 900, b: 901 }];
     const r = planRoutes(faces, gaps, { leds, battery: { face: 0 } });
     expect(r.unreachable).toEqual([3]);
-    expect(r.traces).toHaveLength(2);
+    // both nets laid, the run count is a routing detail
+    expect(new Set(r.traces.map((t) => t.net))).toEqual(new Set(["pwr", "gnd"]));
+    expect(r.traces.length).toBeGreaterThanOrEqual(2);
     // Index alignment with circuit.leds must hold including the unroutable one.
     expect(r.pads).toHaveLength(4);
     expect(r.pads[3]).toEqual({ pwr: { x: 0, y: 0 }, gnd: { x: 0, y: 0 } });
@@ -138,6 +140,30 @@ describe("model/electronics-routing", () => {
       const { faces, gaps } = load(name);
       const r = planRoutes(faces, gaps, { leds: ledsOn(gaps, 12), battery: { face: 0 } });
       expect(countNetCrossings(r.traces), name).toBeLessThanOrEqual(budget);
+    }
+  });
+
+  it("prefers valleys and flat panels over mountain folds", () => {
+    // mountain crossings cost the bbox diagonal (Nakaya et al. SCF '25, Alg. 1)
+    // some are unavoidable on kirigami so counts are pinned
+    const budget: Record<string, number> = {
+      "akde-decagon-pyramid.fkld": 25,
+      "akde-hex.fkld": 22,
+      "house.fkld": 11,
+    };
+    for (const [name, want] of Object.entries(budget)) {
+      const { faces, gaps } = load(name);
+      const r = planRoutes(faces, gaps, { leds: ledsOn(gaps, 12), battery: { face: 0 } });
+      const mountains = gaps.filter((g) => g.assignment === "M");
+      let crossed = 0;
+      for (const t of r.traces) {
+        for (let i = 1; i < t.pts.length; i++) {
+          for (const g of mountains) {
+            if (segsCross(t.pts[i - 1]!, t.pts[i]!, g.ends[0], g.ends[1])) crossed++;
+          }
+        }
+      }
+      expect(crossed, `${name} crosses mountain folds`).toBeLessThanOrEqual(want);
     }
   });
 

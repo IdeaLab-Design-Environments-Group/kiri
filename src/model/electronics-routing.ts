@@ -42,6 +42,12 @@ const OCCUPIED_TOLL = 500;
 /** Crossing points along a shared edge, symmetric and away from the chip at the midpoint */
 const EDGE_CROSSINGS = [1 / 4, 3 / 4];
 
+/**
+ * Cost of crossing a mountain fold, cut, or valley past 170°, as a fraction of the bbox diagonal.
+ * Nakaya et al. use the full diagonal, half keeps most of the gain without chip regressions.
+ */
+const FOLD_PENALTY_FRAC = 0.5;
+
 /** Toll per previous use of a waypoint by the other net, so the nets take different routes */
 const SHARED_TOLL = 2;
 
@@ -217,8 +223,8 @@ export function planRoutes(
   });
   if (!targets.length) return { traces: [], pads, unreachable };
 
-  // Drop LEDs on islands the battery cannot reach over material, and report them.
-  const corridor = buildCorridor(faces, gaps);
+  // Drop LEDs on islands the battery cannot reach. Crease crossing penalty scales with the diagonal.
+  const corridor = buildCorridor(faces, gaps, patternDiag(faces) * FOLD_PENALTY_FRAC);
   const reach = reachableFaces(corridor, battery.face);
   for (let i = targets.length - 1; i >= 0; i--) {
     const t = targets[i]!;
@@ -818,13 +824,28 @@ interface Corridor {
   point: Map<string, Vec2>;
   /** Per face: midpoint pairs whose chord stays on the tile */
   chords: Map<number, Set<string>>;
+  /** Extra cost to cross at this node: mountain fold, steep valley or cut */
+  cost: Map<string, number>;
 }
 
+/** Unordered key for the edge between two vertex ids */
+const edgeKeyOf = (a: number, b: number): string => (a < b ? `${a}_${b}` : `${b}_${a}`);
+
 /** Travel network over edge midpoints, with chords across each face so a second net has other routes. */
-function buildCorridor(faces: FlatFace[], gaps: GapEdge[]): Corridor {
+function buildCorridor(faces: FlatFace[], gaps: GapEdge[], foldPenalty: number): Corridor {
   const mids = new Map<number, Vec2[]>();
   const faceOf = new Map<string, number[]>();
   const point = new Map<string, Vec2>();
+  const cost = new Map<string, number>();
+
+  // Crossing penalties from Nakaya et al., "4D Leaf Circuits" (SCF '25), Algorithm 1.
+  // Traces over mountain folds and valleys past 170° fail early. Cuts are added since tape there spans a hole.
+  const penaltyOf = new Map<string, number>();
+  for (const g of gaps) {
+    const steepValley = g.dihedral != null && Math.abs(g.dihedral) > 170;
+    const bad = g.assignment === "M" || g.assignment === "C" || (g.assignment === "V" && steepValley);
+    if (bad) penaltyOf.set(edgeKeyOf(g.verts[0], g.verts[1]), foldPenalty);
+  }
   const gapKeys = new Set(gaps.map((g) => ptKey(g.point)));
 
   faces.forEach((f, fi) => {
@@ -845,6 +866,8 @@ function buildCorridor(faces: FlatFace[], gaps: GapEdge[]): Corridor {
         const owners = faceOf.get(key) ?? [];
         if (!owners.includes(fi)) owners.push(fi);
         faceOf.set(key, owners);
+        const pen = penaltyOf.get(edgeKeyOf(va, vb));
+        if (pen) cost.set(key, pen);
       }
     }
     mids.set(fi, list);
@@ -868,7 +891,7 @@ function buildCorridor(faces: FlatFace[], gaps: GapEdge[]): Corridor {
   for (const key of gapKeys) {
     if (!point.has(key)) continue;
   }
-  return { mids, faceOf, point, chords };
+  return { mids, faceOf, point, chords, cost };
 }
 
 /** Waypoints from tile from to tile to, pads excluded. taken makes waypoints the other net used dearer. */
@@ -903,9 +926,11 @@ function searchCorridor(
   if (!starts.length || !goal.size) return [];
 
   const cost = (key: string, step: number): number => {
+    // fold penalty is a fixed price per crease
+    const fold = c.cost.get(key) ?? 0;
     const chip = blocked.has(key) ? OCCUPIED_TOLL : 1;
     const shared = 1 + (taken.get(key) ?? 0) * SHARED_TOLL;
-    return step * chip * shared;
+    return step * chip * shared + fold;
   };
 
   const dist = new Map<string, number>();
