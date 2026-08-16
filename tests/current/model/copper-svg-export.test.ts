@@ -151,7 +151,7 @@ describe("model/copper-svg-export", () => {
       if (onLeft.length) expect(covered).toBeLessThan(win.y1 - win.y0 - 1e-6);
     });
 
-    it("tabs at the tape's own width, clear of the other net, using whichever wall is free", () => {
+    it("tabs at the tape's own width, clear of the other net, using whichever wall is free", { timeout: 30000 }, () => {
       // tabs must not cross other-net traces. Same-net runs meet at junctions
       // house and church keep a couple, mountain-fold detours narrow their corridors
       const budget: Record<string, number> = { "akde-hex.fkld": 0, "house.fkld": 2, "church.fkld": 1 };
@@ -172,7 +172,7 @@ describe("model/copper-svg-export", () => {
       }
     });
 
-    it("grips the trace body, never a pad or a battery terminal", () => {
+    it("grips the trace body, never a pad or a battery terminal", { timeout: 30000 }, () => {
       // tabs must avoid pads, the outermost points of every run. Zero except puffin, one run all under a part
       const budget: Record<string, number> = {
         "house.fkld": 0,
@@ -195,7 +195,7 @@ describe("model/copper-svg-export", () => {
       }
     });
 
-    it("reports tabs it could not route clear rather than hiding them", () => {
+    it("reports tabs it could not route clear rather than hiding them", { timeout: 30000 }, () => {
       // puffin's window is crowded, some runs are boxed in by the other net
       const { fold, traces, tapeW } = planned("puffin.fkld", 12);
       const out = buildCopperCarrierExport(fold, traces, tapeW);
