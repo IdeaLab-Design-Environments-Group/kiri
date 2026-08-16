@@ -180,6 +180,8 @@ export interface CopperCarrierExport {
   crossingTabs: number;
   /** Tabs forced onto a pad because the run had nowhere else to grip. Counted, they're snipped at the pad. */
   padTabs: number;
+  /** Tabs whose path crosses a pad or terminal. Only the fallback makes these, so counted and shown. */
+  componentTabs: number;
   /** Tab centrelines in sheet coords, for the preview. */
   tabPaths: Vec2[][];
   /** Frame window and outer edge in sheet coords. */
@@ -217,6 +219,7 @@ export function buildCopperCarrierExport(
   let tabs = 0;
   let crossingTabs = 0;
   let padTabs = 0;
+  let componentTabs = 0;
   const tabPaths: Vec2[][] = [];
   rings.forEach(({ net, ring }, ri) => {
     if (ring.length < 3) return;
@@ -227,6 +230,7 @@ export function buildCopperCarrierExport(
     const { index, side } = choice;
     if (!choice.clear) crossingTabs++;
     if (choice.onComponent) padTabs++;
+    if (choice.overComponent) componentTabs++;
     tabPaths.push(choice.path);
     // open the ring at the tab vertex so the trace stays joined to the tab
     const open = ring.slice(index + 1).concat(ring.slice(0, index));
@@ -265,6 +269,7 @@ export function buildCopperCarrierExport(
     counts: { traces: runs.length, tabs },
     crossingTabs,
     padTabs,
+    componentTabs,
     tabPaths,
     frame: { window: win, outer: { x0: ox0, y0: oy0, x1: ox1, y1: oy1 } },
     widthMm: tapeW,
@@ -299,7 +304,14 @@ function pickTab(
   win: Win,
   tapeW: number,
   avoid: Vec2[],
-): { index: number; side: Side; path: Vec2[]; clear: boolean; onComponent: boolean } | null {
+): {
+  index: number;
+  side: Side;
+  path: Vec2[];
+  clear: boolean;
+  onComponent: boolean;
+  overComponent: boolean;
+} | null {
   /** Whether a ring point is too close to a pad or terminal to tab onto. */
   const onComponent = (p: Vec2): boolean =>
     avoid.some((q) => Math.hypot(p.x - q.x, p.y - q.y) < tapeW * PAD_CLEAR);
@@ -338,7 +350,7 @@ function pickTab(
   }
   candidates.sort((a, b) => a.reach - b.reach || a.index - b.index);
 
-  let fallback: { index: number; side: Side; path: Vec2[] } | null = null;
+  let fallback: { index: number; side: Side; path: Vec2[]; over?: boolean } | null = null;
   for (const c of candidates) {
     const a = ring[c.index]!;
     const across = perpTo(c.side);
@@ -347,16 +359,38 @@ function pickTab(
       : { x: a.x + across.x * c.step * tapeW, y: a.y + across.y * c.step * tapeW };
     const end = onWindow(bend ?? a, c.side, win);
     const path = bend ? [a, bend, end] : [a, end];
-    if (!fallback) fallback = { index: c.index, side: c.side, path };
+    if (!fallback) fallback = { index: c.index, side: c.side, path, over: false };
+    // the whole tab path must stay off pads and terminals
+    const overComponent = avoid.some((q) => {
+      for (let k = 1; k < path.length; k++) {
+        if (ptSegDist(q, path[k - 1]!, path[k]!) < tapeW * PAD_CLEAR) return true;
+      }
+      return false;
+    });
+    if (overComponent) {
+      // keep the shortest as a fallback, a tab over a part beats a loose trace
+      if (!fallback) fallback = { index: c.index, side: c.side, path, over: true };
+      continue;
+    }
     const blocked = others.some((o) => {
       for (let k = 1; k < path.length; k++) {
         if (segNearRing(path[k - 1]!, path[k]!, o, tapeW)) return true;
       }
       return false;
     });
-    if (!blocked) return { index: c.index, side: c.side, path, clear: true, onComponent: forcedOntoComponent };
+    if (!blocked) {
+      return {
+        index: c.index, side: c.side, path,
+        clear: true, onComponent: forcedOntoComponent, overComponent: false,
+      };
+    }
   }
-  return fallback ? { ...fallback, clear: false, onComponent: forcedOntoComponent } : null;
+  return fallback
+    ? {
+        index: fallback.index, side: fallback.side, path: fallback.path,
+        clear: false, onComponent: forcedOntoComponent, overComponent: !!fallback.over,
+      }
+    : null;
 }
 
 /** Whether tab segment a-q comes within a tape width of any edge of `ring`. */
