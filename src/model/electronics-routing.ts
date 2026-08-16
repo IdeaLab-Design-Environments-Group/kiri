@@ -122,6 +122,16 @@ function sideOf(origin: Vec2, dir: Vec2, p: Vec2): number {
   return c >= 0 ? 1 : -1;
 }
 
+/** Does segment ab properly cross any of the polylines */
+function crossesAny(a: Vec2, b: Vec2, lines: Vec2[][]): boolean {
+  for (const line of lines) {
+    for (let i = 1; i < line.length; i++) {
+      if (segsCross(a, b, line[i - 1]!, line[i]!)) return true;
+    }
+  }
+  return false;
+}
+
 /** Proper crossing of ab and cd. Shared endpoints and collinear touches do not count. */
 export function segsCross(a: Vec2, b: Vec2, c: Vec2, d: Vec2): boolean {
   const d1 = cross(sub(b, a), sub(c, a));
@@ -385,6 +395,7 @@ export function planRoutes(
       net: "pwr" | "gnd",
       rev: boolean,
       avoid: Map<string, number>,
+      theirTape: Vec2[][] | null,
       perNet: boolean,
       mayBranch: boolean,
       merging: boolean,
@@ -439,7 +450,7 @@ export function planRoutes(
         for (const p of corridorPath(corridor, from.face, face, blocked, toll, {
           at: forbidden,
           r: termClear,
-        }, from.pt, onBody, merging ? new Set(used.keys()) : null)) {
+        }, from.pt, onBody, merging ? new Set(used.keys()) : null, theirTape)) {
           branch.push(p);
           used.set(ptKey(p), (used.get(ptKey(p)) ?? 0) + 1);
         }
@@ -461,8 +472,9 @@ export function planRoutes(
     // PWR routes first, GND pays a toll on PWR's waypoints to go round the other way
     /** Route both nets: PWR first, GND paying a toll on PWR's waypoints */
     const routeBoth = (perNet: boolean, mayBranch: boolean): { pwr: Rail; gnd: Rail } => {
-      const a = railPts("pwr", dirPwr, new Map(), perNet, mayBranch, merging);
-      return { pwr: a, gnd: railPts("gnd", dirGnd, a.used, perNet, mayBranch, merging) };
+      const a = railPts("pwr", dirPwr, new Map(), null, perNet, mayBranch, merging);
+      // GND routes knowing where PWR's tape is, so it can go round it
+      return { pwr: a, gnd: railPts("gnd", dirGnd, a.used, a.paths, perNet, mayBranch, merging) };
     };
     /** Pads this net must reach, the only valid branch ends */
     const padsOf = (fl: boolean[], net: "pwr" | "gnd"): Vec2[] =>
@@ -1072,13 +1084,14 @@ function corridorPath(
   origin: Vec2 | null,
   legOk: ((a: Vec2, b: Vec2) => boolean) | null,
   mine: Set<string> | null,
+  theirs: Vec2[][] | null,
 ): Vec2[] {
   // Try with terminal-sweeping chords forbidden first, fall back to tolled search if no route.
-  if (forbid) {
-    const strict = searchCorridor(c, from, to, blocked, taken, forbid, true, origin, legOk, mine);
+  if (forbid || theirs?.length) {
+    const strict = searchCorridor(c, from, to, blocked, taken, forbid, true, origin, legOk, mine, theirs);
     if (strict.length) return strict;
   }
-  return searchCorridor(c, from, to, blocked, taken, forbid, false, origin, legOk, mine);
+  return searchCorridor(c, from, to, blocked, taken, forbid, false, origin, legOk, mine, theirs);
 }
 
 function searchCorridor(
@@ -1092,6 +1105,7 @@ function searchCorridor(
   origin: Vec2 | null,
   legOk: ((a: Vec2, b: Vec2) => boolean) | null,
   mine: Set<string> | null,
+  theirs: Vec2[][] | null,
 ): Vec2[] {
   if (from === to) return [];
   const starts = c.mids.get(from) ?? [];
@@ -1143,7 +1157,10 @@ function searchCorridor(
         // a chord can pass near the terminal with both ends clear, so measure the chord
         const sweeps = forbid ? segPointDist(here, m, forbid.at) < forbid.r : false;
         if (sweeps && strict) continue;
-        const w = best + cost(k, Math.sqrt(dist2(here, m))) * (sweeps ? TERMINAL_TOLL : 1);
+        // Chords crossing the other net are refused on the strict pass and very dear on the fallback.
+        const cuts = theirs ? crossesAny(here, m, theirs) : false;
+        if (cuts && strict) continue;
+        const w = best + cost(k, Math.sqrt(dist2(here, m))) * (sweeps || cuts ? TERMINAL_TOLL : 1);
         if (w < (dist.get(k) ?? Infinity)) {
           dist.set(k, w);
           prev.set(k, at);

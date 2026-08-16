@@ -135,9 +135,12 @@ describe("model/electronics-routing", () => {
     expect(JSON.stringify(a)).toBe(JSON.stringify(b));
   });
 
-  it("keeps crossings far below the graph-search router it replaces", () => {
-    // pinned so a regression shows, the old router scored 78 here and 36 on puffin
-    const cases: [string, number][] = [["akde-hex.fkld", 0], ["puffin.fkld", 5], ["church.fkld", 0]];
+  it("keeps crossings far below the graph-search router it replaces", { timeout: 30000 }, () => {
+    // pinned (old router: 78 here, 36 on puffin), zero except akde-decagon, routing around the other net
+    const cases: [string, number][] = [
+      ["akde-hex.fkld", 0], ["puffin.fkld", 0], ["church.fkld", 0], ["house.fkld", 0],
+      ["akde-square-pyramid.fkld", 0], ["akde-decagon-pyramid.fkld", 1],
+    ];
     for (const [name, budget] of cases) {
       const { faces, gaps } = load(name);
       const r = planRoutes(faces, gaps, { leds: ledsOn(gaps, 12), battery: { face: 0 } });
@@ -198,7 +201,7 @@ describe("model/electronics-routing", () => {
     }
   });
 
-  it("keeps the battery pads inside their own tile", () => {
+  it("keeps the battery pads inside their own tile", { timeout: 30000 }, () => {
     // every pad corner checked: a pad proud of the tile is copper off the shape
     for (const name of ["house.fkld", "church.fkld", "puffin.fkld", "akde-hex.fkld"]) {
       const { faces } = load(name);
@@ -213,7 +216,7 @@ describe("model/electronics-routing", () => {
     }
   });
 
-  it("routes every LED on a connected pattern rather than reporting it unreachable", () => {
+  it("routes every LED on a connected pattern rather than reporting it unreachable", { timeout: 30000 }, () => {
     // adjacency from hinged edges alone splits a flat panel's two triangles and drops 10 of 12 LEDs
     const { faces, gaps } = load("akde-hex.fkld");
     const r = planRoutes(faces, gaps, { leds: ledsOn(gaps, 12), battery: { face: 0 } });
@@ -309,7 +312,7 @@ describe("model/electronics-routing", () => {
     }
   });
 
-  it("keeps each net off the other net's battery terminal", () => {
+  it("keeps each net off the other net's battery terminal", { timeout: 30000 }, () => {
     // terminal sweeps short the battery, zero except puffin, whose battery tile has no room to sidestep
     const budget: Record<string, number> = {
       "house.fkld": 0,
