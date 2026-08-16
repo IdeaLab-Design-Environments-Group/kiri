@@ -1,11 +1,12 @@
 import type { FoldScene, SimMaterial } from "../sim/index.js";
 import { DEFAULT_MAX_SUBDIV, TILE_INSET_FRAC } from "../model/tile-subdiv.js";
+import type { AnchoredTrace } from "../model/trace-anchor.js";
 import type { SimCanvas } from "./sim-canvas.js";
 
 /** Returns a ready fold scene when the sim opens, or null when no model is loaded. */
 export type SimSceneProvider = () => { scene: FoldScene; title: string } | null;
 
-/** 3D Sim trigger and modal for the fold simulation. Three.js loads lazily on first open */
+/** Simulation & Routing modal: fold sim with the planned copper shown in 3D. Lazy loads three.js */
 export class SimModal {
   private readonly overlay: HTMLElement;
   private readonly trigger: HTMLButtonElement;
@@ -20,6 +21,7 @@ export class SimModal {
   private readonly gapSlider: HTMLInputElement;
   private readonly gapValue: HTMLElement;
   private readonly tabs: HTMLButtonElement[];
+  private traces: AnchoredTrace[] = [];
   private provider: SimSceneProvider | null = null;
   private canvas: SimCanvas | null = null;
   private material: SimMaterial = "vinyl";
@@ -33,7 +35,7 @@ export class SimModal {
     this.trigger = document.createElement("button");
     this.trigger.type = "button";
     this.trigger.className = "sim-trigger";
-    this.trigger.textContent = "3D Sim";
+    this.trigger.textContent = "Simulation & Routing";
     this.trigger.disabled = true;
     this.trigger.addEventListener("click", () => {
       this.open().catch((err) => {
@@ -48,7 +50,7 @@ export class SimModal {
     this.overlay.innerHTML = `
       <div class="sim-modal" role="dialog" aria-modal="true" aria-label="3D fold simulation">
         <header class="sim-modal-header">
-          <span class="sim-modal-title">3D fold simulation</span>
+          <span class="sim-modal-title">Simulation &amp; routing — the copper on the folded model</span>
           <button type="button" class="sim-modal-close" aria-label="Close">×</button>
         </header>
         <div class="sim-modal-body">
@@ -109,6 +111,12 @@ export class SimModal {
 
   mountTrigger(container: HTMLElement): void {
     container.appendChild(this.trigger);
+  }
+
+  /** Copper pinned to the mesh. Held until a scene exists, since the circuit can change while closed */
+  setTraces(traces: AnchoredTrace[]): void {
+    this.traces = traces;
+    this.canvas?.setTraces(traces);
   }
 
   setProvider(provider: SimSceneProvider): void {
@@ -202,6 +210,8 @@ export class SimModal {
       this.canvas.setScene(built.scene);
       this.canvas.setTileDetail(this.detail); // honor the current adaptive-detail setting
       this.canvas.setTileGap(this.gap); // …and the current gap width
+      // reapply on each build, setScene replaces the geometry the copper is pinned to
+      this.canvas.setTraces(this.traces);
       this.syncDetailVisibility();
       this.applyFold();
       this.canvas.warmToTarget();
