@@ -1,6 +1,20 @@
 /** Anchors flat copper to mesh triangles so it follows the fold. Points off the material are dropped. */
 import { type FlatFace, type Vec2, pointInFace } from "./electronics.js";
-import type { Trace2D } from "./electronics-routing.js";
+import type { PadPair, Trace2D } from "./electronics-routing.js";
+
+/** A point of the flat pattern, expressed against the mesh: a triangle and the weights inside it. */
+export interface AnchorPoint {
+  tri: [number, number, number];
+  bary: [number, number, number];
+}
+
+/** A flat electronics piece as anchored triangles at its cut width, for the folded view */
+export interface AnchoredMesh {
+  /** Kind, so the view colours it like the 2D layout */
+  kind: "pwr" | "gnd" | "led-pwr" | "led-gnd" | "led-body" | "batt-pwr" | "batt-gnd";
+  /** Corners in threes: one triangle per three entries. */
+  tris: AnchorPoint[];
+}
 
 /** One trace, with every point expressed against the mesh instead of the flat plane. */
 export interface AnchoredTrace {
@@ -21,6 +35,89 @@ export function anchorTraces(traces: Trace2D[], faces: FlatFace[]): AnchoredTrac
     if (points.length >= 2) out.push({ net: t.net, points });
   }
   return out;
+}
+
+/** Whole electronics layer as anchored triangles. Pieces with a corner off the material are dropped. */
+export function anchorOverlay(
+  traces: Trace2D[],
+  pads: PadPair[],
+  terminals: { pwr: Vec2; gnd: Vec2; half: number } | null,
+  tapeW: number,
+  faces: FlatFace[],
+): AnchoredMesh[] {
+  const out: AnchoredMesh[] = [];
+
+  for (const t of traces) {
+    const tris = ribbon(t.pts, tapeW, faces);
+    if (tris.length) out.push({ kind: t.net, tris });
+  }
+
+  for (const pad of pads) {
+    if (isOrigin(pad.pwr) && isOrigin(pad.gnd)) continue;
+    // chip body first so the pads draw on top
+    const body = ribbon([pad.pwr, pad.gnd], tapeW * 0.5, faces);
+    if (body.length) out.push({ kind: "led-body", tris: body });
+    const p = square(pad.pwr, tapeW * 0.55, faces);
+    if (p.length) out.push({ kind: "led-pwr", tris: p });
+    const g = square(pad.gnd, tapeW * 0.55, faces);
+    if (g.length) out.push({ kind: "led-gnd", tris: g });
+  }
+
+  if (terminals) {
+    const p = square(terminals.pwr, terminals.half, faces);
+    if (p.length) out.push({ kind: "batt-pwr", tris: p });
+    const g = square(terminals.gnd, terminals.half, faces);
+    if (g.length) out.push({ kind: "batt-gnd", tris: g });
+  }
+
+  return out;
+}
+
+const isOrigin = (p: Vec2): boolean => p.x === 0 && p.y === 0;
+
+/** Strip of width along pts as triangles. Square corners, since mitres can overshoot a face. */
+function ribbon(pts: Vec2[], width: number, faces: FlatFace[]): AnchorPoint[] {
+  const half = width / 2;
+  const tris: AnchorPoint[] = [];
+  for (let i = 1; i < pts.length; i++) {
+    const a = pts[i - 1]!, b = pts[i]!;
+    const dx = b.x - a.x, dy = b.y - a.y;
+    const L = Math.hypot(dx, dy);
+    if (L < 1e-12) continue;
+    const nx = (-dy / L) * half, ny = (dx / L) * half;
+    const quad: Vec2[] = [
+      { x: a.x + nx, y: a.y + ny },
+      { x: b.x + nx, y: b.y + ny },
+      { x: b.x - nx, y: b.y - ny },
+      { x: a.x - nx, y: a.y - ny },
+    ];
+    pushQuad(tris, quad, faces);
+  }
+  return tris;
+}
+
+/** An axis-aligned square of half-width `half` centred on `c`. */
+function square(c: Vec2, half: number, faces: FlatFace[]): AnchorPoint[] {
+  const tris: AnchorPoint[] = [];
+  pushQuad(
+    tris,
+    [
+      { x: c.x - half, y: c.y - half },
+      { x: c.x + half, y: c.y - half },
+      { x: c.x + half, y: c.y + half },
+      { x: c.x - half, y: c.y + half },
+    ],
+    faces,
+  );
+  return tris;
+}
+
+/** Anchor a quad as two triangles, or drop it if any corner is off the material. */
+function pushQuad(into: AnchorPoint[], quad: Vec2[], faces: FlatFace[]): void {
+  const anchored = quad.map((p) => anchorPoint(p, faces));
+  if (anchored.some((a) => !a)) return;
+  const [p0, p1, p2, p3] = anchored as AnchorPoint[];
+  into.push(p0, p1, p2, p0, p2, p3);
 }
 
 /** Pin one point: its face, a triangle of that face, and the weights in it */

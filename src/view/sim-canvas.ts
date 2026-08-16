@@ -3,6 +3,7 @@ import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import type { FoldNet, FoldScene, FoldSolver, SimMaterial } from "../sim/index.js";
 import { kineticDamp, removeRigidBodyMotion } from "../sim/index.js";
 import { DEFAULT_MAX_SUBDIV, MAX_TILE_GAP, MIN_TILE_GAP, TILE_INSET_FRAC } from "../model/tile-subdiv.js";
+import type { AnchoredMesh } from "../model/trace-anchor.js";
 
 /**
  * Three.js viewport for the forward fold, driving the CPU FoldSolver.
@@ -36,11 +37,16 @@ const SETTLE_REL = 4e-4;
 /** Hard cap: freeze this many frames after reaching the target (~4 s) */
 const MAX_SETTLE_FRAMES = 240;
 
-/** A trace to draw on the folded model: each point pinned to a triangle of the flat pattern. */
-export interface SimTrace {
-  net: "pwr" | "gnd";
-  points: { tri: [number, number, number]; bary: [number, number, number] }[];
-}
+/** Same colours as the 2D layout */
+const OVERLAY_COLOURS: Record<AnchoredMesh["kind"], number> = {
+  pwr: 0xff0000,
+  gnd: 0x222222,
+  "led-pwr": 0xee3b30,
+  "led-gnd": 0x2b2f36,
+  "led-body": 0xd8b24a,
+  "batt-pwr": 0xee3b30,
+  "batt-gnd": 0x2b2f36,
+};
 
 export class SimCanvas {
   private readonly scene = new THREE.Scene();
@@ -63,9 +69,9 @@ export class SimCanvas {
   private molMesh: THREE.Mesh | null = null;
   private molGeo: THREE.BufferGeometry | null = null;
   private creaseLines: THREE.LineSegments[] = [];
-  /** Copper on the folded model, one line per trace */
-  private traceLines: THREE.Line[] = [];
-  private traceSpec: SimTrace[] = [];
+  /** The electronics layer on the folded model, positioned from the live folded corners. */
+  private overlayMeshes: THREE.Mesh[] = [];
+  private overlaySpec: AnchoredMesh[] = [];
   private geo: THREE.BufferGeometry | null = null;
   private posAttr: THREE.BufferAttribute | null = null;
   // printed thick-tile layer, rebuilt each frame from folded positions
@@ -370,40 +376,42 @@ export class SimCanvas {
     }
   }
 
-  /** Show copper on the folded model. Points are barycentric on flat faces, so they follow the fold */
-  setTraces(traces: SimTrace[]): void {
-    this.disposeTraces();
-    this.traceSpec = traces;
-    if (!traces.length || !this.fold) return;
-    for (const t of traces) {
+  /** Electronics layer on the folded model. Barycentric corners make it follow the fold */
+  setOverlay(meshes: AnchoredMesh[]): void {
+    this.disposeOverlay();
+    this.overlaySpec = meshes;
+    if (!meshes.length || !this.fold) return;
+    for (const m of meshes) {
       const geo = new THREE.BufferGeometry();
-      geo.setAttribute("position", new THREE.BufferAttribute(new Float32Array(t.points.length * 3), 3));
-      const line = new THREE.Line(
+      geo.setAttribute("position", new THREE.BufferAttribute(new Float32Array(m.tris.length * 3), 3));
+      const mesh = new THREE.Mesh(
         geo,
-        new THREE.LineBasicMaterial({
-          color: t.net === "pwr" ? 0xff2d2d : 0x1a1a1a,
-          // no depth test, so copper on the surface doesn't flicker
+        new THREE.MeshBasicMaterial({
+          color: OVERLAY_COLOURS[m.kind],
+          // unlit, no depth test: a surface layer flickers if shaded or depth-fought
           depthTest: false,
           transparent: true,
-          opacity: 0.95,
+          opacity: m.kind === "pwr" || m.kind === "gnd" ? 0.85 : 1,
+          side: THREE.DoubleSide,
         }),
       );
-      line.renderOrder = 3;
-      this.traceLines.push(line);
-      this.group.add(line);
+      // copper below the components, as in the layout
+      mesh.renderOrder = m.kind === "pwr" || m.kind === "gnd" ? 3 : 4;
+      this.overlayMeshes.push(mesh);
+      this.group.add(mesh);
     }
-    this.updateTraces();
+    this.updateOverlay();
   }
 
-  /** Recompute where the copper is, from the live folded corners. */
-  private updateTraces(): void {
-    if (!this.fold || !this.traceSpec.length) return;
+  /** Recompute where the layer is, from the live folded corners. */
+  private updateOverlay(): void {
+    if (!this.fold || !this.overlaySpec.length) return;
     const p = this.fold.model.position;
-    this.traceSpec.forEach((t, i) => {
-      const line = this.traceLines[i];
-      if (!line) return;
-      const attr = line.geometry.getAttribute("position") as THREE.BufferAttribute;
-      t.points.forEach((pt, k) => {
+    this.overlaySpec.forEach((m, i) => {
+      const mesh = this.overlayMeshes[i];
+      if (!mesh) return;
+      const attr = mesh.geometry.getAttribute("position") as THREE.BufferAttribute;
+      m.tris.forEach((pt, k) => {
         const [a, b, c] = pt.tri;
         const [wa, wb, wc] = pt.bary;
         attr.setXYZ(
@@ -414,18 +422,18 @@ export class SimCanvas {
         );
       });
       attr.needsUpdate = true;
-      line.geometry.computeBoundingSphere();
+      mesh.geometry.computeBoundingSphere();
     });
   }
 
-  private disposeTraces(): void {
-    for (const line of this.traceLines) {
-      this.group.remove(line);
-      line.geometry.dispose();
-      (line.material as THREE.Material).dispose();
+  private disposeOverlay(): void {
+    for (const mesh of this.overlayMeshes) {
+      this.group.remove(mesh);
+      mesh.geometry.dispose();
+      (mesh.material as THREE.Material).dispose();
     }
-    this.traceLines = [];
-    this.traceSpec = [];
+    this.overlayMeshes = [];
+    this.overlaySpec = [];
   }
 
   private flushGeometry(): void {
@@ -434,7 +442,7 @@ export class SimCanvas {
     this.geo?.computeVertexNormals();
     if (this.molMesh?.visible) this.molGeo?.computeVertexNormals();
     if (this.material === "printed") this.updatePrintedTiles();
-    this.updateTraces();
+    this.updateOverlay();
   }
 
   /** Printed tile layer: one prism per face, inset at cut edges, rebuilt from folded positions */

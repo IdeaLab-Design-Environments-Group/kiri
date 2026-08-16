@@ -1,6 +1,6 @@
 import type { FoldScene, SimMaterial } from "../sim/index.js";
 import { DEFAULT_MAX_SUBDIV, TILE_INSET_FRAC } from "../model/tile-subdiv.js";
-import type { AnchoredTrace } from "../model/trace-anchor.js";
+import type { AnchoredMesh } from "../model/trace-anchor.js";
 import type { SimCanvas } from "./sim-canvas.js";
 
 /** Returns a ready fold scene when the sim opens, or null when no model is loaded. */
@@ -21,7 +21,7 @@ export class SimModal {
   private readonly gapSlider: HTMLInputElement;
   private readonly gapValue: HTMLElement;
   private readonly tabs: HTMLButtonElement[];
-  private traces: AnchoredTrace[] = [];
+  private traces: AnchoredMesh[] = [];
   private provider: SimSceneProvider | null = null;
   private canvas: SimCanvas | null = null;
   private material: SimMaterial = "vinyl";
@@ -114,9 +114,9 @@ export class SimModal {
   }
 
   /** Copper pinned to the mesh. Held until a scene exists, since the circuit can change while closed */
-  setTraces(traces: AnchoredTrace[]): void {
+  setTraces(traces: AnchoredMesh[]): void {
     this.traces = traces;
-    this.canvas?.setTraces(traces);
+    this.canvas?.setOverlay(traces);
   }
 
   setProvider(provider: SimSceneProvider): void {
@@ -211,7 +211,7 @@ export class SimModal {
       this.canvas.setTileDetail(this.detail); // honor the current adaptive-detail setting
       this.canvas.setTileGap(this.gap); // …and the current gap width
       // reapply on each build, setScene replaces the geometry the copper is pinned to
-      this.canvas.setTraces(this.traces);
+      this.canvas.setOverlay(this.traces);
       this.syncDetailVisibility();
       this.applyFold();
       this.canvas.warmToTarget();
