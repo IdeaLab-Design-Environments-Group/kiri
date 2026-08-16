@@ -11,7 +11,7 @@ export interface AnchorPoint {
 /** A flat electronics piece as anchored triangles at its cut width, for the folded view */
 export interface AnchoredMesh {
   /** Kind, so the view colours it like the 2D layout */
-  kind: "pwr" | "gnd" | "led-pwr" | "led-gnd" | "led-body" | "batt-pwr" | "batt-gnd";
+  kind: "pwr" | "gnd" | "led-pwr" | "led-gnd" | "led-body" | "batt-pwr" | "batt-gnd" | "mark";
   /** Corners in threes: one triangle per three entries. */
   tris: AnchorPoint[];
 }
@@ -61,6 +61,8 @@ export function anchorOverlay(
     if (p.length) out.push({ kind: "led-pwr", tris: p });
     const g = square(pad.gnd, tapeW * 0.55, faces);
     if (g.length) out.push({ kind: "led-gnd", tris: g });
+    // mark polarity with shapes, colour alone is unreliable on a lit 3D model
+    marks(out, pad.pwr, pad.gnd, tapeW * 0.55, faces);
   }
 
   if (terminals) {
@@ -68,12 +70,34 @@ export function anchorOverlay(
     if (p.length) out.push({ kind: "batt-pwr", tris: p });
     const g = square(terminals.gnd, terminals.half, faces);
     if (g.length) out.push({ kind: "batt-gnd", tris: g });
+    marks(out, terminals.pwr, terminals.gnd, terminals.half, faces);
   }
 
   return out;
 }
 
 const isOrigin = (p: Vec2): boolean => p.x === 0 && p.y === 0;
+
+/** + and − bars on the pads, as geometry so they lie on the part and fold with it */
+function marks(out: AnchoredMesh[], pwr: Vec2, gnd: Vec2, half: number, faces: FlatFace[]): void {
+  const arm = half * 0.62;   // reaches most of the way across the pad
+  const thick = half * 0.26;
+  const bars: AnchorPoint[] = [];
+  // minus is one bar, plus crosses it. Pattern axes, like the pads.
+  pushQuad(bars, [
+    { x: gnd.x - arm, y: gnd.y - thick }, { x: gnd.x + arm, y: gnd.y - thick },
+    { x: gnd.x + arm, y: gnd.y + thick }, { x: gnd.x - arm, y: gnd.y + thick },
+  ], faces);
+  pushQuad(bars, [
+    { x: pwr.x - arm, y: pwr.y - thick }, { x: pwr.x + arm, y: pwr.y - thick },
+    { x: pwr.x + arm, y: pwr.y + thick }, { x: pwr.x - arm, y: pwr.y + thick },
+  ], faces);
+  pushQuad(bars, [
+    { x: pwr.x - thick, y: pwr.y - arm }, { x: pwr.x + thick, y: pwr.y - arm },
+    { x: pwr.x + thick, y: pwr.y + arm }, { x: pwr.x - thick, y: pwr.y + arm },
+  ], faces);
+  if (bars.length) out.push({ kind: "mark", tris: bars });
+}
 
 /** Strip of width along pts as triangles. Square corners, since mitres can overshoot a face. */
 function ribbon(pts: Vec2[], width: number, faces: FlatFace[]): AnchorPoint[] {

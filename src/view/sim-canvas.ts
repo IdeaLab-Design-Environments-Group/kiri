@@ -46,6 +46,7 @@ const OVERLAY_COLOURS: Record<AnchoredMesh["kind"], number> = {
   "led-body": 0xd8b24a,
   "batt-pwr": 0xee3b30,
   "batt-gnd": 0x2b2f36,
+  mark: 0xffffff,
 };
 
 export class SimCanvas {
@@ -72,6 +73,7 @@ export class SimCanvas {
   /** The electronics layer on the folded model, positioned from the live folded corners. */
   private overlayMeshes: THREE.Mesh[] = [];
   private overlaySpec: AnchoredMesh[] = [];
+  private overlayVisible = true;
   private geo: THREE.BufferGeometry | null = null;
   private posAttr: THREE.BufferAttribute | null = null;
   // printed thick-tile layer, rebuilt each frame from folded positions
@@ -395,17 +397,27 @@ export class SimCanvas {
           side: THREE.DoubleSide,
         }),
       );
-      // copper below the components, as in the layout
-      mesh.renderOrder = m.kind === "pwr" || m.kind === "gnd" ? 3 : 4;
+      // copper behind the components, polarity marks on top of both
+      mesh.renderOrder = m.kind === "pwr" || m.kind === "gnd" ? 3 : m.kind === "mark" ? 5 : 4;
+      mesh.visible = this.overlayVisible;
       this.overlayMeshes.push(mesh);
       this.group.add(mesh);
     }
     this.updateOverlay();
   }
 
+  /** Show or hide the electronics layer, kept so toggling back is instant */
+  setOverlayVisible(visible: boolean): void {
+    const wasHidden = !this.overlayVisible;
+    this.overlayVisible = visible;
+    for (const mesh of this.overlayMeshes) mesh.visible = visible;
+    // not repositioned while hidden, so update it on the way back
+    if (visible && wasHidden) this.updateOverlay();
+  }
+
   /** Recompute where the layer is, from the live folded corners. */
   private updateOverlay(): void {
-    if (!this.fold || !this.overlaySpec.length) return;
+    if (!this.fold || !this.overlaySpec.length || !this.overlayVisible) return;
     const p = this.fold.model.position;
     this.overlaySpec.forEach((m, i) => {
       const mesh = this.overlayMeshes[i];

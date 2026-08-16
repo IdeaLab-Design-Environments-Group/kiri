@@ -22,6 +22,9 @@ export class SimModal {
   private readonly gapValue: HTMLElement;
   private readonly tabs: HTMLButtonElement[];
   private traces: AnchoredMesh[] = [];
+  private showElectronics = true;
+  private readonly elecControl: HTMLElement;
+  private readonly elecToggle: HTMLInputElement;
   private provider: SimSceneProvider | null = null;
   private canvas: SimCanvas | null = null;
   private material: SimMaterial = "vinyl";
@@ -74,12 +77,22 @@ export class SimModal {
             Fold <span class="sim-fold-value">0%</span>
             <input type="range" class="sim-fold-slider" min="0" max="100" step="1" value="0" />
           </label>
+          <label class="sim-fold-control sim-elec-control" title="Show the copper, the LED footprints and the battery pads on the model">
+            <input type="checkbox" class="sim-elec-toggle" checked /> Electronics
+          </label>
           <button type="button" class="sim-reset-btn">Reset fold</button>
         </footer>
       </div>
     `;
     document.body.appendChild(this.overlay);
     this.mount = this.overlay.querySelector(".sim-canvas-mount")!;
+    this.elecControl = this.overlay.querySelector(".sim-elec-control")!;
+    this.elecToggle = this.overlay.querySelector(".sim-elec-toggle")!;
+    this.elecControl.hidden = true;
+    this.elecToggle.addEventListener("change", () => {
+      this.showElectronics = this.elecToggle.checked;
+      this.canvas?.setOverlayVisible(this.showElectronics);
+    });
     this.statusEl = this.overlay.querySelector(".sim-status")!;
     this.foldSlider = this.overlay.querySelector(".sim-fold-slider")!;
     this.foldValue = this.overlay.querySelector(".sim-fold-value")!;
@@ -117,6 +130,13 @@ export class SimModal {
   setTraces(traces: AnchoredMesh[]): void {
     this.traces = traces;
     this.canvas?.setOverlay(traces);
+    this.canvas?.setOverlayVisible(this.showElectronics);
+    this.syncElecToggle();
+  }
+
+  /** Hide the toggle when nothing is placed */
+  private syncElecToggle(): void {
+    this.elecControl.hidden = this.traces.length === 0;
   }
 
   setProvider(provider: SimSceneProvider): void {
@@ -212,6 +232,7 @@ export class SimModal {
       this.canvas.setTileGap(this.gap); // …and the current gap width
       // reapply on each build, setScene replaces the geometry the copper is pinned to
       this.canvas.setOverlay(this.traces);
+      this.canvas.setOverlayVisible(this.showElectronics);
       this.syncDetailVisibility();
       this.applyFold();
       this.canvas.warmToTarget();

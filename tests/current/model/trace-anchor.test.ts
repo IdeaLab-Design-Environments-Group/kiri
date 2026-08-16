@@ -143,5 +143,22 @@ describe("model/trace-anchor", () => {
       });
       expect(Math.max(...ys) - Math.min(...ys)).toBeCloseTo(1.5, 9);
     });
+    it("marks which pad is positive and which is negative", () => {
+      // on the 3D model polarity is shown by shape: bar on minus, cross on plus
+      const faces = flatFaces({
+        vertices_coords: [[0, 0], [20, 0], [20, 20], [0, 20]],
+        faces_vertices: [[0, 1, 2, 3]],
+        edges_vertices: [],
+        edges_assignment: [],
+      } as never);
+      const meshes = anchorOverlay(
+        [], [{ pwr: { x: 6, y: 10 }, gnd: { x: 14, y: 10 } }], null, 2, faces,
+      );
+      const marks = meshes.filter((m) => m.kind === "mark");
+      expect(marks).toHaveLength(1);
+      // three bars (one minus, two for plus), two triangles each
+      expect(marks[0]!.tris).toHaveLength(3 * 6);
+    });
+
   });
 });
