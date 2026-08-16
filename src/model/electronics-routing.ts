@@ -161,6 +161,16 @@ export interface Terminals {
   half: number;
 }
 
+/** Bare gap between the two nets' copper under an LED, as a fraction of tape width */
+export const LED_GAP_FRAC = 0.35;
+
+/** Tape width where it lands on pad, narrowed to leave the gap to mate, down to a cuttable floor */
+export function landingWidth(pad: Vec2, mate: Vec2, tapeW: number): number {
+  const sep = Math.hypot(pad.x - mate.x, pad.y - mate.y);
+  const room = sep - tapeW * LED_GAP_FRAC;
+  return Math.max(tapeW * 0.35, Math.min(tapeW, room));
+}
+
 /** Wanted battery pad half-width, a bit over a trace. batteryTerminals shrinks it to fit the tile. */
 export function terminalHalfWidth(tapeW: number): number {
   return tapeW * 0.6;
@@ -351,7 +361,8 @@ export function planRoutes(
     (countUnderLed(tr, padsFor(f), clearW, clearW * 1.2) + countOverLed(tr, padsFor(f))) * 1e12 +
     countUnderTerminal(tr, term, termClear) * 1e9 +
     countNetCrossings(tr) * 1e6 +
-    // score cross-net overlap and a net overlapping itself
+    // acute joins tear on weeding, so they rank with the overlaps
+    countAcuteJoins(tr) * overlapTol * 4 +
     overlapLength(tr, overlapTol) +
     selfOverlapLength(tr, overlapTol) +
     // length ranks last, shorter wins a tie
@@ -1456,6 +1467,36 @@ export function selfOverlapLength(traces: Trace2D[], tol: number): number {
 function sharesEnd(a: Vec2, b: Vec2, c: Vec2, d: Vec2): boolean {
   const same = (p: Vec2, q: Vec2): boolean => Math.abs(p.x - q.x) < 1e-9 && Math.abs(p.y - q.y) < 1e-9;
   return same(a, c) || same(a, d) || same(b, c) || same(b, d);
+}
+
+/** Joins where two runs of one net leave a point at a sharp angle. The wedge tears on weeding. */
+export function countAcuteJoins(traces: Trace2D[], minAngle = Math.PI / 6): number {
+  let n = 0;
+  for (const net of ["pwr", "gnd"] as const) {
+    const mine = traces.filter((t) => t.net === net);
+    const at = new Map<string, Vec2[]>();
+    for (const t of mine) {
+      for (let i = 0; i < t.pts.length; i++) {
+        const here = t.pts[i]!;
+        const away = t.pts[i === 0 ? 1 : i - 1];
+        if (!away) continue;
+        const k = ptKey(here);
+        at.set(k, [...(at.get(k) ?? []), { x: away.x - here.x, y: away.y - here.y }]);
+      }
+    }
+    for (const dirs of at.values()) {
+      for (let i = 0; i < dirs.length; i++) {
+        for (let j = i + 1; j < dirs.length; j++) {
+          const a = Math.atan2(dirs[i]!.y, dirs[i]!.x);
+          const b = Math.atan2(dirs[j]!.y, dirs[j]!.x);
+          let d = Math.abs(a - b);
+          if (d > Math.PI) d = 2 * Math.PI - d;
+          if (d < minAngle) n++;
+        }
+      }
+    }
+  }
+  return n;
 }
 
 /** Total copper length */
