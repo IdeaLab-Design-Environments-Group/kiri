@@ -13,6 +13,7 @@ import {
   countNetCrossings,
   countOverLed,
   countUnderLed,
+  type Trace2D,
   countAcuteJoins,
   countUnderTerminal,
   landingWidth,
@@ -24,6 +25,7 @@ import {
   planRoutes,
   segsCross,
   totalLength,
+  trimAtOwnJoins,
 } from "../../../src/model/electronics-routing.js";
 
 const EXAMPLES = new URL("../../../public/examples/", import.meta.url).pathname;
@@ -401,6 +403,34 @@ describe("model/electronics-routing", () => {
       const r = planRoutes(faces, gaps, { leds: ledsOn(gaps, 12), battery: { face: 0 } });
       expect(countAcuteJoins(r.traces), `${name} sharp joins`).toBeLessThanOrEqual(want);
     }
+  });
+
+  describe("trimAtOwnJoins", () => {
+    it("stops the run with more to save at the crossing, keeping its shape", () => {
+      // same-net runs crossing: the one with the longer redundant tail (5 vs 4) is trimmed to the crossing
+      const across: Trace2D = { net: "pwr", pts: [{ x: 0, y: 5 }, { x: 10, y: 5 }] };
+      const down: Trace2D = { net: "pwr", pts: [{ x: 5, y: 0 }, { x: 5, y: 9 }] };
+      const out = trimAtOwnJoins([across, down], [{ x: 0, y: 5 }, { x: 5, y: 0 }]);
+      expect(out[0]!.pts).toEqual([{ x: 0, y: 5 }, { x: 5, y: 5 }]);
+      // Only one gives way -- cutting both would break the connection they make.
+      expect(out[1]!.pts).toEqual(down.pts);
+    });
+
+    it("keeps a tail that carries a pad", () => {
+      // this tail is why the run exists, cutting it strands the pad
+      const trunk: Trace2D = { net: "gnd", pts: [{ x: 0, y: 5 }, { x: 10, y: 5 }] };
+      const branch: Trace2D = { net: "gnd", pts: [{ x: 5, y: 0 }, { x: 5, y: 9 }] };
+      const out = trimAtOwnJoins([trunk, branch], [{ x: 0, y: 5 }, { x: 5, y: 0 }, { x: 5, y: 9 }]);
+      expect(out.find((t) => t.pts.some((p) => p.y === 9))!.pts).toEqual(branch.pts);
+    });
+
+    it("leaves the other net alone", () => {
+      // two nets crossing is a short to route around, never trimmed
+      const pwr: Trace2D = { net: "pwr", pts: [{ x: 0, y: 5 }, { x: 10, y: 5 }] };
+      const gnd: Trace2D = { net: "gnd", pts: [{ x: 5, y: 0 }, { x: 5, y: 9 }] };
+      const out = trimAtOwnJoins([pwr, gnd], [{ x: 0, y: 5 }, { x: 5, y: 0 }]);
+      expect(out.map((t) => t.pts)).toEqual([pwr.pts, gnd.pts]);
+    });
   });
 
   it("keeps the two nets off each other", { timeout: 20000 }, () => {

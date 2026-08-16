@@ -615,7 +615,10 @@ export function planRoutes(
       // pad clearance on both candidates before scoring, so neither wins with an overshoot
       const straightened = padClear([...outPwr, ...outGnd]);
       const asRouted = padClear([...rawPwr, ...rawGnd]);
-      return score(straightened, f) <= score(asRouted, f) ? straightened : asRouted;
+      const keep = [...keepPwr, ...keepGnd];
+      const a = trimAtOwnJoins(straightened, keep);
+      const b = trimAtOwnJoins(asRouted, keep);
+      return score(a, f) <= score(b, f) ? a : b;
     };
     // Shared hinge order keeps nets parallel, per-net order stops zigzags. Neither wins everywhere.
     if (perNetOrder) return finish(routeBoth(true, branching));
@@ -1497,6 +1500,95 @@ export function countAcuteJoins(traces: Trace2D[], minAngle = Math.PI / 6): numb
     }
   }
   return n;
+}
+
+/**
+ * Where two runs of one net cross, cut the redundant tail at the crossing.
+ * Tails carrying a pad or terminal stay. Parallel runs are not trimmed.
+ */
+export function trimAtOwnJoins(traces: Trace2D[], required: Vec2[]): Trace2D[] {
+  const needed = new Set(required.map(ptKey));
+  const out = traces.map((t) => ({ ...t, pts: t.pts.slice() }));
+
+  // junctions are required too, cutting one strands the run attached there
+  const seen = new Map<string, number>();
+  for (const t of out) {
+    for (const k of new Set(t.pts.map(ptKey))) seen.set(k, (seen.get(k) ?? 0) + 1);
+  }
+  for (const [k, n] of seen) if (n > 1) needed.add(k);
+
+  // trim the longest redundant tail first, rechecking each round
+  for (;;) {
+    let best: { i: number; fromEnd: boolean; cut: { index: number; at: Vec2 }; saved: number } | null = null;
+    for (let i = 0; i < out.length; i++) {
+      const t = out[i]!;
+      const others = out.filter((o, k) => k !== i && o.net === t.net);
+      if (!others.length) continue;
+      for (const fromEnd of [true, false]) {
+        const cut = firstJoin(t.pts, others, fromEnd);
+        if (!cut) continue;
+        const tail = fromEnd ? t.pts.slice(cut.index + 1) : t.pts.slice(0, cut.index + 1);
+        if (!tail.length || tail.some((p) => needed.has(ptKey(p)))) continue;
+        const from = fromEnd ? cut.at : cut.at;
+        let saved = len(sub(tail[fromEnd ? 0 : tail.length - 1]!, from));
+        for (let k = 1; k < tail.length; k++) saved += len(sub(tail[k]!, tail[k - 1]!));
+        if (!best || saved > best.saved) best = { i, fromEnd, cut, saved };
+      }
+    }
+    if (!best) break;
+    const t = out[best.i]!;
+    t.pts = best.fromEnd
+      ? [...t.pts.slice(0, best.cut.index + 1), best.cut.at]
+      : [best.cut.at, ...t.pts.slice(best.cut.index + 1)];
+    // rebuild junctions each round as runs shorten
+    const again = new Map<string, number>();
+    for (const o of out) for (const k of new Set(o.pts.map(ptKey))) again.set(k, (again.get(k) ?? 0) + 1);
+    for (const [k, n] of again) if (n > 1) needed.add(k);
+  }
+
+  return out.filter((t) => t.pts.length >= 2);
+}
+
+const mid = (a: Vec2, b: Vec2): Vec2 => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+
+/** Is p on pts within tol */
+function onRun(p: Vec2, pts: Vec2[], tol: number): boolean {
+  for (let i = 1; i < pts.length; i++) {
+    if (segPointDist(pts[i - 1]!, pts[i]!, p) <= tol) return true;
+  }
+  return false;
+}
+
+/** Crossing nearest the chosen end of pts: segment index before it and the point */
+function firstJoin(
+  pts: Vec2[],
+  others: Trace2D[],
+  fromEnd: boolean,
+): { index: number; at: Vec2 } | null {
+  const order = fromEnd
+    ? [...Array(pts.length - 1).keys()].reverse()
+    : [...Array(pts.length - 1).keys()];
+  for (const i of order) {
+    const a = pts[i]!, b = pts[i + 1]!;
+    for (const o of others) {
+      for (let j = 1; j < o.pts.length; j++) {
+        const c = o.pts[j - 1]!, d = o.pts[j]!;
+        if (!segsCross(a, b, c, d)) continue;
+        const at = intersection(a, b, c, d);
+        if (at) return { index: i, at };
+      }
+    }
+  }
+  return null;
+}
+
+/** Intersection point of two crossing segments */
+function intersection(a: Vec2, b: Vec2, c: Vec2, d: Vec2): Vec2 | null {
+  const r = sub(b, a), sVec = sub(d, c);
+  const den = cross(r, sVec);
+  if (Math.abs(den) < 1e-12) return null;
+  const t = cross(sub(c, a), sVec) / den;
+  return { x: a.x + r.x * t, y: a.y + r.y * t };
 }
 
 /** Total copper length */
