@@ -18,7 +18,12 @@ import {
   pointInFace,
   tilePolys,
 } from "../model/electronics.js";
-import { buildCopperCarrierExport, buildCopperSvgExport } from "../model/copper-svg-export.js";
+import {
+  type Mirror,
+  buildCopperCarrierExport,
+  buildCopperSvgExport,
+  mirrorPoint,
+} from "../model/copper-svg-export.js";
 import {
   type RoutedCircuit,
   type Terminals,
@@ -44,9 +49,12 @@ export class ElectronicsModal {
   private readonly statusEl: HTMLElement;
   private readonly toolButtons = new Map<Tool, HTMLButtonElement>();
   private readonly viewButtons = new Map<ViewMode, HTMLButtonElement>();
+  private readonly mirrorButtons = new Map<keyof Mirror, HTMLButtonElement>();
 
   private tool: Tool = "led";
   private viewMode: ViewMode = "strips";
+  /** Cut mirror per axis, off by default */
+  private mirror: Mirror = { x: false, y: false };
   /** Index in circuit.leds of the last tapped LED, or -1 */
   private selected = -1;
   private fold: FoldFile | null = null;
@@ -95,6 +103,10 @@ export class ElectronicsModal {
               <button type="button" class="el-view" data-view="traces" title="Show the copper as separate strips">Strips</button>
               <button type="button" class="el-view" data-view="carrier" title="Show the copper as one carrier frame holding every trace in place">Carrier</button>
             </span>
+            <span class="el-group el-mirror-modes">
+              <button type="button" class="el-mirror" data-axis="x" title="Mirror the cut left-right — for cutting through the backing or laying the tape adhesive side up" aria-pressed="false">Mirror ⇄</button>
+              <button type="button" class="el-mirror" data-axis="y" title="Mirror the cut top-bottom" aria-pressed="false">Mirror ⇅</button>
+            </span>
             <span class="el-group">
               <button type="button" class="el-export" title="Download the copper as separate strips to cut">Export SVG</button>
               <button type="button" class="el-export-carrier" title="Download one carrier frame holding every trace in place: align it, stick the traces down, snip the tabs">Export carrier</button>
@@ -137,6 +149,11 @@ export class ElectronicsModal {
       const mode = btn.dataset.view as ViewMode;
       btn.addEventListener("click", () => this.selectView(mode));
       this.viewButtons.set(mode, btn);
+    }
+    for (const btn of this.overlay.querySelectorAll<HTMLButtonElement>(".el-mirror")) {
+      const axis = btn.dataset.axis === "y" ? "y" : "x";
+      btn.addEventListener("click", () => this.toggleMirror(axis));
+      this.mirrorButtons.set(axis, btn);
     }
     this.overlay.querySelector(".el-zoom-in")!.addEventListener("click", () => this.zoomBy(1.25));
     this.overlay.querySelector(".el-zoom-out")!.addEventListener("click", () => this.zoomBy(0.8));
@@ -215,6 +232,13 @@ export class ElectronicsModal {
     this.render();
   }
 
+  /** Toggle the cut mirror on one axis, the circuit itself is unchanged */
+  private toggleMirror(axis: keyof Mirror): void {
+    this.mirror = { ...this.mirror, [axis]: !this.mirror[axis] };
+    this.syncButtons();
+    this.render();
+  }
+
   private selectTool(tool: Tool): void {
     this.tool = tool;
     for (const [t, btn] of this.toolButtons) btn.classList.toggle("is-active", t === tool);
@@ -230,6 +254,10 @@ export class ElectronicsModal {
   private syncButtons(): void {
     for (const [t, btn] of this.toolButtons) btn.classList.toggle("is-active", t === this.tool);
     for (const [m, btn] of this.viewButtons) btn.classList.toggle("is-active", m === this.viewMode);
+    for (const [axis, btn] of this.mirrorButtons) {
+      btn.classList.toggle("is-active", this.mirror[axis]);
+      btn.setAttribute("aria-pressed", this.mirror[axis] ? "true" : "false");
+    }
   }
 
   private onCanvasClick(e: MouseEvent): void {
@@ -277,13 +305,15 @@ export class ElectronicsModal {
       this.statusEl.textContent = "Nothing to export — place a battery and at least one LED first";
       return;
     }
-    const out = buildCopperSvgExport(this.fold, this.routed.traces, this.tapeW(), "kiri", this.routed.pads);
+    const out = buildCopperSvgExport(
+      this.fold, this.routed.traces, this.tapeW(), "kiri", this.routed.pads, this.mirror,
+    );
     this.download(out.filename, out.svg);
     const { pwr, gnd } = out.counts;
     const w = Math.round(out.widthMm * 100) / 100;
     let msg =
       `Exported ${out.filename} — ${pwr} PWR strip${pwr === 1 ? "" : "s"}, ` +
-      `${gnd} GND strip${gnd === 1 ? "" : "s"}, ${w}mm wide`;
+      `${gnd} GND strip${gnd === 1 ? "" : "s"}, ${w}mm wide${this.mirrorNote()}`;
     // strip width follows the pattern, which need not be at physical scale
     if (out.tooNarrow) msg += " — too narrow to cut; scale the pattern up before cutting";
     this.statusEl.textContent = msg;
@@ -355,16 +385,33 @@ export class ElectronicsModal {
     this.content = { w: Math.max(maxX - minX, 1e-3), h: Math.max(maxY - minY, 1e-3) };
   }
 
-  /** Flat mm to world space: shift by MARGIN, flip Y like the export */
+  /** Sheet shared with the export: pattern plus margin */
+  private sheet(): { w: number; h: number } {
+    return {
+      w: this.bounds.maxX - this.bounds.minX + 2 * MARGIN,
+      h: this.bounds.maxY - this.bounds.minY + 2 * MARGIN,
+    };
+  }
+
+  /** Flat mm to world: margin shift, Y flip and the export mirror, so placement sees the mirrored cut */
   private tp(p: Vec2): Vec2 {
-    return { x: p.x - this.bounds.minX + MARGIN, y: this.bounds.maxY - p.y + MARGIN };
+    const { w, h } = this.sheet();
+    return mirrorPoint(
+      { x: p.x - this.bounds.minX + MARGIN, y: this.bounds.maxY - p.y + MARGIN },
+      w,
+      h,
+      this.mirror,
+    );
   }
 
   /** Pointer position to flat mm, through the live viewBox */
   private clientToFlat(e: MouseEvent): Vec2 | null {
     const w = this.clientToWorld(e);
     if (!w) return null;
-    return { x: w.x + this.bounds.minX - MARGIN, y: this.bounds.maxY + MARGIN - w.y };
+    // undo the mirror (its own inverse), then the shift and flip
+    const sheet = this.sheet();
+    const s = mirrorPoint(w, sheet.w, sheet.h, this.mirror);
+    return { x: s.x + this.bounds.minX - MARGIN, y: this.bounds.maxY + MARGIN - s.y };
   }
 
   /** Pointer position to world space via the screen CTM */
@@ -545,7 +592,9 @@ export class ElectronicsModal {
   /** Carrier frame and tabs from the export itself, preview world coords are the export's sheet coords */
   private carrierParts(): string[] {
     if (!this.fold) return [];
-    const out = buildCopperCarrierExport(this.fold, this.routed.traces, this.tapeW(), "kiri", this.keepOff());
+    const out = buildCopperCarrierExport(
+      this.fold, this.routed.traces, this.tapeW(), "kiri", this.keepOff(), this.mirror,
+    );
     const ring = (r: { x0: number; y0: number; x1: number; y1: number }): string => {
       const c = [
         { x: r.x0, y: r.y0 }, { x: r.x1, y: r.y0 }, { x: r.x1, y: r.y1 }, { x: r.x0, y: r.y1 },
@@ -587,14 +636,14 @@ export class ElectronicsModal {
       return;
     }
     const out = buildCopperCarrierExport(
-      this.fold, this.routed.traces, this.tapeW(), "kiri", this.keepOff(),
+      this.fold, this.routed.traces, this.tapeW(), "kiri", this.keepOff(), this.mirror,
     );
     this.download(out.filename, out.svg);
     const w = Math.round(out.widthMm * 100) / 100;
     let msg =
       `Exported ${out.filename} — one frame holding ${out.counts.traces} trace` +
       `${out.counts.traces === 1 ? "" : "s"}, ${out.counts.tabs} tab` +
-      `${out.counts.tabs === 1 ? "" : "s"} to snip, ${w}mm wide`;
+      `${out.counts.tabs === 1 ? "" : "s"} to snip, ${w}mm wide${this.mirrorNote()}`;
     if (out.padTabs > 0) {
       msg += ` — ${out.padTabs} tab${out.padTabs === 1 ? "" : "s"} grip a pad (run too short to grip elsewhere)`;
     }
@@ -606,6 +655,13 @@ export class ElectronicsModal {
     }
     if (out.tooNarrow) msg += " — too narrow to cut; scale the pattern up before cutting";
     this.statusEl.textContent = msg;
+  }
+
+  /** Note when the saved file is mirrored */
+  private mirrorNote(): string {
+    if (!this.mirror.x && !this.mirror.y) return "";
+    const axes = [this.mirror.x ? "left-right" : "", this.mirror.y ? "top-bottom" : ""].filter(Boolean);
+    return ` — mirrored ${axes.join(" and ")}`;
   }
 
   private download(filename: string, svg: string): void {

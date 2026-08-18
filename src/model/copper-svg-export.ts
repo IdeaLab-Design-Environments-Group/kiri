@@ -13,6 +13,22 @@ const FRAME_BUFFER = 5;
 
 
 
+/** Axes to flip the cut on. Tape laid face down reverses the pattern, which axis depends on the mat. */
+export interface Mirror {
+  /** Flip left-right across the sheet's vertical centreline. */
+  x: boolean;
+  /** Flip top-bottom, on top of the base FOLD-to-SVG Y flip. */
+  y: boolean;
+}
+
+/** Cut as designed. */
+export const NO_MIRROR: Mirror = { x: false, y: false };
+
+/** Reflect a sheet-space point about the sheet centre, so all layers stay registered. */
+export function mirrorPoint(p: Vec2, w: number, h: number, m: Mirror): Vec2 {
+  return { x: m.x ? w - p.x : p.x, y: m.y ? h - p.y : p.y };
+}
+
 /** Narrowest cuttable strip in mm, only reported so the preview stays registered */
 const MIN_CUTTABLE_MM = 3;
 
@@ -41,8 +57,8 @@ export interface SheetFrame {
   T: (p: Vec2) => Vec2;
 }
 
-/** Sheet frame computed the same way as buildFkldSvgExport, so layers register. */
-export function sheetFrame(fold: FoldFile): SheetFrame {
+/** Sheet frame computed like buildFkldSvgExport. `mirror` is applied here so every layer flips together. */
+export function sheetFrame(fold: FoldFile, mirror: Mirror = NO_MIRROR): SheetFrame {
   const coords = (fold.vertices_coords ?? []) as unknown[][];
   const pts: Vec2[] = coords.map((c) => ({ x: Number(c[0]) || 0, y: Number(c[1]) || 0 }));
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
@@ -58,12 +74,13 @@ export function sheetFrame(fold: FoldFile): SheetFrame {
   }
   const w = maxX - minX + 2 * MARGIN;
   const h = maxY - minY + 2 * MARGIN;
-  // positive origin plus margin, Y flipped (no left/right mirror)
+  // positive origin plus margin, Y flipped, then mirrored. The window maps onto itself.
   return {
     w,
     h,
     window: { x0: MARGIN, y0: MARGIN, x1: w - MARGIN, y1: h - MARGIN },
-    T: (p: Vec2): Vec2 => ({ x: p.x - minX + MARGIN, y: maxY - p.y + MARGIN }),
+    T: (p: Vec2): Vec2 =>
+      mirrorPoint({ x: p.x - minX + MARGIN, y: maxY - p.y + MARGIN }, w, h, mirror),
   };
 }
 
@@ -74,8 +91,9 @@ export function buildCopperSvgExport(
   baseName = "kiri",
   /** LED pads, so a run narrows between an LED's legs. */
   pads: { pwr: Vec2; gnd: Vec2 }[] = [],
+  mirror: Mirror = NO_MIRROR,
 ): CopperSvgExport {
-  const { w, h, T } = sheetFrame(fold);
+  const { w, h, T } = sheetFrame(fold, mirror);
 
   const layer = (net: "pwr" | "gnd"): { body: string; count: number } => {
     const runs = traces.filter((t) => t.net === net && t.pts.length >= 2);
@@ -97,7 +115,7 @@ export function buildCopperSvgExport(
   return {
     widthMm: tapeW,
     tooNarrow: tapeW < MIN_CUTTABLE_MM,
-    filename: `${baseName}-copper.svg`,
+    filename: `${baseName}-copper${mirrorSuffix(mirror)}.svg`,
     svg:
       `<svg xmlns="http://www.w3.org/2000/svg" width="${fmt(w)}mm" height="${fmt(h)}mm" ` +
       `viewBox="0 0 ${fmt(w)} ${fmt(h)}">\n${body}\n</svg>\n`,
@@ -200,6 +218,12 @@ function unit(a: Vec2): Vec2 {
   return l < 1e-12 ? { x: 1, y: 0 } : { x: a.x / l, y: a.y / l };
 }
 
+/** Filename suffix naming the mirror axis, since mirrored and straight files look alike on disk. */
+function mirrorSuffix(m: Mirror): string {
+  if (!m.x && !m.y) return "";
+  return `-mirrored-${m.x ? "x" : ""}${m.y ? "y" : ""}`;
+}
+
 const fmt = (n: number): string => (Number.isFinite(n) ? String(Math.round(n * 1000) / 1000) : "0");
 
 // ---- carrier frame ----------------------------------------------------------
@@ -231,8 +255,9 @@ export function buildCopperCarrierExport(
   baseName = "kiri",
   /** Pads and battery terminals in flat coords, kept clear of tabs. */
   keepOff: Vec2[] = [],
+  mirror: Mirror = NO_MIRROR,
 ): CopperCarrierExport {
-  const { w, h, window: win, T } = sheetFrame(fold);
+  const { w, h, window: win, T } = sheetFrame(fold, mirror);
   const runs = traces.filter((t) => t.pts.length >= 2);
 
   const cuts: string[] = [];
@@ -295,7 +320,7 @@ export function buildCopperCarrierExport(
     `\n  </g>`;
 
   return {
-    filename: `${baseName}-copper-carrier.svg`,
+    filename: `${baseName}-copper-carrier${mirrorSuffix(mirror)}.svg`,
     svg:
       `<svg xmlns="http://www.w3.org/2000/svg" width="${fmt(w)}mm" height="${fmt(h)}mm" ` +
       `viewBox="0 0 ${fmt(w)} ${fmt(h)}">\n${body}\n</svg>\n`,

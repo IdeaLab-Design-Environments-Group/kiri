@@ -138,8 +138,13 @@ export class MockElement {
       const child = new MockElement(tag);
       const classMatch = /class="([^"]+)"/.exec(attrs);
       if (classMatch) child.className = classMatch[1];
-      const dataKMatch = /data-k="([^"]+)"/.exec(attrs);
-      if (dataKMatch) child.dataset.k = dataKMatch[1];
+      // collect every data-* attribute like the real DOM, so data-axis and data-view stay separate keys
+      const dataRe = /data-([a-z0-9-]+)="([^"]*)"/gi;
+      let dataMatch: RegExpExecArray | null;
+      while ((dataMatch = dataRe.exec(attrs))) {
+        const key = dataMatch[1]!.replace(/-([a-z])/g, (_, c: string) => c.toUpperCase());
+        child.dataset[key] = dataMatch[2]!;
+      }
       const typeMatch = /type="([^"]+)"/.exec(attrs);
       if (typeMatch) child.type = typeMatch[1];
       const minMatch = /min="([^"]+)"/.exec(attrs);
