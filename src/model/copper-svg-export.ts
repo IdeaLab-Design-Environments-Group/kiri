@@ -1,7 +1,7 @@
 /** Copper tape cut file: runs as filled outlines grouped per net, framed like buildFkldSvgExport. */
 import type { FoldFile } from "./fold-file.js";
 import type { Vec2 } from "./electronics.js";
-import type { Trace2D } from "./electronics-routing.js";
+import { type Trace2D, landingWidth } from "./electronics-routing.js";
 
 const MARGIN = 8; // mm, must match the FKLD SVG export
 
@@ -14,7 +14,7 @@ const FRAME_BUFFER = 5;
 
 
 /** Narrowest cuttable strip in mm, only reported so the preview stays registered */
-const MIN_CUTTABLE_MM = 6.5;
+const MIN_CUTTABLE_MM = 3;
 
 /** Cut colours, one per net so the cutter treats each as a layer. */
 const PWR_FILL = "#ff0000";
@@ -72,6 +72,8 @@ export function buildCopperSvgExport(
   traces: Trace2D[],
   tapeW: number,
   baseName = "kiri",
+  /** LED pads, so a run narrows between an LED's legs. */
+  pads: { pwr: Vec2; gnd: Vec2 }[] = [],
 ): CopperSvgExport {
   const { w, h, T } = sheetFrame(fold);
 
@@ -79,7 +81,7 @@ export function buildCopperSvgExport(
     const runs = traces.filter((t) => t.net === net && t.pts.length >= 2);
     const paths: string[] = [];
     for (const t of runs) {
-      const ring = outlineStrip(t.pts, tapeW);
+      const ring = outlineStrip(t.pts, widthsFor(t, tapeW, pads));
       if (ring.length < 3) continue;
       paths.push(`<path d="${ringPath(ring.map(T))}" />`);
     }
@@ -103,21 +105,52 @@ export function buildCopperSvgExport(
   };
 }
 
+/** Tape width per run point: full, narrowed at LED pads close enough that full width would short the chip. */
+function widthsFor(t: Trace2D, tapeW: number, pads: { pwr: Vec2; gnd: Vec2 }[]): number[] {
+  return t.pts.map((p) => {
+    let w = tapeW;
+    for (const pad of pads) {
+      const own = t.net === "pwr" ? pad.pwr : pad.gnd;
+      const mate = t.net === "pwr" ? pad.gnd : pad.pwr;
+      if (Math.hypot(p.x - own.x, p.y - own.y) > tapeW) continue; // not landing here
+      w = Math.min(w, landingWidth(own, mate, tapeW));
+    }
+    return w;
+  });
+}
+
 /** Closed outline of a tape strip along `pts`, with capped mitre corners. */
-export function outlineStrip(pts: Vec2[], width: number): Vec2[] {
+export function outlineStrip(pts: Vec2[], width: number | number[]): Vec2[] {
   const clean = dedupe(pts);
-  if (clean.length < 2 || width <= 0) return [];
-  const half = width / 2;
-  const left = offsetSide(clean, half);
-  const right = offsetSide(clean, -half);
+  if (clean.length < 2) return [];
+  // per-point width so a run can narrow between LED legs
+  const widths = Array.isArray(width)
+    ? matchLength(width, pts, clean)
+    : clean.map(() => width);
+  if (widths.every((w) => w <= 0)) return [];
+  const left = offsetSide(clean, widths.map((w) => w / 2));
+  const right = offsetSide(clean, widths.map((w) => -w / 2));
   return [...left, ...right.reverse()];
 }
 
+/** Carry per-point widths through dedupe, which may drop repeats. */
+function matchLength(widths: number[], original: Vec2[], clean: Vec2[]): number[] {
+  const out: number[] = [];
+  let j = 0;
+  for (const p of clean) {
+    while (j < original.length && (original[j]!.x !== p.x || original[j]!.y !== p.y)) j++;
+    out.push(widths[Math.min(j, widths.length - 1)] ?? widths[widths.length - 1] ?? 0);
+    j++;
+  }
+  return out;
+}
+
 /** Offset a polyline by signed `off`, mitred at joins. */
-function offsetSide(pts: Vec2[], off: number): Vec2[] {
+function offsetSide(pts: Vec2[], offs: number[]): Vec2[] {
   const out: Vec2[] = [];
   const miterLimit = 2;
   for (let i = 0; i < pts.length; i++) {
+    const off = offs[i] ?? offs[offs.length - 1] ?? 0;
     const prev = i > 0 ? pts[i - 1]! : null;
     const next = i < pts.length - 1 ? pts[i + 1]! : null;
     const dIn = prev ? unit(sub(pts[i]!, prev)) : unit(sub(next!, pts[i]!));
@@ -180,6 +213,8 @@ export interface CopperCarrierExport {
   crossingTabs: number;
   /** Tabs forced onto a pad because the run had nowhere else to grip. Counted, they're snipped at the pad. */
   padTabs: number;
+  /** Tabs whose path crosses a pad or terminal. Only the fallback makes these, so counted and shown. */
+  componentTabs: number;
   /** Tab centrelines in sheet coords, for the preview. */
   tabPaths: Vec2[][];
   /** Frame window and outer edge in sheet coords. */
@@ -217,6 +252,7 @@ export function buildCopperCarrierExport(
   let tabs = 0;
   let crossingTabs = 0;
   let padTabs = 0;
+  let componentTabs = 0;
   const tabPaths: Vec2[][] = [];
   rings.forEach(({ net, ring }, ri) => {
     if (ring.length < 3) return;
@@ -227,13 +263,14 @@ export function buildCopperCarrierExport(
     const { index, side } = choice;
     if (!choice.clear) crossingTabs++;
     if (choice.onComponent) padTabs++;
+    if (choice.overComponent) componentTabs++;
     tabPaths.push(choice.path);
     // open the ring at the tab vertex so the trace stays joined to the tab
     const open = ring.slice(index + 1).concat(ring.slice(0, index));
     if (open.length >= 2) cuts.push(openPath(open));
     // tab sides are the centreline offset both ways, so bent tabs keep their width
-    const s1 = offsetSide(choice.path, tapeW / 2);
-    const s2 = offsetSide(choice.path, -tapeW / 2);
+    const s1 = offsetSide(choice.path, choice.path.map(() => tapeW / 2));
+    const s2 = offsetSide(choice.path, choice.path.map(() => -tapeW / 2));
     const q1 = onWindow(s1[s1.length - 1]!, side, win);
     const q2 = onWindow(s2[s2.length - 1]!, side, win);
     s1[s1.length - 1] = q1;
@@ -265,6 +302,7 @@ export function buildCopperCarrierExport(
     counts: { traces: runs.length, tabs },
     crossingTabs,
     padTabs,
+    componentTabs,
     tabPaths,
     frame: { window: win, outer: { x0: ox0, y0: oy0, x1: ox1, y1: oy1 } },
     widthMm: tapeW,
@@ -299,7 +337,14 @@ function pickTab(
   win: Win,
   tapeW: number,
   avoid: Vec2[],
-): { index: number; side: Side; path: Vec2[]; clear: boolean; onComponent: boolean } | null {
+): {
+  index: number;
+  side: Side;
+  path: Vec2[];
+  clear: boolean;
+  onComponent: boolean;
+  overComponent: boolean;
+} | null {
   /** Whether a ring point is too close to a pad or terminal to tab onto. */
   const onComponent = (p: Vec2): boolean =>
     avoid.some((q) => Math.hypot(p.x - q.x, p.y - q.y) < tapeW * PAD_CLEAR);
@@ -338,7 +383,7 @@ function pickTab(
   }
   candidates.sort((a, b) => a.reach - b.reach || a.index - b.index);
 
-  let fallback: { index: number; side: Side; path: Vec2[] } | null = null;
+  let fallback: { index: number; side: Side; path: Vec2[]; over?: boolean } | null = null;
   for (const c of candidates) {
     const a = ring[c.index]!;
     const across = perpTo(c.side);
@@ -347,16 +392,38 @@ function pickTab(
       : { x: a.x + across.x * c.step * tapeW, y: a.y + across.y * c.step * tapeW };
     const end = onWindow(bend ?? a, c.side, win);
     const path = bend ? [a, bend, end] : [a, end];
-    if (!fallback) fallback = { index: c.index, side: c.side, path };
+    if (!fallback) fallback = { index: c.index, side: c.side, path, over: false };
+    // the whole tab path must stay off pads and terminals
+    const overComponent = avoid.some((q) => {
+      for (let k = 1; k < path.length; k++) {
+        if (ptSegDist(q, path[k - 1]!, path[k]!) < tapeW * PAD_CLEAR) return true;
+      }
+      return false;
+    });
+    if (overComponent) {
+      // keep the shortest as a fallback, a tab over a part beats a loose trace
+      if (!fallback) fallback = { index: c.index, side: c.side, path, over: true };
+      continue;
+    }
     const blocked = others.some((o) => {
       for (let k = 1; k < path.length; k++) {
         if (segNearRing(path[k - 1]!, path[k]!, o, tapeW)) return true;
       }
       return false;
     });
-    if (!blocked) return { index: c.index, side: c.side, path, clear: true, onComponent: forcedOntoComponent };
+    if (!blocked) {
+      return {
+        index: c.index, side: c.side, path,
+        clear: true, onComponent: forcedOntoComponent, overComponent: false,
+      };
+    }
   }
-  return fallback ? { ...fallback, clear: false, onComponent: forcedOntoComponent } : null;
+  return fallback
+    ? {
+        index: fallback.index, side: fallback.side, path: fallback.path,
+        clear: false, onComponent: forcedOntoComponent, overComponent: !!fallback.over,
+      }
+    : null;
 }
 
 /** Whether tab segment a-q comes within a tape width of any edge of `ring`. */
