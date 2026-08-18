@@ -2,6 +2,7 @@
 import type { FoldFile } from "./fold-file.js";
 import type { Vec2 } from "./electronics.js";
 import { type Trace2D, landingWidth } from "./electronics-routing.js";
+import { printScale } from "./print-scale.js";
 
 const MARGIN = 8; // mm, must match the FKLD SVG export
 
@@ -55,6 +56,8 @@ export interface SheetFrame {
   /** Pattern bounding box on the sheet, used as the carrier window. */
   window: { x0: number; y0: number; x1: number; y1: number };
   T: (p: Vec2) => Vec2;
+  /** Sheet mm per pattern unit (see printScale). Convert flat-unit widths and clearances with it. */
+  scale: number;
 }
 
 /** Sheet frame computed like buildFkldSvgExport. `mirror` is applied here so every layer flips together. */
@@ -72,15 +75,18 @@ export function sheetFrame(fold: FoldFile, mirror: Mirror = NO_MIRROR): SheetFra
     minX = minY = 0;
     maxX = maxY = 1;
   }
-  const w = maxX - minX + 2 * MARGIN;
-  const h = maxY - minY + 2 * MARGIN;
+  // scale to mm first, then add the margin in real mm
+  const k = printScale(fold);
+  const w = (maxX - minX) * k + 2 * MARGIN;
+  const h = (maxY - minY) * k + 2 * MARGIN;
   // positive origin plus margin, Y flipped, then mirrored. The window maps onto itself.
   return {
     w,
     h,
     window: { x0: MARGIN, y0: MARGIN, x1: w - MARGIN, y1: h - MARGIN },
+    scale: k,
     T: (p: Vec2): Vec2 =>
-      mirrorPoint({ x: p.x - minX + MARGIN, y: maxY - p.y + MARGIN }, w, h, mirror),
+      mirrorPoint({ x: (p.x - minX) * k + MARGIN, y: (maxY - p.y) * k + MARGIN }, w, h, mirror),
   };
 }
 
@@ -93,7 +99,9 @@ export function buildCopperSvgExport(
   pads: { pwr: Vec2; gnd: Vec2 }[] = [],
   mirror: Mirror = NO_MIRROR,
 ): CopperSvgExport {
-  const { w, h, T } = sheetFrame(fold, mirror);
+  const { w, h, T, scale } = sheetFrame(fold, mirror);
+  // cut width in mm, T already scales the outlines
+  const tapeMm = tapeW * scale;
 
   const layer = (net: "pwr" | "gnd"): { body: string; count: number } => {
     const runs = traces.filter((t) => t.net === net && t.pts.length >= 2);
@@ -113,8 +121,8 @@ export function buildCopperSvgExport(
     `  <g id="gnd" fill="${GND_FILL}" stroke="none" fill-rule="nonzero">\n    ${gnd.body}\n  </g>`;
 
   return {
-    widthMm: tapeW,
-    tooNarrow: tapeW < MIN_CUTTABLE_MM,
+    widthMm: tapeMm,
+    tooNarrow: tapeMm < MIN_CUTTABLE_MM,
     filename: `${baseName}-copper${mirrorSuffix(mirror)}.svg`,
     svg:
       `<svg xmlns="http://www.w3.org/2000/svg" width="${fmt(w)}mm" height="${fmt(h)}mm" ` +
@@ -257,7 +265,9 @@ export function buildCopperCarrierExport(
   keepOff: Vec2[] = [],
   mirror: Mirror = NO_MIRROR,
 ): CopperCarrierExport {
-  const { w, h, window: win, T } = sheetFrame(fold, mirror);
+  const { w, h, window: win, T, scale } = sheetFrame(fold, mirror);
+  // work in sheet mm, so convert the tape width first
+  const tape = tapeW * scale;
   const runs = traces.filter((t) => t.pts.length >= 2);
 
   const cuts: string[] = [];
@@ -269,7 +279,7 @@ export function buildCopperCarrierExport(
   // Per trace: outline opened at the tab plus its sides. Densified, then anchors and walls tried nearest first.
   const rings = runs.map((t) => ({
     net: t.net,
-    ring: densify(outlineStrip(t.pts, tapeW).map(T), tapeW),
+    ring: densify(outlineStrip(t.pts, tapeW).map(T), tape),
   }));
   // anchor tabs on the run body, off pads and battery terminals
   const avoid = keepOff.map(T);
@@ -283,7 +293,7 @@ export function buildCopperCarrierExport(
     if (ring.length < 3) return;
     // only the other net's runs block a tab, same-net runs overlap by design
     const others = rings.filter((r, i) => i !== ri && r.net !== net).map((r) => r.ring);
-    const choice = pickTab(ring, others, win, tapeW, avoid);
+    const choice = pickTab(ring, others, win, tape, avoid);
     if (!choice) return;
     const { index, side } = choice;
     if (!choice.clear) crossingTabs++;
@@ -294,8 +304,8 @@ export function buildCopperCarrierExport(
     const open = ring.slice(index + 1).concat(ring.slice(0, index));
     if (open.length >= 2) cuts.push(openPath(open));
     // tab sides are the centreline offset both ways, so bent tabs keep their width
-    const s1 = offsetSide(choice.path, choice.path.map(() => tapeW / 2));
-    const s2 = offsetSide(choice.path, choice.path.map(() => -tapeW / 2));
+    const s1 = offsetSide(choice.path, choice.path.map(() => tape / 2));
+    const s2 = offsetSide(choice.path, choice.path.map(() => -tape / 2));
     const q1 = onWindow(s1[s1.length - 1]!, side, win);
     const q2 = onWindow(s2[s2.length - 1]!, side, win);
     s1[s1.length - 1] = q1;
@@ -330,8 +340,8 @@ export function buildCopperCarrierExport(
     componentTabs,
     tabPaths,
     frame: { window: win, outer: { x0: ox0, y0: oy0, x1: ox1, y1: oy1 } },
-    widthMm: tapeW,
-    tooNarrow: tapeW < MIN_CUTTABLE_MM,
+    widthMm: tape,
+    tooNarrow: tape < MIN_CUTTABLE_MM,
   };
 }
 

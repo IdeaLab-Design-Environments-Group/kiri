@@ -24,6 +24,7 @@ import {
   buildCopperSvgExport,
   mirrorPoint,
 } from "../model/copper-svg-export.js";
+import { printScale } from "../model/print-scale.js";
 import {
   type RoutedCircuit,
   type Terminals,
@@ -385,19 +386,26 @@ export class ElectronicsModal {
     this.content = { w: Math.max(maxX - minX, 1e-3), h: Math.max(maxY - minY, 1e-3) };
   }
 
+  /** Sheet mm per pattern unit, as the export uses, so the carrier lands on the drawn traces */
+  private scale(): number {
+    return this.fold ? printScale(this.fold) : 1;
+  }
+
   /** Sheet shared with the export: pattern plus margin */
   private sheet(): { w: number; h: number } {
+    const k = this.scale();
     return {
-      w: this.bounds.maxX - this.bounds.minX + 2 * MARGIN,
-      h: this.bounds.maxY - this.bounds.minY + 2 * MARGIN,
+      w: (this.bounds.maxX - this.bounds.minX) * k + 2 * MARGIN,
+      h: (this.bounds.maxY - this.bounds.minY) * k + 2 * MARGIN,
     };
   }
 
   /** Flat mm to world: margin shift, Y flip and the export mirror, so placement sees the mirrored cut */
   private tp(p: Vec2): Vec2 {
     const { w, h } = this.sheet();
+    const k = this.scale();
     return mirrorPoint(
-      { x: p.x - this.bounds.minX + MARGIN, y: this.bounds.maxY - p.y + MARGIN },
+      { x: (p.x - this.bounds.minX) * k + MARGIN, y: (this.bounds.maxY - p.y) * k + MARGIN },
       w,
       h,
       this.mirror,
@@ -411,7 +419,11 @@ export class ElectronicsModal {
     // undo the mirror (its own inverse), then the shift and flip
     const sheet = this.sheet();
     const s = mirrorPoint(w, sheet.w, sheet.h, this.mirror);
-    return { x: s.x + this.bounds.minX - MARGIN, y: this.bounds.maxY + MARGIN - s.y };
+    const k = this.scale();
+    return {
+      x: (s.x - MARGIN) / k + this.bounds.minX,
+      y: this.bounds.maxY - (s.y - MARGIN) / k,
+    };
   }
 
   /** Pointer position to world space via the screen CTM */
@@ -526,7 +538,7 @@ export class ElectronicsModal {
       // one path per run with mitred joins, per-segment paths showed a seam at every bend
       if (t.pts.length < 2) continue;
       const d = "M " + t.pts.map((p, k) => (k === 0 ? "" : "L ") + ptStr(this.tp(p))).join(" ");
-      parts.push(`<path d="${d}" class="${cls}" stroke-width="${fmt(this.tapeW())}" />`);
+      parts.push(`<path d="${d}" class="${cls}" stroke-width="${fmt(this.tapeW() * this.scale())}" />`);
     }
     // LED: PWR pad toward face a, GND toward face b, an LED whose gap is gone is drawn as an orphan
     this.circuit.leds.forEach((led, i) => {
@@ -573,7 +585,7 @@ export class ElectronicsModal {
       if (f) {
         const term = this.defaultTerminals(f.centroid, f.poly);
         // router's settled size, maybe smaller on a tight tile, so drawn and planned pads match
-        const rSq = term.half;
+        const rSq = term.half * this.scale();
         const sq = (p: Vec2, cls: string, sign: string): void => {
           const c = this.tp(p);
           parts.push(
@@ -608,7 +620,7 @@ export class ElectronicsModal {
     for (const path of out.tabPaths) {
       if (path.length < 2) continue;
       const d = "M " + path.map((p, i) => (i === 0 ? "" : "L ") + ptStr(p)).join(" ");
-      parts.push(`<path d="${d}" class="el-carrier-tab" fill="none" stroke-width="${fmt(this.tapeW())}" />`);
+      parts.push(`<path d="${d}" class="el-carrier-tab" fill="none" stroke-width="${fmt(this.tapeW() * this.scale())}" />`);
     }
     return parts;
   }
@@ -677,7 +689,7 @@ export class ElectronicsModal {
 
   /** Marker radius relative to pattern size */
   private markerR(): number {
-    return this.diag() * 0.012;
+    return this.diag() * 0.012 * this.scale();
   }
 
   /** Battery terminals, shared with the router so copper lands on the drawn squares */

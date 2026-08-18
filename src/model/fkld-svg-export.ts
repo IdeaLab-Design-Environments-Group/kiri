@@ -4,6 +4,7 @@
  */
 import { createZip } from "@kirigami/model/zip.js";
 import type { FoldFile } from "./fold-file.js";
+import { printScale } from "./print-scale.js";
 
 const CUT_COLOR = "#000000";
 const SCORE_COLOR = "#0000ff";
@@ -55,9 +56,14 @@ export function buildFkldSvgExport(
     if (p.x > maxX) maxX = p.x;
     if (p.y > maxY) maxY = p.y;
   }
-  const w = maxX - minX + 2 * MARGIN;
-  const h = maxY - minY + 2 * MARGIN;
-  const T = (i: number): P => ({ x: pts[i]!.x - minX + MARGIN, y: maxY - pts[i]!.y + MARGIN });
+  // pattern units to mm, scale-less patterns are cut at the STL print size, see printScale
+  const k = printScale(fold);
+  const w = (maxX - minX) * k + 2 * MARGIN;
+  const h = (maxY - minY) * k + 2 * MARGIN;
+  const T = (i: number): P => ({
+    x: (pts[i]!.x - minX) * k + MARGIN,
+    y: (maxY - pts[i]!.y) * k + MARGIN,
+  });
 
   // Cut layer: B silhouette and C cuts, kept separate so cuts stroke on top of the silhouette fill.
   // Score layer: M, V. F dropped.

@@ -115,17 +115,17 @@ describe("model/copper-svg-export", () => {
     expect(buildCopperSvgExport(fold, traces, tapeW, "puffin").filename).toBe("puffin-copper.svg");
   });
 
-  it("flags strips too narrow to cut instead of handing over an uncuttable file", () => {
-    // church is 19mm, so preview-width strips are 0.3mm. File still produced, caller warned
+  it("reports the width the strips are actually cut at, not the pattern's own units", () => {
+    // church has no scale, so it is cut at the print sheet where 0.3-unit tape is 3.25mm
     const small = planned("church.fkld");
-    const outSmall = buildCopperSvgExport(small.fold, small.traces, small.tapeW);
-    expect(outSmall.widthMm).toBeLessThan(1.5);
-    expect(outSmall.tooNarrow).toBe(true);
+    const out = buildCopperSvgExport(small.fold, small.traces, small.tapeW);
+    expect(out.widthMm).toBeCloseTo(3.25, 2);
+    expect(out.tooNarrow).toBe(false);
 
-    // The same pattern at a real scale is fine.
-    const outReal = buildCopperSvgExport(small.fold, small.traces, 8);
-    expect(outReal.tooNarrow).toBe(false);
-    expect(outReal.widthMm).toBe(8);
+    // Copper that really is too narrow is still refused rather than handed over.
+    const thin = buildCopperSvgExport(small.fold, small.traces, small.tapeW / 4);
+    expect(thin.widthMm).toBeLessThan(3);
+    expect(thin.tooNarrow).toBe(true);
   });
 
   it("produces nothing to cut when nothing is planned", () => {
@@ -275,8 +275,11 @@ describe("model/copper-svg-export", () => {
       const { fold, traces, tapeW } = planned("church.fkld");
       const out = buildCopperCarrierExport(fold, traces, tapeW, "puffin");
       expect(out.filename).toBe("puffin-copper-carrier.svg");
-      expect(out.tooNarrow).toBe(true); // church is 19mm across
-      expect(buildCopperCarrierExport(fold, traces, 8).tooNarrow).toBe(false);
+      // church is scale-less, so it is cut at the print sheet and its tape is a real 3.25mm.
+      expect(out.widthMm).toBeCloseTo(3.25, 2);
+      expect(out.tooNarrow).toBe(false);
+      // Genuinely uncuttable copper is still reported as such.
+      expect(buildCopperCarrierExport(fold, traces, tapeW / 4).tooNarrow).toBe(true);
     });
   });
 
@@ -406,6 +409,43 @@ describe("model/copper-svg-export", () => {
           expect(p.x).toBeLessThanOrEqual(w);
           expect(p.y).toBeLessThanOrEqual(h);
         }
+      }
+    });
+  });
+
+  describe("scale-less patterns", () => {
+    it("cuts a pattern with no scale of its own at the print sheet, not at its own units", () => {
+      // house is 4 units across, cut at the 130mm the STL export prints it at
+      const { fold, traces, tapeW, keepOff } = planned("house.fkld");
+      const f = sheetFrame(fold);
+      const winW = f.window.x1 - f.window.x0;
+      expect(winW).toBeCloseTo(130, 0);
+
+      const out = buildCopperCarrierExport(fold, traces, tapeW, "k", keepOff);
+      const outerW = out.frame.outer.x1 - out.frame.outer.x0;
+      // The border is a border, not the bulk of the file.
+      expect(winW / outerW).toBeGreaterThan(0.8);
+      // And the copper is copper tape you can buy.
+      expect(out.widthMm).toBeCloseTo(3.25, 2);
+      expect(out.tooNarrow).toBe(false);
+    });
+
+    it("leaves a pattern that already has a scale alone", () => {
+      // puffin is authored at 182mm, so no scaling
+      const { fold } = planned("puffin.fkld");
+      expect(sheetFrame(fold).scale).toBe(1);
+      const w = sheetFrame(fold).window;
+      expect(w.x1 - w.x0).toBeCloseTo(181.7, 0);
+    });
+
+    it("keeps the copper registered with the cut and score layers", () => {
+      // both files scale together, or copper lands on a pattern of another size
+      for (const name of ["house.fkld", "puffin.fkld"]) {
+        const { fold, traces, tapeW } = planned(name);
+        const copper = buildCopperSvgExport(fold, traces, tapeW);
+        const main = buildFkldSvgExport(fold, "base")!;
+        const box = (svg: string): string => svg.match(/viewBox="([^"]+)"/)![1]!;
+        expect(box(copper.svg), name).toBe(box(main.combined.svg));
       }
     });
   });

@@ -24,14 +24,10 @@ function grid2x2(): FoldFile {
   } as unknown as FoldFile;
 }
 
-/** Tap at a flat-pattern point, mock CTM is identity so world == client */
+/** Tap at a flat point through the modal's own flat-to-world transform, identity CTM so world == client */
 function tapFlat(modal: any, flat: { x: number; y: number }): void {
   const svg = modal.svg;
-  const b = modal.bounds;
-  const MARGIN = 8;
-  // Inverse of `clientToFlat`.
-  const clientX = flat.x - b.minX + MARGIN;
-  const clientY = b.maxY + MARGIN - flat.y;
+  const { x: clientX, y: clientY } = modal.tp(flat);
   svg.dispatch("pointerdown", { button: 0, clientX, clientY, pointerId: 1 });
   svg.dispatch("pointerup", { button: 0, clientX, clientY, pointerId: 1 });
 }
@@ -83,18 +79,17 @@ describe("view/electronics-modal", () => {
     )].map((m) => ({ x: Number(m[1]) + Number(m[3]) / 2, y: Number(m[2]) + Number(m[4]) / 2 }));
     expect(rects).toHaveLength(2);
 
-    // same separation as the router's terminals, sheet transform is a flip and translate, distances kept
+    // router terminal separation in canvas mm: flip, translate and print scale, so distance scales only
     const faces = flatFaces(fold);
     const term = batteryTerminals(faces[0]!.centroid, patternDiag(faces), faces[0]!.poly, tapeWidthFor(faces));
-    const want = Math.hypot(term.pwr.x - term.gnd.x, term.pwr.y - term.gnd.y);
+    const want =
+      Math.hypot(term.pwr.x - term.gnd.x, term.pwr.y - term.gnd.y) * modal.scale();
     const got = Math.hypot(rects[0]!.x - rects[1]!.x, rects[0]!.y - rects[1]!.y);
     // fmt() rounds to 3 decimals, so compare at that precision
     expect(Math.abs(got - want), `pad spacing ${got} vs router ${want}`).toBeLessThan(2e-3);
 
     // both pads on the sheet
-    const MARGIN = 8;
-    const b = modal.bounds;
-    const w = b.maxX - b.minX + 2 * MARGIN, h = b.maxY - b.minY + 2 * MARGIN;
+    const { w, h } = modal.sheet();
     for (const r of rects) {
       expect(r.x, "battery pad off the sheet in x").toBeGreaterThanOrEqual(0);
       expect(r.x, "battery pad off the sheet in x").toBeLessThanOrEqual(w);
