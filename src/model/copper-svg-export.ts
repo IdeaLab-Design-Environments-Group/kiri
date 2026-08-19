@@ -113,7 +113,7 @@ export function buildCopperSvgExport(
     const runs = traces.filter((t) => t.net === net && t.pts.length >= 2);
     const paths: string[] = [];
     for (const t of runs) {
-      const ring = outlineStrip(t.pts, widthsFor(t, tapeW, pads));
+      const ring = stripOutline(t, tapeW, pads);
       if (ring.length < 3) continue;
       paths.push(`<path d="${ringPath(ring.map(T))}" />`);
     }
@@ -135,6 +135,15 @@ export function buildCopperSvgExport(
       `viewBox="0 0 ${fmt(w)} ${fmt(h)}">\n${body}\n</svg>\n`,
     counts: { pwr: pwr.count, gnd: gnd.count },
   };
+}
+
+/** Outline of one tape run, shared by the strips file, carrier and canvas so their gaps match. */
+export function stripOutline(
+  t: Trace2D,
+  tapeW: number,
+  pads: { pwr: Vec2; gnd: Vec2 }[] = [],
+): Vec2[] {
+  return outlineStrip(t.pts, widthsFor(t, tapeW, pads));
 }
 
 /** Tape width per run point: full, narrowed at LED pads close enough that full width would short the chip. */
@@ -271,6 +280,8 @@ export function buildCopperCarrierExport(
   keepOff: Vec2[] = [],
   mirror: Mirror = NO_MIRROR,
   sheetMm?: number,
+  /** LED pads, so runs narrow between LED legs like the strips file. Otherwise the carrier shorts the nets. */
+  pads: { pwr: Vec2; gnd: Vec2 }[] = [],
 ): CopperCarrierExport {
   const { w, h, window: win, T, scale } = sheetFrame(fold, mirror, sheetMm);
   // work in sheet mm, so convert the tape width first
@@ -286,7 +297,7 @@ export function buildCopperCarrierExport(
   // Per trace: outline opened at the tab plus its sides. Densified, then anchors and walls tried nearest first.
   const rings = runs.map((t) => ({
     net: t.net,
-    ring: densify(outlineStrip(t.pts, tapeW).map(T), tape),
+    ring: densify(stripOutline(t, tapeW, pads).map(T), tape),
   }));
   // anchor tabs on the run body, off pads and battery terminals
   const avoid = keepOff.map(T);

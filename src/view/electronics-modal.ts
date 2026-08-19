@@ -23,6 +23,7 @@ import {
   buildCopperCarrierExport,
   buildCopperSvgExport,
   mirrorPoint,
+  stripOutline,
 } from "../model/copper-svg-export.js";
 import { printScale } from "../model/print-scale.js";
 import {
@@ -557,8 +558,12 @@ export class ElectronicsModal {
       const cls = t.net === "pwr" ? "el-tape el-tape-pwr" : "el-tape el-tape-gnd";
       // one path per run with mitred joins, per-segment paths showed a seam at every bend
       if (t.pts.length < 2) continue;
-      const d = "M " + t.pts.map((p, k) => (k === 0 ? "" : "L ") + ptStr(this.tp(p))).join(" ");
-      parts.push(`<path d="${d}" class="${cls}" stroke-width="${fmt(this.tapeW() * this.scale())}" />`);
+      // draw the cut outline, which shows the narrowing between nets under a chip
+      const ring = stripOutline(t, this.tapeW(), this.routed.pads);
+      if (ring.length < 3) continue;
+      const d =
+        "M " + ring.map((p, k) => (k === 0 ? "" : "L ") + ptStr(this.tp(p))).join(" ") + " Z";
+      parts.push(`<path d="${d}" class="${cls}" />`);
     }
     // LED: PWR pad toward face a, GND toward face b, an LED whose gap is gone is drawn as an orphan
     this.circuit.leds.forEach((led, i) => {
@@ -626,6 +631,7 @@ export class ElectronicsModal {
     if (!this.fold) return [];
     const out = buildCopperCarrierExport(
       this.fold, this.routed.traces, this.tapeW(), "kiri", this.keepOff(), this.mirror, this.sheetMm,
+      this.routed.pads,
     );
     const ring = (r: { x0: number; y0: number; x1: number; y1: number }): string => {
       const c = [
@@ -669,6 +675,7 @@ export class ElectronicsModal {
     }
     const out = buildCopperCarrierExport(
       this.fold, this.routed.traces, this.tapeW(), "kiri", this.keepOff(), this.mirror, this.sheetMm,
+      this.routed.pads,
     );
     this.download(out.filename, out.svg);
     const w = Math.round(out.widthMm * 100) / 100;

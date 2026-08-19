@@ -817,15 +817,14 @@ body {
 .el-carrier { fill: #c9863f; fill-opacity: 0.3; stroke: #a8702f; stroke-width: 0.6; vector-effect: non-scaling-stroke; }
 .el-carrier-tab { stroke: #a8702f; stroke-opacity: 0.85; stroke-linecap: butt; }
 /* copper tape in the pad colours, one mitred path per run, square ends, semi-transparent */
+/* tape drawn as its cut outline, same shape as the cut file */
 .el-tape {
-  fill: none;
-  stroke-linecap: butt;
-  stroke-linejoin: miter;
-  stroke-miterlimit: 2;
+  stroke: none;
+  fill-rule: nonzero;
   opacity: 0.55;
 }
-.el-tape-pwr { stroke: #ff0000; }
-.el-tape-gnd { stroke: #222222; }
+.el-tape-pwr { fill: #ff0000; }
+.el-tape-gnd { fill: #222222; }
 /* LED: PWR red and GND dark pads joined by an amber body */
 .el-led-body { stroke: #d8b24a; stroke-linecap: round; }
 .el-led-pwr { fill: #ee3b30; stroke: #fff; stroke-width: 1; vector-effect: non-scaling-stroke; }
