@@ -3,6 +3,7 @@ import { ElectronicsModal } from "../../../src/view/electronics-modal.js";
 import type { FoldFile } from "../../../src/model/fold-file.js";
 import { flatFaces } from "../../../src/model/electronics.js";
 import { batteryTerminals, patternDiag, tapeWidthFor } from "../../../src/model/electronics-routing.js";
+import { printScale } from "../../../src/model/print-scale.js";
 import { installDom } from "./mock-dom.js";
 
 /** 2x2 grid of unit quads, hinges between neighbours */
@@ -247,6 +248,31 @@ describe("view/electronics-modal", () => {
     svg.dispatch("pointermove", { button: 0, clientX: 90, clientY: 90, pointerId: 1 });
     svg.dispatch("pointerup", { button: 0, clientX: 90, clientY: 90, pointerId: 1 });
     expect(edits).toHaveLength(base); // no new edit: the drag panned
+  });
+
+  it("frames the whole drawing on a pattern the print size scales up", () => {
+    // framing and zoom clamp must use the printScale-scaled box (65x here), or Fit shows an empty corner
+    const fold = grid2x2();
+    const { modal } = openOn(fold);
+    const k = printScale(fold);
+    expect(k, "fixture must actually exercise the scaling").toBeGreaterThan(1);
+
+    const MARGIN = 8;
+    const b = modal.bounds;
+    // Where `tp()` puts the pattern: scaled by k, offset by the margin.
+    const drawnW = (b.maxX - b.minX) * k, drawnH = (b.maxY - b.minY) * k;
+
+    const box = (): number[] => (modal.svg.getAttribute("viewBox") as string).split(" ").map(Number);
+    modal.overlay.querySelector(".el-fit").dispatch("click", {});
+    const [vx, vy, vw, vh] = box();
+    expect(vx, "Fit crops the left of the drawing").toBeLessThanOrEqual(MARGIN);
+    expect(vy, "Fit crops the top of the drawing").toBeLessThanOrEqual(MARGIN);
+    expect(vx + vw, "Fit crops the right of the drawing").toBeGreaterThanOrEqual(MARGIN + drawnW);
+    expect(vy + vh, "Fit crops the bottom of the drawing").toBeGreaterThanOrEqual(MARGIN + drawnH);
+
+    // zoom out can still reach the whole sheet, the clamp uses the same box
+    for (let i = 0; i < 30; i++) modal.zoomBy(1 / 1.12);
+    expect(box()[2], "zoom-out clamped tighter than the drawing").toBeGreaterThanOrEqual(drawnW);
   });
 
   describe("mirroring", () => {
