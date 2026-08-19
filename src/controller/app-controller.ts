@@ -59,7 +59,13 @@ export class AppController {
     // SVG export uses the same source (black cut, blue score)
     this.exporter.setProvider(() => {
       const { model, viewerShown } = this.store.getState();
-      return resolveSvgExport(model, viewerShown);
+      return resolveSvgExport(model, viewerShown, this.exporter.printSizeMm());
+    });
+    // one print size for all layers and the router. Changing it re-plans, the tape stays 3.25mm wide
+    this.exporter.onPrintSize((mm) => {
+      this.electronics.setPrintSize(mm);
+      // Re-render so the copper on the 3D model is re-planned at the new size too.
+      this.render(this.store.getState());
     });
     // STL export of printed tiles: height from the menu, gap from simTileGap, DEFAULT_PRINT_SIZE gives mm
     this.exporter.setStlProvider((heightUnits, maxSubdiv, printSizeMm) => {
@@ -115,8 +121,9 @@ export class AppController {
     try {
       const faces = flatFaces(fold);
       const gaps = gapGraph(fold, faces).gaps;
-      const routed = planRoutes(faces, gaps, circuit);
-      const tapeW = tapeWidthFor(faces);
+      const sheetMm = this.exporter.printSizeMm();
+      const routed = planRoutes(faces, gaps, circuit, sheetMm);
+      const tapeW = tapeWidthFor(faces, sheetMm);
       const face = circuit.battery ? faces[circuit.battery.face] : null;
       const term = face
         ? batteryTerminals(face.centroid, patternDiag(faces), face.poly, tapeW)

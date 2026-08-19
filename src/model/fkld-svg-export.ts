@@ -39,6 +39,8 @@ const fmt = (n: number): string => (Number.isFinite(n) ? String(Math.round(n * 1
 export function buildFkldSvgExport(
   fold: FoldFile,
   baseName = "kirigami",
+  /** Sheet size for scale-less patterns, same as the copper layers so all files register */
+  sheetMm?: number,
 ): SvgExportPayload | null {
   const coords = fold.vertices_coords;
   const edges = fold.edges_vertices;
@@ -57,7 +59,7 @@ export function buildFkldSvgExport(
     if (p.y > maxY) maxY = p.y;
   }
   // pattern units to mm, scale-less patterns are cut at the STL print size, see printScale
-  const k = printScale(fold);
+  const k = printScale(fold, sheetMm);
   const w = (maxX - minX) * k + 2 * MARGIN;
   const h = (maxY - minY) * k + 2 * MARGIN;
   const T = (i: number): P => ({

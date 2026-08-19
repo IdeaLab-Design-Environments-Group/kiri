@@ -61,7 +61,12 @@ export interface SheetFrame {
 }
 
 /** Sheet frame computed like buildFkldSvgExport. `mirror` is applied here so every layer flips together. */
-export function sheetFrame(fold: FoldFile, mirror: Mirror = NO_MIRROR): SheetFrame {
+export function sheetFrame(
+  fold: FoldFile,
+  mirror: Mirror = NO_MIRROR,
+  /** Sheet size for a scale-less pattern. Must match the router's or the tape won't come out 3.25mm. */
+  sheetMm?: number,
+): SheetFrame {
   const coords = (fold.vertices_coords ?? []) as unknown[][];
   const pts: Vec2[] = coords.map((c) => ({ x: Number(c[0]) || 0, y: Number(c[1]) || 0 }));
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
@@ -76,7 +81,7 @@ export function sheetFrame(fold: FoldFile, mirror: Mirror = NO_MIRROR): SheetFra
     maxX = maxY = 1;
   }
   // scale to mm first, then add the margin in real mm
-  const k = printScale(fold);
+  const k = printScale(fold, sheetMm);
   const w = (maxX - minX) * k + 2 * MARGIN;
   const h = (maxY - minY) * k + 2 * MARGIN;
   // positive origin plus margin, Y flipped, then mirrored. The window maps onto itself.
@@ -98,8 +103,9 @@ export function buildCopperSvgExport(
   /** LED pads, so a run narrows between an LED's legs. */
   pads: { pwr: Vec2; gnd: Vec2 }[] = [],
   mirror: Mirror = NO_MIRROR,
+  sheetMm?: number,
 ): CopperSvgExport {
-  const { w, h, T, scale } = sheetFrame(fold, mirror);
+  const { w, h, T, scale } = sheetFrame(fold, mirror, sheetMm);
   // cut width in mm, T already scales the outlines
   const tapeMm = tapeW * scale;
 
@@ -264,8 +270,9 @@ export function buildCopperCarrierExport(
   /** Pads and battery terminals in flat coords, kept clear of tabs. */
   keepOff: Vec2[] = [],
   mirror: Mirror = NO_MIRROR,
+  sheetMm?: number,
 ): CopperCarrierExport {
-  const { w, h, window: win, T, scale } = sheetFrame(fold, mirror);
+  const { w, h, window: win, T, scale } = sheetFrame(fold, mirror, sheetMm);
   // work in sheet mm, so convert the tape width first
   const tape = tapeW * scale;
   const runs = traces.filter((t) => t.pts.length >= 2);

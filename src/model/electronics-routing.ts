@@ -64,7 +64,7 @@ export const PRINT_SHEET_MM = DEFAULT_PRINT_SIZE;
  * Tape width in pattern units. Patterns smaller than the sheet on both axes are treated as cut at
  * PRINT_SHEET_MM. Larger patterns keep their own scale.
  */
-export function tapeWidthFor(faces: FlatFace[]): number {
+export function tapeWidthFor(faces: FlatFace[], sheetMm: number = PRINT_SHEET_MM): number {
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
   for (const f of faces) {
     for (const p of f.poly) {
@@ -78,7 +78,7 @@ export function tapeWidthFor(faces: FlatFace[]): number {
   const longest = Math.max(maxX - minX, maxY - minY);
   if (!(longest > 0)) return TAPE_MM;
   // longest axis under the sheet means scale-less
-  return longest < PRINT_SHEET_MM ? (TAPE_MM * longest) / PRINT_SHEET_MM : TAPE_MM;
+  return longest < sheetMm ? (TAPE_MM * longest) / sheetMm : TAPE_MM;
 }
 
 /** Pad step-off and max shortcut reach toward the mate pad, as fractions of the LED's pad gap */
@@ -240,6 +240,8 @@ export function planRoutes(
   faces: FlatFace[],
   gaps: GapEdge[],
   circuit: Circuit,
+  /** Sheet size a scale-less pattern is cut at. All clearances scale from it via the tape width. */
+  sheetMm: number = PRINT_SHEET_MM,
 ): RoutedCircuit {
   const pads: PadPair[] = circuit.leds.map(() => ({ pwr: { x: 0, y: 0 }, gnd: { x: 0, y: 0 } }));
   const unreachable: number[] = [];
@@ -250,7 +252,7 @@ export function planRoutes(
   }
 
   const diag = patternDiag(faces);
-  const tapeW = tapeWidthFor(faces); // tape in this pattern's units, see tapeWidthFor
+  const tapeW = tapeWidthFor(faces, sheetMm); // tape in this pattern's units, see tapeWidthFor
   const centre = faces[battery.face]!.centroid;
   const term = batteryTerminals(centre, diag, faces[battery.face]!.poly, tapeW);
 

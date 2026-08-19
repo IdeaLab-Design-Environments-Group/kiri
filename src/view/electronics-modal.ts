@@ -56,6 +56,8 @@ export class ElectronicsModal {
   private viewMode: ViewMode = "strips";
   /** Cut mirror per axis, off by default */
   private mirror: Mirror = { x: false, y: false };
+  /** Cut size for a scale-less pattern, from the export menu, routing and dimensions derive from it */
+  private sheetMm: number | undefined;
   /** Index in circuit.leds of the last tapped LED, or -1 */
   private selected = -1;
   private fold: FoldFile | null = null;
@@ -213,6 +215,13 @@ export class ElectronicsModal {
     if (!this.overlay.hidden) this.render();
   }
 
+  /** Set the print size and re-plan, since tape is a fixed 3.25mm whatever the sheet */
+  setPrintSize(mm: number): void {
+    if (mm === this.sheetMm) return;
+    this.sheetMm = mm;
+    if (!this.overlay.hidden) this.emit();
+  }
+
   open(): void {
     this.selectTool(this.tool);
     this.syncButtons();
@@ -307,7 +316,7 @@ export class ElectronicsModal {
       return;
     }
     const out = buildCopperSvgExport(
-      this.fold, this.routed.traces, this.tapeW(), "kiri", this.routed.pads, this.mirror,
+      this.fold, this.routed.traces, this.tapeW(), "kiri", this.routed.pads, this.mirror, this.sheetMm,
     );
     this.download(out.filename, out.svg);
     const { pwr, gnd } = out.counts;
@@ -388,7 +397,7 @@ export class ElectronicsModal {
 
   /** Sheet mm per pattern unit, as the export uses, so the carrier lands on the drawn traces */
   private scale(): number {
-    return this.fold ? printScale(this.fold) : 1;
+    return this.fold ? printScale(this.fold, this.sheetMm) : 1;
   }
 
   /** Sheet shared with the export: pattern plus margin */
@@ -508,7 +517,7 @@ export class ElectronicsModal {
 
   /** Re-plan copper for the circuit, cheap enough per edit */
   private replan(): void {
-    this.routed = this.fold ? planRoutes(this.faces, this.gaps, this.circuit) : EMPTY_ROUTE;
+    this.routed = this.fold ? planRoutes(this.faces, this.gaps, this.circuit, this.sheetMm) : EMPTY_ROUTE;
   }
 
   private render(): void {
@@ -605,7 +614,7 @@ export class ElectronicsModal {
   private carrierParts(): string[] {
     if (!this.fold) return [];
     const out = buildCopperCarrierExport(
-      this.fold, this.routed.traces, this.tapeW(), "kiri", this.keepOff(), this.mirror,
+      this.fold, this.routed.traces, this.tapeW(), "kiri", this.keepOff(), this.mirror, this.sheetMm,
     );
     const ring = (r: { x0: number; y0: number; x1: number; y1: number }): string => {
       const c = [
@@ -648,7 +657,7 @@ export class ElectronicsModal {
       return;
     }
     const out = buildCopperCarrierExport(
-      this.fold, this.routed.traces, this.tapeW(), "kiri", this.keepOff(), this.mirror,
+      this.fold, this.routed.traces, this.tapeW(), "kiri", this.keepOff(), this.mirror, this.sheetMm,
     );
     this.download(out.filename, out.svg);
     const w = Math.round(out.widthMm * 100) / 100;
@@ -700,7 +709,7 @@ export class ElectronicsModal {
 
   /** Tape width, shared with the router so drawn strips match planned clearances */
   private tapeW(): number {
-    return tapeWidthFor(this.faces);
+    return tapeWidthFor(this.faces, this.sheetMm);
   }
 
   private diag(): number {

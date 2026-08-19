@@ -19,6 +19,7 @@ export class ExportModal {
   private readonly combinedBtn: HTMLButtonElement;
   private readonly stlBtn: HTMLButtonElement;
   private readonly stlSizeInput: HTMLInputElement;
+  private printSizeHandler: (mm: number) => void = () => {};
   private readonly stlHeightInput: HTMLInputElement;
   private readonly stlHeightUnit: HTMLElement;
   private readonly stlDetailInput: HTMLInputElement;
@@ -80,6 +81,8 @@ export class ExportModal {
     this.combinedBtn = this.overlay.querySelector(".export-combined-btn")!;
     this.stlBtn = this.overlay.querySelector(".export-stl-btn")!;
     this.stlSizeInput = this.overlay.querySelector(".export-stl-size")!;
+    // report print size edits right away, copper is planned and cut at this size
+    this.stlSizeInput.addEventListener("change", () => this.printSizeHandler(this.printSizeMm()));
     this.stlHeightInput = this.overlay.querySelector(".export-stl-height")!;
     this.stlHeightUnit = this.overlay.querySelector(".export-stl-unit")!;
     this.stlDetailInput = this.overlay.querySelector(".export-stl-detail")!;
@@ -106,6 +109,17 @@ export class ExportModal {
 
   setStlProvider(provider: StlProvider): void {
     this.stlProvider = provider;
+  }
+
+  /** Set the print size change handler. Cut, score, copper and router all use this size */
+  onPrintSize(handler: (mm: number) => void): void {
+    this.printSizeHandler = handler;
+  }
+
+  /** Print size from the box, default if empty or invalid */
+  printSizeMm(): number {
+    const raw = parseFloat(this.stlSizeInput.value);
+    return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_PRINT_SIZE;
   }
 
   /** Enable the Export button, only with a cuttable pattern on screen */
