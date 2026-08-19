@@ -217,6 +217,86 @@ function offsetSide(pts: Vec2[], offs: number[]): Vec2[] {
 }
 
 /** Open a closed ring by `width` centred on ring[index], measured along the ring. */
+/**
+ * Split a cut into the parts outside all copper. Same-net runs overlap at junctions, and a full
+ * outline would cut through the other strip. `skin` keeps a strip's own boundary counted as outside.
+ */
+function clipOutside(
+  cut: { pts: Vec2[]; closed: boolean },
+  solids: Vec2[][],
+  skin: number,
+): string[] {
+  const pts = cut.closed ? [...cut.pts, cut.pts[0]!] : cut.pts;
+  if (pts.length < 2) return [];
+
+  const buried = (p: Vec2): boolean =>
+    solids.some((ring) => {
+      if (!pointInRing(p, ring)) return false;
+      // On the boundary of the strip it belongs to, not inside it.
+      for (let i = 0; i < ring.length; i++) {
+        if (ptSegDist(p, ring[i]!, ring[(i + 1) % ring.length]!) < skin) return false;
+      }
+      return true;
+    });
+
+  const out: string[] = [];
+  let run: Vec2[] = [];
+  let clipped = false;
+  const flush = (): void => {
+    if (run.length >= 2) out.push(openPath(run));
+    run = [];
+  };
+  for (let i = 1; i < pts.length; i++) {
+    const a = pts[i - 1]!, b = pts[i]!;
+    // split at copper edge crossings so the cut stops at the edge
+    const ts = [0, ...crossingsAlong(a, b, solids), 1].sort((x, y) => x - y);
+    for (let k = 1; k < ts.length; k++) {
+      const t0 = ts[k - 1]!, t1 = ts[k]!;
+      if (t1 - t0 < 1e-9) continue;
+      const at = (t: number): Vec2 => ({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
+      const p0 = at(t0), p1 = at(t1);
+      if (buried(at((t0 + t1) / 2))) {
+        clipped = true;
+        flush();
+      }
+      else {
+        if (!run.length) run.push(p0);
+        run.push(p1);
+      }
+    }
+  }
+  // an unclipped closed cut stays closed, so the frame's outer edge isn't reopened
+  if (cut.closed && !clipped) return [ringPath(cut.pts)];
+  flush();
+  return out;
+}
+
+/** Fractions along ab where it crosses any solid's edge. */
+function crossingsAlong(a: Vec2, b: Vec2, solids: Vec2[][]): number[] {
+  const ts: number[] = [];
+  for (const ring of solids) {
+    for (let i = 0; i < ring.length; i++) {
+      const c = ring[i]!, d = ring[(i + 1) % ring.length]!;
+      const den = (b.x - a.x) * (d.y - c.y) - (b.y - a.y) * (d.x - c.x);
+      if (Math.abs(den) < 1e-12) continue;
+      const t = ((c.x - a.x) * (d.y - c.y) - (c.y - a.y) * (d.x - c.x)) / den;
+      const u = ((c.x - a.x) * (b.y - a.y) - (c.y - a.y) * (b.x - a.x)) / den;
+      if (t > 0 && t < 1 && u >= 0 && u <= 1) ts.push(t);
+    }
+  }
+  return ts;
+}
+
+/** Even-odd containment. */
+function pointInRing(p: Vec2, ring: Vec2[]): boolean {
+  let win = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const a = ring[i]!, b = ring[j]!;
+    if ((a.y > p.y) !== (b.y > p.y) && p.x < ((b.x - a.x) * (p.y - a.y)) / (b.y - a.y) + a.x) win = !win;
+  }
+  return win;
+}
+
 export function openAround(ring: Vec2[], index: number, width: number): Vec2[] {
   const n = ring.length;
   if (n < 3) return ring.slice();
@@ -357,11 +437,17 @@ export function buildCopperCarrierExport(
   const tape = tapeW * scale;
   const runs = traces.filter((t) => t.pts.length >= 2);
 
-  const cuts: string[] = [];
+  // geometry first, cuts are clipped against the copper before writing
+  const cuts: { pts: Vec2[]; closed: boolean }[] = [];
   // The frame's outer edge: a plain closed rectangle, cut all the way round.
   const ox0 = win.x0 - FRAME_BUFFER, oy0 = win.y0 - FRAME_BUFFER;
   const ox1 = win.x1 + FRAME_BUFFER, oy1 = win.y1 + FRAME_BUFFER;
-  cuts.push(rectPath(ox0, oy0, ox1, oy1));
+  cuts.push({
+    pts: [
+      { x: ox0, y: oy0 }, { x: ox1, y: oy0 }, { x: ox1, y: oy1 }, { x: ox0, y: oy1 },
+    ],
+    closed: true,
+  });
 
   // Per trace: outline opened at the tab plus its sides. Densified, then anchors and walls tried nearest first.
   const rings = runs.map((t) => ({
@@ -389,7 +475,7 @@ export function buildCopperCarrierExport(
     tabPaths.push(choice.path);
     // Open the ring across the tab's footprint, and no more.
     const open = openAround(ring, index, tape);
-    if (open.length >= 2) cuts.push(openPath(open));
+    if (open.length >= 2) cuts.push({ pts: open, closed: false });
     // tab sides are the centreline offset both ways, so bent tabs keep their width
     const s1 = offsetSide(choice.path, choice.path.map(() => tape / 2));
     const s2 = offsetSide(choice.path, choice.path.map(() => -tape / 2));
@@ -397,7 +483,7 @@ export function buildCopperCarrierExport(
     const q2 = onWindow(s2[s2.length - 1]!, side, win);
     s1[s1.length - 1] = q1;
     s2[s2.length - 1] = q2;
-    cuts.push(openPath(s1), openPath(s2));
+    cuts.push({ pts: s1, closed: false }, { pts: s2, closed: false });
     // break the window edge across the tab or it gets cut off the frame
     const [from, to] = alongSide(side, q1, q2);
     gaps.push({ side, from, to });
@@ -407,13 +493,16 @@ export function buildCopperCarrierExport(
   // The window edge, cut in the spans between tabs.
   for (const side of SIDES) {
     for (const seg of sideSpans(side, win, gaps.filter((g) => g.side === side))) {
-      cuts.push(openPath(seg));
+      cuts.push({ pts: seg, closed: false });
     }
   }
 
+  // drop cut buried in copper, so overlapping same-net runs get one outer boundary
+  const solid = rings.map((r) => r.ring);
+  const drawn = cuts.flatMap((c) => clipOutside(c, solid, tape * 0.05));
   const cutLayer =
     `  <g id="carrier" fill="none" stroke="#000000" stroke-width="0.25">\n    ` +
-    cuts.map((d) => `<path d="${d}" />`).join("\n    ") +
+    drawn.map((d) => `<path d="${d}" />`).join("\n    ") +
     `\n  </g>`;
   // annotation underneath so the black cut lines stay visible
   const body = annotationLayer(traces, pads, tapeW, T) + cutLayer;
