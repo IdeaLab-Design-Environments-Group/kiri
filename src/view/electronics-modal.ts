@@ -631,7 +631,7 @@ export class ElectronicsModal {
     if (!this.fold) return [];
     const out = buildCopperCarrierExport(
       this.fold, this.routed.traces, this.tapeW(), "kiri", this.keepOff(), this.mirror, this.sheetMm,
-      this.routed.pads, this.batteryTerminals(),
+      this.routed.pads,
     );
     const ring = (r: { x0: number; y0: number; x1: number; y1: number }): string => {
       const c = [
@@ -649,13 +649,6 @@ export class ElectronicsModal {
       parts.push(`<path d="${d}" class="el-carrier-tab" fill="none" stroke-width="${fmt(this.tapeW() * this.scale())}" />`);
     }
     return parts;
-  }
-
-  /** Battery terminals, or null with no battery, for the carrier annotations */
-  private batteryTerminals(): { pwr: Vec2; gnd: Vec2; half: number } | null {
-    const batt = this.circuit.battery;
-    const face = batt ? this.faces[batt.face] : null;
-    return face ? this.defaultTerminals(face.centroid, face.poly) : null;
   }
 
   /** Pads and battery terminals, where a carrier tab must not grip */
@@ -682,7 +675,7 @@ export class ElectronicsModal {
     }
     const out = buildCopperCarrierExport(
       this.fold, this.routed.traces, this.tapeW(), "kiri", this.keepOff(), this.mirror, this.sheetMm,
-      this.routed.pads, this.batteryTerminals(),
+      this.routed.pads,
     );
     this.download(out.filename, out.svg);
     const w = Math.round(out.widthMm * 100) / 100;

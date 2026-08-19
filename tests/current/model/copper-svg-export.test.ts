@@ -544,12 +544,10 @@ describe("model/copper-svg-export", () => {
       const { fold, traces, tapeW, keepOff, pads } = planned("house.fkld", 3);
       const faces = flatFaces(fold);
       const term = batteryTerminals(faces[0]!.centroid, patternDiag(faces), faces[0]!.poly, tapeW);
-      return buildCopperCarrierExport(
-        fold, traces, tapeW, "k", keepOff, undefined, undefined, pads, term,
-      );
+      return buildCopperCarrierExport(fold, traces, tapeW, "k", keepOff, undefined, undefined, pads);
     };
 
-    it("says which run is which net, and where the parts go", () => {
+    it("says which run is which net", () => {
       // the carrier is one colour, so the annotation shows which run is positive and LED orientation
       const svg = built().svg;
       const ann = svg.slice(
@@ -558,13 +556,12 @@ describe("model/copper-svg-export", () => {
       );
       expect(ann).toContain("#ff0000");   // PWR
       expect(ann).toContain("#222222");   // GND
-      expect(ann).toContain("#d8b24a");   // the LED chip bridging its two pads
       // filled copper, the same shapes the strips file cuts
       expect(ann).toMatch(/fill="#ff0000" fill-rule="nonzero"/);
-      expect(ann).toContain(">+<");
-      expect(ann).toContain(">\u2212<");
-      // One pad marker per net per placed LED.
-      expect((ann.match(/<circle /g) ?? []).length).toBe(2 * 3);
+      // copper only, markers over a strip would widen it past the cut line
+      expect(ann).not.toContain("<circle");
+      expect(ann).not.toContain("<text");
+      expect(ann).not.toContain("#d8b24a");
     });
 
     it("keeps the annotation out of the cut, so it can be switched off", () => {
@@ -587,12 +584,17 @@ describe("model/copper-svg-export", () => {
       const { fold, traces, tapeW, pads } = planned("house.fkld", 3);
       const faces = flatFaces(fold);
       const term = batteryTerminals(faces[0]!.centroid, patternDiag(faces), faces[0]!.poly, tapeW);
-      const plain = buildCopperCarrierExport(fold, traces, tapeW, "k", [], undefined, undefined, pads, term);
+      const plain = buildCopperCarrierExport(fold, traces, tapeW, "k", [], undefined, undefined, pads);
       const flipped = buildCopperCarrierExport(
-        fold, traces, tapeW, "k", [], { x: true, y: false }, undefined, pads, term,
+        fold, traces, tapeW, "k", [], { x: true, y: false }, undefined, pads,
       );
+      // The first x in the annotation's first filled ring.
       const cx = (svg: string): number =>
-        Number(svg.slice(svg.indexOf('<g id="annotation"')).match(/<circle cx="([\d.-]+)"/)![1]);
+        Number(
+          svg
+            .slice(svg.indexOf('<g id="annotation"'))
+            .match(/<path d="M ([\d.-]+)/)![1],
+        );
       const { w } = sheetFrame(fold);
       expect(cx(flipped.svg)).toBeCloseTo(w - cx(plain.svg), 2);
     });

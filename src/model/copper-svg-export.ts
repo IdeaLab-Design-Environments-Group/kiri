@@ -36,11 +36,6 @@ const MIN_CUTTABLE_MM = 3;
 /** Cut colours, one per net so the cutter treats each as a layer. */
 const PWR_FILL = "#ff0000";
 const GND_FILL = "#222222";
-/** LED body colour, matching the canvas. Annotation only. */
-const LED_BODY = "#d8b24a";
-
-/** Zeroed pads mean the router never reached this LED. */
-const unplaced = (p: Vec2): boolean => p.x === 0 && p.y === 0;
 
 export interface CopperSvgExport {
   filename: string;
@@ -246,13 +241,11 @@ function unit(a: Vec2): Vec2 {
   return l < 1e-12 ? { x: 1, y: 0 } : { x: a.x / l, y: a.y / l };
 }
 
-/** Carrier annotation: runs filled per net at cut width underneath, LED pads and battery on top. Not cut. */
+/** Carrier annotation under the cuts: runs filled per net at cut width only (pad marks blobbed). Not cut. */
 function annotationLayer(
   traces: Trace2D[],
   pads: { pwr: Vec2; gnd: Vec2 }[],
-  terminals: { pwr: Vec2; gnd: Vec2; half: number } | null,
   tapeW: number,
-  scale: number,
   T: (p: Vec2) => Vec2,
 ): string {
   const parts: string[] = [];
@@ -263,38 +256,6 @@ function annotationLayer(
     if (ring.length < 3) continue;
     const colour = t.net === "pwr" ? PWR_FILL : GND_FILL;
     parts.push(`<path d="${ringPath(ring.map(T))}" fill="${colour}" fill-rule="nonzero" />`);
-  }
-
-  // LED placement and orientation: chip body across its pads, PWR and GND marked
-  const tape = tapeW * scale;
-  const r = tape * 0.3;
-  for (const pad of pads) {
-    if (unplaced(pad.pwr) && unplaced(pad.gnd)) continue;
-    const a = T(pad.pwr), b = T(pad.gnd);
-    parts.push(
-      `<line x1="${fmt(a.x)}" y1="${fmt(a.y)}" x2="${fmt(b.x)}" y2="${fmt(b.y)}" ` +
-        `stroke="${LED_BODY}" stroke-width="${fmt(r * 0.9)}" stroke-linecap="round" />`,
-    );
-    parts.push(`<circle cx="${fmt(a.x)}" cy="${fmt(a.y)}" r="${fmt(r)}" fill="${PWR_FILL}" />`);
-    parts.push(`<circle cx="${fmt(b.x)}" cy="${fmt(b.y)}" r="${fmt(r)}" fill="${GND_FILL}" />`);
-  }
-
-  // battery terminals, marked + and −
-  if (terminals) {
-    const half = terminals.half * scale;
-    const pad = (p: Vec2, fill: string, sign: string): void => {
-      const c = T(p);
-      parts.push(
-        `<rect x="${fmt(c.x - half)}" y="${fmt(c.y - half)}" width="${fmt(2 * half)}" ` +
-          `height="${fmt(2 * half)}" rx="${fmt(half * 0.22)}" fill="${fill}" />`,
-      );
-      parts.push(
-        `<text x="${fmt(c.x)}" y="${fmt(c.y)}" fill="#ffffff" font-size="${fmt(half * 1.4)}" ` +
-          `text-anchor="middle" dominant-baseline="central" font-family="sans-serif">${sign}</text>`,
-      );
-    };
-    pad(terminals.pwr, PWR_FILL, "+");
-    pad(terminals.gnd, GND_FILL, "\u2212");
   }
 
   if (!parts.length) return "";
@@ -342,8 +303,6 @@ export function buildCopperCarrierExport(
   sheetMm?: number,
   /** LED pads, so runs narrow between LED legs like the strips file. Otherwise the carrier shorts the nets. */
   pads: { pwr: Vec2; gnd: Vec2 }[] = [],
-  /** Battery terminals for the annotation layer. */
-  terminals: { pwr: Vec2; gnd: Vec2; half: number } | null = null,
 ): CopperCarrierExport {
   const { w, h, window: win, T, scale } = sheetFrame(fold, mirror, sheetMm);
   // work in sheet mm, so convert the tape width first
@@ -409,7 +368,7 @@ export function buildCopperCarrierExport(
     cuts.map((d) => `<path d="${d}" />`).join("\n    ") +
     `\n  </g>`;
   // annotation underneath so the black cut lines stay visible
-  const body = annotationLayer(traces, pads, terminals, tapeW, scale, T) + cutLayer;
+  const body = annotationLayer(traces, pads, tapeW, T) + cutLayer;
 
   return {
     filename: `${baseName}-copper-carrier${mirrorSuffix(mirror)}.svg`,
