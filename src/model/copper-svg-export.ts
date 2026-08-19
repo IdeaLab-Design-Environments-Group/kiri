@@ -246,35 +246,27 @@ function unit(a: Vec2): Vec2 {
   return l < 1e-12 ? { x: 1, y: 0 } : { x: a.x / l, y: a.y / l };
 }
 
-/**
- * Annotation layer for the single-colour carrier: net centrelines, LED pads and chip, battery + and −.
- * Kept out of the carrier group so it can be turned off. Not for cutting.
- */
+/** Carrier annotation: runs filled per net at cut width underneath, LED pads and battery on top. Not cut. */
 function annotationLayer(
   traces: Trace2D[],
   pads: { pwr: Vec2; gnd: Vec2 }[],
   terminals: { pwr: Vec2; gnd: Vec2; half: number } | null,
-  tape: number,
+  tapeW: number,
   scale: number,
   T: (p: Vec2) => Vec2,
 ): string {
   const parts: string[] = [];
-  const hair = Math.max(tape * 0.08, 0.1); // thin enough to read as a mark, not as a strip
 
-  // net centreline, inside the copper so it can't pass for a cut edge
+  // copper as the strips file draws it, filled outline, so the cut width shows
   for (const t of traces) {
-    if (t.pts.length < 2) continue;
+    const ring = stripOutline(t, tapeW, pads);
+    if (ring.length < 3) continue;
     const colour = t.net === "pwr" ? PWR_FILL : GND_FILL;
-    const d =
-      "M " +
-      t.pts
-        .map((p) => T(p))
-        .map((p, i) => (i === 0 ? "" : "L ") + `${fmt(p.x)} ${fmt(p.y)}`)
-        .join(" ");
-    parts.push(`<path d="${d}" fill="none" stroke="${colour}" stroke-width="${fmt(hair)}" />`);
+    parts.push(`<path d="${ringPath(ring.map(T))}" fill="${colour}" fill-rule="nonzero" />`);
   }
 
   // LED placement and orientation: chip body across its pads, PWR and GND marked
+  const tape = tapeW * scale;
   const r = tape * 0.3;
   for (const pad of pads) {
     if (unplaced(pad.pwr) && unplaced(pad.gnd)) continue;
@@ -294,10 +286,10 @@ function annotationLayer(
       const c = T(p);
       parts.push(
         `<rect x="${fmt(c.x - half)}" y="${fmt(c.y - half)}" width="${fmt(2 * half)}" ` +
-          `height="${fmt(2 * half)}" fill="none" stroke="${fill}" stroke-width="${fmt(hair)}" />`,
+          `height="${fmt(2 * half)}" rx="${fmt(half * 0.22)}" fill="${fill}" />`,
       );
       parts.push(
-        `<text x="${fmt(c.x)}" y="${fmt(c.y)}" fill="${fill}" font-size="${fmt(half * 1.4)}" ` +
+        `<text x="${fmt(c.x)}" y="${fmt(c.y)}" fill="#ffffff" font-size="${fmt(half * 1.4)}" ` +
           `text-anchor="middle" dominant-baseline="central" font-family="sans-serif">${sign}</text>`,
       );
     };
@@ -412,11 +404,12 @@ export function buildCopperCarrierExport(
     }
   }
 
-  const body =
+  const cutLayer =
     `  <g id="carrier" fill="none" stroke="#000000" stroke-width="0.25">\n    ` +
     cuts.map((d) => `<path d="${d}" />`).join("\n    ") +
-    `\n  </g>\n` +
-    annotationLayer(traces, pads, terminals, tape, scale, T);
+    `\n  </g>`;
+  // annotation underneath so the black cut lines stay visible
+  const body = annotationLayer(traces, pads, terminals, tapeW, scale, T) + cutLayer;
 
   return {
     filename: `${baseName}-copper-carrier${mirrorSuffix(mirror)}.svg`,
