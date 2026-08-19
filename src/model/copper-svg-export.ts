@@ -36,6 +36,11 @@ const MIN_CUTTABLE_MM = 3;
 /** Cut colours, one per net so the cutter treats each as a layer. */
 const PWR_FILL = "#ff0000";
 const GND_FILL = "#222222";
+/** LED body colour, matching the canvas. Annotation only. */
+const LED_BODY = "#d8b24a";
+
+/** Zeroed pads mean the router never reached this LED. */
+const unplaced = (p: Vec2): boolean => p.x === 0 && p.y === 0;
 
 export interface CopperSvgExport {
   filename: string;
@@ -241,6 +246,69 @@ function unit(a: Vec2): Vec2 {
   return l < 1e-12 ? { x: 1, y: 0 } : { x: a.x / l, y: a.y / l };
 }
 
+/**
+ * Annotation layer for the single-colour carrier: net centrelines, LED pads and chip, battery + and −.
+ * Kept out of the carrier group so it can be turned off. Not for cutting.
+ */
+function annotationLayer(
+  traces: Trace2D[],
+  pads: { pwr: Vec2; gnd: Vec2 }[],
+  terminals: { pwr: Vec2; gnd: Vec2; half: number } | null,
+  tape: number,
+  scale: number,
+  T: (p: Vec2) => Vec2,
+): string {
+  const parts: string[] = [];
+  const hair = Math.max(tape * 0.08, 0.1); // thin enough to read as a mark, not as a strip
+
+  // net centreline, inside the copper so it can't pass for a cut edge
+  for (const t of traces) {
+    if (t.pts.length < 2) continue;
+    const colour = t.net === "pwr" ? PWR_FILL : GND_FILL;
+    const d =
+      "M " +
+      t.pts
+        .map((p) => T(p))
+        .map((p, i) => (i === 0 ? "" : "L ") + `${fmt(p.x)} ${fmt(p.y)}`)
+        .join(" ");
+    parts.push(`<path d="${d}" fill="none" stroke="${colour}" stroke-width="${fmt(hair)}" />`);
+  }
+
+  // LED placement and orientation: chip body across its pads, PWR and GND marked
+  const r = tape * 0.3;
+  for (const pad of pads) {
+    if (unplaced(pad.pwr) && unplaced(pad.gnd)) continue;
+    const a = T(pad.pwr), b = T(pad.gnd);
+    parts.push(
+      `<line x1="${fmt(a.x)}" y1="${fmt(a.y)}" x2="${fmt(b.x)}" y2="${fmt(b.y)}" ` +
+        `stroke="${LED_BODY}" stroke-width="${fmt(r * 0.9)}" stroke-linecap="round" />`,
+    );
+    parts.push(`<circle cx="${fmt(a.x)}" cy="${fmt(a.y)}" r="${fmt(r)}" fill="${PWR_FILL}" />`);
+    parts.push(`<circle cx="${fmt(b.x)}" cy="${fmt(b.y)}" r="${fmt(r)}" fill="${GND_FILL}" />`);
+  }
+
+  // battery terminals, marked + and −
+  if (terminals) {
+    const half = terminals.half * scale;
+    const pad = (p: Vec2, fill: string, sign: string): void => {
+      const c = T(p);
+      parts.push(
+        `<rect x="${fmt(c.x - half)}" y="${fmt(c.y - half)}" width="${fmt(2 * half)}" ` +
+          `height="${fmt(2 * half)}" fill="none" stroke="${fill}" stroke-width="${fmt(hair)}" />`,
+      );
+      parts.push(
+        `<text x="${fmt(c.x)}" y="${fmt(c.y)}" fill="${fill}" font-size="${fmt(half * 1.4)}" ` +
+          `text-anchor="middle" dominant-baseline="central" font-family="sans-serif">${sign}</text>`,
+      );
+    };
+    pad(terminals.pwr, PWR_FILL, "+");
+    pad(terminals.gnd, GND_FILL, "\u2212");
+  }
+
+  if (!parts.length) return "";
+  return `  <g id="annotation" stroke-linejoin="round">\n    ${parts.join("\n    ")}\n  </g>\n`;
+}
+
 /** Filename suffix naming the mirror axis, since mirrored and straight files look alike on disk. */
 function mirrorSuffix(m: Mirror): string {
   if (!m.x && !m.y) return "";
@@ -282,6 +350,8 @@ export function buildCopperCarrierExport(
   sheetMm?: number,
   /** LED pads, so runs narrow between LED legs like the strips file. Otherwise the carrier shorts the nets. */
   pads: { pwr: Vec2; gnd: Vec2 }[] = [],
+  /** Battery terminals for the annotation layer. */
+  terminals: { pwr: Vec2; gnd: Vec2; half: number } | null = null,
 ): CopperCarrierExport {
   const { w, h, window: win, T, scale } = sheetFrame(fold, mirror, sheetMm);
   // work in sheet mm, so convert the tape width first
@@ -345,7 +415,8 @@ export function buildCopperCarrierExport(
   const body =
     `  <g id="carrier" fill="none" stroke="#000000" stroke-width="0.25">\n    ` +
     cuts.map((d) => `<path d="${d}" />`).join("\n    ") +
-    `\n  </g>`;
+    `\n  </g>\n` +
+    annotationLayer(traces, pads, terminals, tape, scale, T);
 
   return {
     filename: `${baseName}-copper-carrier${mirrorSuffix(mirror)}.svg`,

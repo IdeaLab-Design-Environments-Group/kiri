@@ -531,4 +531,58 @@ describe("model/copper-svg-export", () => {
       expect(withPads.counts.traces).toBe(without.counts.traces);
     });
   });
+
+  describe("annotation", () => {
+    const built = () => {
+      const { fold, traces, tapeW, keepOff, pads } = planned("house.fkld", 3);
+      const faces = flatFaces(fold);
+      const term = batteryTerminals(faces[0]!.centroid, patternDiag(faces), faces[0]!.poly, tapeW);
+      return buildCopperCarrierExport(
+        fold, traces, tapeW, "k", keepOff, undefined, undefined, pads, term,
+      );
+    };
+
+    it("says which run is which net, and where the parts go", () => {
+      // the carrier is one colour, so the annotation shows which run is positive and LED orientation
+      const svg = built().svg;
+      const ann = svg.slice(svg.indexOf('<g id="annotation"'));
+      expect(ann).toContain("#ff0000");   // PWR
+      expect(ann).toContain("#222222");   // GND
+      expect(ann).toContain("#d8b24a");   // the LED chip bridging its two pads
+      expect(ann).toContain(">+<");
+      expect(ann).toContain(">\u2212<");
+      // One pad marker per net per placed LED.
+      expect((ann.match(/<circle /g) ?? []).length).toBe(2 * 3);
+    });
+
+    it("keeps the annotation out of the cut, so it can be switched off", () => {
+      // every carrier path is cut, so annotations live in their own group
+      const svg = built().svg;
+      const cut = svg.slice(svg.indexOf('<g id="carrier"'), svg.indexOf('<g id="annotation"'));
+      expect(cut).not.toContain("#ff0000");
+      expect(cut).not.toContain("#d8b24a");
+      expect(cut).not.toContain("<circle");
+      expect(cut).not.toContain("<text");
+    });
+
+    it("is left out entirely when there is nothing to annotate", () => {
+      const { fold, tapeW } = planned("house.fkld");
+      expect(buildCopperCarrierExport(fold, [], tapeW).svg).not.toContain('id="annotation"');
+    });
+
+    it("mirrors with the cut it annotates", () => {
+      // marks share the transform, so mirroring can't put + on the wrong terminal
+      const { fold, traces, tapeW, pads } = planned("house.fkld", 3);
+      const faces = flatFaces(fold);
+      const term = batteryTerminals(faces[0]!.centroid, patternDiag(faces), faces[0]!.poly, tapeW);
+      const plain = buildCopperCarrierExport(fold, traces, tapeW, "k", [], undefined, undefined, pads, term);
+      const flipped = buildCopperCarrierExport(
+        fold, traces, tapeW, "k", [], { x: true, y: false }, undefined, pads, term,
+      );
+      const cx = (svg: string): number =>
+        Number(svg.slice(svg.indexOf('<g id="annotation"')).match(/<circle cx="([\d.-]+)"/)![1]);
+      const { w } = sheetFrame(fold);
+      expect(cx(flipped.svg)).toBeCloseTo(w - cx(plain.svg), 2);
+    });
+  });
 });
