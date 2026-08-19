@@ -69,8 +69,7 @@ export class ElectronicsModal {
   private circuit: Circuit = { leds: [], battery: null };
   private routed: RoutedCircuit = EMPTY_ROUTE;
 
-  // pan/zoom: content is the full pattern box, view the visible window into it
-  private content = { w: 1, h: 1 };
+  // pan/zoom: contentBox() is the pattern box in sheet mm, view the visible window into it
   private view = { x: 0, y: 0, w: 1, h: 1 };
   private pan: { x: number; y: number; moved: number } | null = null;
 
@@ -218,7 +217,10 @@ export class ElectronicsModal {
   /** Set the print size and re-plan, since tape is a fixed 3.25mm whatever the sheet */
   setPrintSize(mm: number): void {
     if (mm === this.sheetMm) return;
+    const was = this.scale();
     this.sheetMm = mm;
+    // refit only when scale() changed, so pan and zoom survive otherwise
+    if (this.scale() !== was) this.fitView();
     if (!this.overlay.hidden) this.emit();
   }
 
@@ -391,8 +393,15 @@ export class ElectronicsModal {
       maxX = maxY = 1;
     }
     this.bounds = { minX, minY, maxX, maxY };
-    // content is the pattern extent, no margin, so zoom is relative to model size (mm to ~80mm)
-    this.content = { w: Math.max(maxX - minX, 1e-3), h: Math.max(maxY - minY, 1e-3) };
+  }
+
+  /** Pattern box in sheet mm, derived each call since tp() scales by print size, which can change later */
+  private contentBox(): { w: number; h: number } {
+    const k = this.scale();
+    return {
+      w: Math.max((this.bounds.maxX - this.bounds.minX) * k, 1e-3),
+      h: Math.max((this.bounds.maxY - this.bounds.minY) * k, 1e-3),
+    };
   }
 
   /** Sheet mm per pattern unit, as the export uses, so the carrier lands on the drawn traces */
@@ -450,9 +459,10 @@ export class ElectronicsModal {
 
   /** Frame the whole pattern with a small relative pad */
   private fitView(): void {
-    const pad = Math.max(this.content.w, this.content.h) * 0.06;
+    const content = this.contentBox();
+    const pad = Math.max(content.w, content.h) * 0.06;
     // pattern sits at [MARGIN, MARGIN, content.w, content.h] in world space (see tp)
-    this.view = { x: MARGIN - pad, y: MARGIN - pad, w: this.content.w + 2 * pad, h: this.content.h + 2 * pad };
+    this.view = { x: MARGIN - pad, y: MARGIN - pad, w: content.w + 2 * pad, h: content.h + 2 * pad };
     this.applyViewBox();
   }
 
@@ -467,8 +477,9 @@ export class ElectronicsModal {
     const v = this.view;
     const c = about ?? { x: v.x + v.w / 2, y: v.y + v.h / 2 };
     // clamp between ~50x in and the whole content plus slack out
-    const minW = Math.max(this.content.w, this.content.h) / 50;
-    const maxW = Math.max(this.content.w, this.content.h) * 1.5;
+    const content = this.contentBox();
+    const minW = Math.max(content.w, content.h) / 50;
+    const maxW = Math.max(content.w, content.h) * 1.5;
     let nw = v.w / factor;
     nw = Math.min(maxW, Math.max(minW, nw));
     const scale = nw / v.w;
