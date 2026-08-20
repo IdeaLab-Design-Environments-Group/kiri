@@ -723,8 +723,8 @@ export function planRoutes(
 export const RESISTOR_MM = 6.5;
 
 /**
- * Cut each PWR run in two where a resistor sits, or the copper underneath shorts it out.
- * Halves come back as ordinary runs. Resistors snap to the nearest point on a PWR run.
+ * Cut the run each resistor sits on, or the copper underneath shorts it out. Either rail works.
+ * Halves come back as ordinary runs. Resistors snap to the nearest run.
  */
 export function breakForResistors(
   traces: Trace2D[],
@@ -739,7 +739,6 @@ export function breakForResistors(
   for (const r of resistors) {
     let bestRun = -1, bestSeg = -1, bestT = 0, bestD = Infinity;
     out.forEach((t, ti) => {
-      if (t.net !== "pwr") return; // both ends on +, so it can only sit on a PWR run
       for (let i = 1; i < t.pts.length; i++) {
         const a = t.pts[i - 1]!, b = t.pts[i]!;
         const l2 = dist2(a, b);

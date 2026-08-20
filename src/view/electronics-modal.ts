@@ -99,7 +99,7 @@ export class ElectronicsModal {
             <span class="el-group">
               <button type="button" class="el-tool" data-tool="led" title="Add an LED — click a gap between two tiles">LED</button>
               <button type="button" class="el-tool" data-tool="battery" title="Place the battery — click a tile">Battery</button>
-              <button type="button" class="el-tool" data-tool="resistor" title="Add a series resistor — click on a PWR run. The copper is broken there, so the resistor is not shorted out by the tape">Resistor</button>
+              <button type="button" class="el-tool" data-tool="resistor" title="Add a series resistor — click on either rail. The copper is broken there, so the tape does not short the resistor out">Resistor</button>
             </span>
             <span class="el-group">
               <button type="button" class="el-clear" title="Remove all LEDs, the battery and routes">Clear</button>
@@ -280,8 +280,8 @@ export class ElectronicsModal {
     const flat = this.clientToFlat(e);
     if (!flat) return;
     if (this.tool === "resistor") {
-      // resistor sits on a PWR run, the click is stored as a point and snapped when the plan is built
-      const near = this.nearestOnPwr(flat);
+      // store the click as a point and snap at plan time, since runs move when the circuit does
+      const near = this.nearestOnRail(flat);
       if (!near || near.dist > this.pickRadius()) return;
       const existing = this.circuit.resistors ?? [];
       // clicking an existing one removes it, like the battery
@@ -325,11 +325,10 @@ export class ElectronicsModal {
     this.emit();
   }
 
-  /** Nearest point on a PWR run, where a resistor would break the copper */
-  private nearestOnPwr(p: Vec2): { point: Vec2; dist: number } | null {
+  /** Nearest point on any run, where a resistor would break the copper, either rail works in series */
+  private nearestOnRail(p: Vec2): { point: Vec2; dist: number } | null {
     let best: { point: Vec2; dist: number } | null = null;
     for (const t of this.routed.traces) {
-      if (t.net !== "pwr") continue;
       for (let i = 1; i < t.pts.length; i++) {
         const a = t.pts[i - 1]!, b = t.pts[i]!;
         const l2 = (b.x - a.x) ** 2 + (b.y - a.y) ** 2;
@@ -607,10 +606,12 @@ export class ElectronicsModal {
       // The same shape the cut files draw, so the canvas cannot drift from them.
       const sh = resistorShape(this.tp(r.a), this.tp(r.b), this.tapeW() * this.scale());
       if (!sh) continue;
-      const { lead, body } = sh;
-      parts.push(
-        `<line x1="${fmt(lead.a.x)}" y1="${fmt(lead.a.y)}" x2="${fmt(lead.b.x)}" y2="${fmt(lead.b.y)}" class="el-res-lead" stroke-width="${fmt(lead.width)}" />`,
-      );
+      const { leads, body } = sh;
+      for (const l of leads) {
+        parts.push(
+          `<line x1="${fmt(l.a.x)}" y1="${fmt(l.a.y)}" x2="${fmt(l.b.x)}" y2="${fmt(l.b.y)}" class="el-res-lead" stroke-width="${fmt(l.width)}" />`,
+        );
+      }
       parts.push(
         `<rect x="${fmt(body.x)}" y="${fmt(body.y)}" width="${fmt(body.w)}" height="${fmt(body.h)}" rx="${fmt(body.h * 0.18)}" class="el-res-body" transform="rotate(${fmt(body.angle)} ${fmt(body.cx)} ${fmt(body.cy)})" />`,
       );
@@ -807,6 +808,8 @@ function cloneCircuit(c: Circuit): Circuit {
     // keep flip in the clone, it is the author's orientation choice
     leds: c.leds.map((l) => (l.flip === undefined ? { a: l.a, b: l.b } : { a: l.a, b: l.b, flip: l.flip })),
     battery: c.battery ? { face: c.battery.face } : null,
+    // keep resistors in the clone or they are lost on reaching the store
+    resistors: (c.resistors ?? []).map((r) => ({ x: r.x, y: r.y })),
   };
 }
 
