@@ -28,6 +28,7 @@ import {
   switchShape,
 } from "../model/copper-svg-export.js";
 import { printScale } from "../model/print-scale.js";
+import { LED_1206 } from "../model/footprints.generated.js";
 import {
   type RoutedCircuit,
   type Terminals,
@@ -808,12 +809,17 @@ export class ElectronicsModal {
 
   /** Drawn part width across its run, the span of an LED's pads */
   private partSize(): number {
-    return this.markerR() * 0.62 * 2;
+    return this.ledPad() * 2;
   }
 
-  /** Marker radius relative to pattern size */
+  /** LED pad radius in sheet mm, from the 1206 footprint (pcb.py via ocaml/footprints.ml, 1.63 x 1.73mm) */
+  private ledPad(): number {
+    return Math.min(LED_1206.pads[0]!.w, LED_1206.pads[0]!.h) / 2;
+  }
+
+  /** Marker radius, scaled from the LED pad */
   private markerR(): number {
-    return this.diag() * 0.012 * this.scale();
+    return this.ledPad() / 0.62;
   }
 
   /** Battery terminals, shared with the router so copper lands on the drawn squares */

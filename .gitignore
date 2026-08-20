@@ -1,0 +1,4 @@
+# OCaml build output, the generated TS is committed
+ocaml/*.cm*
+ocaml/*.o
+ocaml/footprints

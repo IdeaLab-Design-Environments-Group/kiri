@@ -13,6 +13,7 @@ import {
   pointInFace,
 } from "./electronics.js";
 import { DEFAULT_PRINT_SIZE } from "./stl-export.js";
+import { R_1206, slide_switch } from "./footprints.generated.js";
 
 /** One strip of copper tape: centreline and net */
 export interface Trace2D {
@@ -731,11 +732,12 @@ export function planRoutes(
   };
 }
 
-/** Through-hole resistor body length in mm, the copper it replaces. Leads are taped down either side. */
-export const RESISTOR_MM = 6.5;
+/** Bare span between the pads of a 1206 resistor in mm, from fab-modules pcb.py R_1206 */
+export const RESISTOR_MM =
+  R_1206.pads[1]!.cx - R_1206.pads[0]!.cx - R_1206.pads[0]!.w;
 
-/** C&K JS102011SCQN terminal pitch in mm, 2.5 per datasheet. Break is one pitch, between terminals 2 and 3 */
-export const SWITCH_PITCH_MM = 2.5;
+/** Switch pad pitch in mm, from pcb.py slide_switch (C&K AYZ0102AGRLC). Break falls between pads 2 and 3. */
+export const SWITCH_PITCH_MM = slide_switch.pads[1]!.cx - slide_switch.pads[0]!.cx;
 
 /**
  * Cut the run each resistor sits on, or the copper underneath shorts it out. Either rail works.

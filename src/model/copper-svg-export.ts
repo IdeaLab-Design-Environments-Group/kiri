@@ -3,6 +3,7 @@ import type { FoldFile } from "./fold-file.js";
 import type { Vec2 } from "./electronics.js";
 import { type Trace2D, landingWidth } from "./electronics-routing.js";
 import { printScale } from "./print-scale.js";
+import { R_1206, slide_switch } from "./footprints.generated.js";
 
 const MARGIN = 8; // mm, must match the FKLD SVG export
 
@@ -46,11 +47,14 @@ const CARRIER_FILL = "#b87333";
 const PWR_FILL = "#ff0000";
 const GND_FILL = "#222222";
 
-/** Switch body in mm, 8.5 x 3.5, from the C&K JS102011SCQN drawing. A named part has a fixed size. */
-const SWITCH_BODY_MM = { length: 8.5, width: 3.5 };
-
-/** Terminal width, 0.5mm. */
-const SWITCH_PIN_MM = 0.5;
+/** Part copper from fab-modules pcb.py via ocaml/footprints.ml, in library sizes */
+const SWITCH = {
+  fp: slide_switch,
+  /** Pad pitch, centre to centre. The copper break is exactly this. */
+  pitch: slide_switch.pads[1]!.cx - slide_switch.pads[0]!.cx,
+  /** Housing offset from the pad row, the pads' offset from the part origin. */
+  offset: slide_switch.pads[0]!.cy,
+};
 
 /** Resistor colours: black body, grey leads. */
 const RES_BODY = "#111111";
@@ -532,6 +536,8 @@ export interface ResistorShape {
   leads: { a: Vec2; b: Vec2; width: number }[];
   /** Body, square across the run. */
   body: { x: number; y: number; w: number; h: number; angle: number; cx: number; cy: number };
+  /** Mounting holes, if any. Drawn only, cutting holes is the user's call. */
+  holes?: { c: Vec2; r: number }[];
 }
 
 /** Resistor leads and body for a break, in sheet coords. Leads overlap each end by LEAD_OVER. */
@@ -571,35 +577,45 @@ export function resistorShape(
   };
 }
 
-/** Pins and body of a 1x03 switch on 0.1in pitch. The break spans pins 2 and 3, pin 1 sits beside pin 2. */
+/**
+ * Switch pads, body and holes for a break. Pads 2 and 3 sit on the cut ends, pad 1 a pitch behind 2.
+ * Body sits offset clear of the pad row, where the housing is, so it doesn't cover the tape.
+ */
 export function switchShape(a: Vec2, b: Vec2, tape: number, cross = tape): ResistorShape | null {
+  void tape; void cross;                 // a named part is its own size, not the tape's
   const dx = b.x - a.x, dy = b.y - a.y;
   const L = Math.hypot(dx, dy);
   if (L < 1e-9) return null;
   const ux = dx / L, uy = dy / L;
-  const px = -uy, py = ux;
-  const half = cross * 0.5;
-  const foot = SWITCH_PIN_MM;            // the terminal's own width, along the run
-  // pin 1 is one pitch `L` behind pin 2
-  const pin = (p: Vec2, along: number): { a: Vec2; b: Vec2; width: number } => {
+  const px = -uy, py = ux;               // across the run, towards the body
+  // A pad, at its own size: a bar `h` long across the run, `w` thick along it.
+  const pad = (p: Vec2, along: number, spec: { w: number; h: number }): { a: Vec2; b: Vec2; width: number } => {
     const c = { x: p.x + ux * along, y: p.y + uy * along };
+    const half = spec.h / 2;
     return {
       a: { x: c.x - px * half, y: c.y - py * half },
       b: { x: c.x + px * half, y: c.y + py * half },
-      width: foot,
+      width: spec.w,
     };
   };
-  // centred on the middle terminal, as in the part drawing
-  const mid = { x: a.x, y: a.y };
-  const bodyL = SWITCH_BODY_MM.length;
-  const bodyW = SWITCH_BODY_MM.width;
+  // The housing, a pad row's offset to one side, centred on the middle pad.
+  const cx = a.x + px * SWITCH.offset;
+  const cy = a.y + py * SWITCH.offset;
+  // long enough for all three pads, deep enough to cover the holes
+  const p0 = SWITCH.fp.pads[0]!;
+  const bodyL = 2 * SWITCH.pitch + p0.w;
+  const bodyW = SWITCH.offset;
   return {
-    // terminals 1 and 2 behind the break, 3 in front, at exact pitch so 2 and 3 sit on the cut edges
-    leads: [pin(a, -L), pin(a, 0), pin(b, 0)],
+    leads: [pad(a, -L, p0), pad(a, 0, p0), pad(b, 0, p0)],
     body: {
-      x: mid.x - bodyL / 2, y: mid.y - bodyW / 2, w: bodyL, h: bodyW,
-      angle: (Math.atan2(dy, dx) * 180) / Math.PI, cx: mid.x, cy: mid.y,
+      x: cx - bodyL / 2, y: cy - bodyW / 2, w: bodyL, h: bodyW,
+      angle: (Math.atan2(dy, dx) * 180) / Math.PI, cx, cy,
     },
+    // The two mounting holes, on the body's own centre line.
+    holes: SWITCH.fp.holes.map((h) => ({
+      c: { x: cx + ux * h.cx + px * h.cy, y: cy + uy * h.cx + py * h.cy },
+      r: h.r,
+    })),
   };
 }
 
@@ -614,6 +630,11 @@ function partMarks(sh: ResistorShape, bodyFill: string): string[] {
     `<rect x="${fmt(body.x)}" y="${fmt(body.y)}" width="${fmt(body.w)}" ` +
       `height="${fmt(body.h)}" rx="${fmt(body.h * 0.18)}" fill="${bodyFill}" ` +
       `transform="rotate(${fmt(body.angle)} ${fmt(body.cx)} ${fmt(body.cy)})" />`,
+    ...(sh.holes ?? []).map(
+      (h) =>
+        `<circle cx="${fmt(h.c.x)}" cy="${fmt(h.c.y)}" r="${fmt(h.r)}" fill="none" ` +
+        `stroke="${RES_LEAD}" stroke-width="${fmt(h.r * 0.5)}" />`,
+    ),
   ];
 }
 
