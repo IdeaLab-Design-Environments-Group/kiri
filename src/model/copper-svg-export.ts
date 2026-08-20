@@ -9,6 +9,12 @@ const MARGIN = 8; // mm, must match the FKLD SVG export
 /** Tab anchor clearance from pads and terminals, in tape widths. Larger leaves short runs nothing to grip. */
 const PAD_CLEAR = 1.0;
 
+/** Run perimeter in mm per extra tab. Generous, so mostly long runs get a second one. */
+const TAB_EVERY_MM = 60;
+
+/** Max tabs per run, each is a spot joined to the waste. */
+const MAX_TABS_PER_RUN = 2;
+
 /** Carrier frame border width outside the pattern window. */
 const FRAME_BUFFER = 5;
 
@@ -348,6 +354,71 @@ function pointInRing(p: Vec2, ring: Vec2[]): boolean {
   return wind !== 0;
 }
 
+/** Open a ring by `width` at several points, one arc per gap. Overlapping openings merge. */
+export function openAtMany(
+  ring: Vec2[],
+  indices: number[],
+  width: number,
+): { arcs: Vec2[][]; openings: { from: Vec2; to: Vec2 }[] } {
+  const n = ring.length;
+  if (n < 3 || !indices.length) return { arcs: [ring.slice()], openings: [] };
+  const seg: number[] = [];
+  let total = 0;
+  for (let i = 0; i < n; i++) {
+    const a = ring[i]!, b = ring[(i + 1) % n]!;
+    const l = Math.hypot(b.x - a.x, b.y - a.y);
+    seg.push(l);
+    total += l;
+  }
+  if (!(total > 0)) return { arcs: [ring.slice()], openings: [] };
+  const at = (i: number): number => {
+    let acc = 0;
+    for (let k = 0; k < i; k++) acc += seg[k]!;
+    return acc;
+  };
+  const wrap = (v: number): number => ((v % total) + total) % total;
+  const pointAt = (v: number): Vec2 => {
+    let t = wrap(v);
+    for (let i = 0; i < n; i++) {
+      if (t <= seg[i]! || i === n - 1) {
+        const a = ring[i]!, b = ring[(i + 1) % n]!;
+        const f = seg[i]! > 0 ? Math.min(t / seg[i]!, 1) : 0;
+        return { x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f };
+      }
+      t -= seg[i]!;
+    }
+    return ring[0]!;
+  };
+  // cap openings at half the ring, independent of tab count so dropping a tab moves nothing
+  const half = Math.min(width / 2, total / 8);
+  // in caller's order so each tab lands its sides on its own opening points
+  const openings = indices.map((i) => ({
+    from: pointAt(at(i) - half),
+    to: pointAt(at(i) + half),
+  }));
+  const cuts = indices
+    .map((i) => ({ from: wrap(at(i) - half), to: wrap(at(i) + half) }))
+    .sort((a, b) => a.from - b.from);
+
+  const arcs: Vec2[][] = [];
+  for (let k = 0; k < cuts.length; k++) {
+    const start = cuts[k]!.to;
+    const end = cuts[(k + 1) % cuts.length]!.from;
+    const span = wrap(end - start);
+    if (span < 1e-9) continue; // the two openings meet: no copper edge between them to cut
+    // walk along the arc from its start, ring-index order doubles back
+    const between = [];
+    for (let i = 0; i < n; i++) {
+      const d = wrap(at(i) - start);
+      if (d > 1e-9 && d < span) between.push({ d, p: ring[i]! });
+    }
+    between.sort((x, y) => x.d - y.d);
+    const arc: Vec2[] = [pointAt(start), ...between.map((b) => b.p), pointAt(end)];
+    if (arc.length >= 2) arcs.push(arc);
+  }
+  return { arcs, openings };
+}
+
 export function openAround(ring: Vec2[], index: number, width: number): Vec2[] {
   const n = ring.length;
   if (n < 3) return ring.slice();
@@ -657,28 +728,61 @@ export function buildCopperCarrierExport(
   const tabPaths: Vec2[][] = [];
   const quads: Vec2[][] = [];
   /** Built tabs, held until all quads exist since redundancy depends on the rest. */
+  /** Held per ring: two tabs make two arcs of the same ring, emitted once. */
   const held: {
-    ring: Vec2[]; quad: Vec2[]; open: Vec2[]; s1: Vec2[]; s2: Vec2[]; side: Side; q1: Vec2; q2: Vec2;
+    ring: Vec2[];
+    tabs: { index: number; quad: Vec2[]; s1: Vec2[]; s2: Vec2[]; side: Side; q1: Vec2; q2: Vec2 }[];
   }[] = [];
   rings.forEach(({ net, ring }, ri) => {
     if (ring.length < 3) return;
     // only the other net's runs block a tab, same-net runs overlap by design
     const others = rings.filter((r, i) => i !== ri && r.net !== net).map((r) => r.ring);
-    const choice = pickTab(ring, others, win, tape, avoid);
-    if (!choice) return;
+    // tabs this run earns by perimeter, kept modest since each is snipped by hand
+    let perimeter = 0;
+    for (let i = 0; i < ring.length; i++) {
+      const a = ring[i]!, b = ring[(i + 1) % ring.length]!;
+      perimeter += Math.hypot(b.x - a.x, b.y - a.y);
+    }
+    const want = Math.max(1, Math.min(MAX_TABS_PER_RUN, 1 + Math.floor(perimeter / TAB_EVERY_MM)));
+
+    // add placed tabs to the avoid list so the next lands elsewhere
+    const picks: { index: number; side: Side; path: Vec2[] }[] = [];
+    const taken = [...avoid];
+    for (let t = 0; t < want; t++) {
+      const choice = pickTab(ring, others, win, tape, taken);
+      if (!choice) break;
+      // first tab is taken as is, extras only if clean
+      if (t > 0 && (!choice.clear || choice.onComponent || choice.overComponent)) break;
+      if (!choice.clear) crossingTabs++;
+      if (choice.onComponent) padTabs++;
+      if (choice.overComponent) componentTabs++;
+      tabPaths.push(choice.path);
+      taken.push(ring[choice.index]!);
+      picks.push({ index: choice.index, side: choice.side, path: choice.path });
+    }
+    if (!picks.length) return;
+
+    // cut all openings at once and land each tab on its own points
+    const { openings } = openAtMany(ring, picks.map((p) => p.index), tape);
+    const mine: { index: number; quad: Vec2[]; s1: Vec2[]; s2: Vec2[]; side: Side; q1: Vec2; q2: Vec2 }[] = [];
+    picks.forEach((p, k) => buildTab(p, openings[k] ?? null, mine));
+    held.push({ ring, tabs: mine });
+    tabs += mine.length;
+  });
+
+  /** One tab's sides, from its opening out to the wall. */
+  function buildTab(
+    choice: { index: number; side: Side; path: Vec2[] },
+    opening: { from: Vec2; to: Vec2 } | null,
+    into: { index: number; quad: Vec2[]; s1: Vec2[]; s2: Vec2[]; side: Side; q1: Vec2; q2: Vec2 }[],
+  ): void {
     const { index, side } = choice;
-    if (!choice.clear) crossingTabs++;
-    if (choice.onComponent) padTabs++;
-    if (choice.overComponent) componentTabs++;
-    tabPaths.push(choice.path);
-    // Open the ring across the tab's footprint, and no more.
-    const open = openAround(ring, index, tape);
     // tab sides are the centreline offset both ways, so bent tabs keep their width
     const s1 = offsetSide(choice.path, choice.path.map(() => tape / 2));
     const s2 = offsetSide(choice.path, choice.path.map(() => -tape / 2));
     // land tab sides exactly on the outline's ends so the cut stays continuous
-    if (open.length >= 2) {
-      const a = open[0]!, b = open[open.length - 1]!;
+    if (opening) {
+      const a = opening.to, b = opening.from;
       const gap = (p: Vec2, q: Vec2): number => Math.hypot(p.x - q.x, p.y - q.y);
       const straight = gap(s1[0]!, a) + gap(s2[0]!, b) <= gap(s1[0]!, b) + gap(s2[0]!, a);
       s1[0] = straight ? a : b;
@@ -688,32 +792,43 @@ export function buildCopperCarrierExport(
     const q2 = onWindow(s2[s2.length - 1]!, side, win);
     s1[s1.length - 1] = q1;
     s2[s2.length - 1] = q2;
-    // clip against other runs and tab quads
     const quad = [...s1, ...s2.slice().reverse()];
     quads.push(quad);
-    held.push({ ring, quad, open, s1, s2, side, q1, q2 });
-    tabs++;
-  });
+    into.push({ index, quad, s1, s2, side, q1, q2 });
+  }
+    // clip against other runs and tab quads
 
   // Every piece of copper inside the window: the runs and the tabs holding them.
   const solid = [...rings.map((r) => r.ring), ...quads];
 
   // a tab buried in same-net copper clips away, so leave its ring unopened or the run comes free
   for (const h of held) {
-    const sides = [h.s1, h.s2].map((pts) => clipOutside({ pts, closed: false, self: [h.ring, h.quad] }, solid));
-    if (sides.every((f) => f.length === 0)) {
-      cuts.push({ pts: h.ring, closed: true, self: [h.ring, h.quad] });
+    // keep tabs that survive clipping, a buried one must not open the ring
+    const live = h.tabs.filter((t) => {
+      const sides = [t.s1, t.s2].map((pts) =>
+        clipOutside({ pts, closed: false, self: [h.ring, t.quad] }, solid),
+      );
+      return !sides.every((f) => f.length === 0);
+    });
+    if (!live.length) {
+      cuts.push({ pts: h.ring, closed: true, self: [h.ring, ...h.tabs.map((t) => t.quad)] });
       continue;
     }
-    // skip the ring and quad this side bounds, they'd delete it
-    cuts.push(
-      { pts: h.s1, closed: false, self: [h.ring, h.quad] },
-      { pts: h.s2, closed: false, self: [h.ring, h.quad] },
-    );
-    if (h.open.length >= 2) cuts.push({ pts: h.open, closed: false, self: [h.ring, h.quad] });
-    // break the window edge across the tab or it gets cut off the frame
-    const [from, to] = alongSide(h.side, h.q1, h.q2);
-    gaps.push({ side: h.side, from, to });
+    for (const t of live) {
+      // skip the ring and quad this side bounds, they'd delete it
+      cuts.push(
+        { pts: t.s1, closed: false, self: [h.ring, t.quad] },
+        { pts: t.s2, closed: false, self: [h.ring, t.quad] },
+      );
+      // break the window edge across the tab or it gets cut off the frame
+      const [from, to] = alongSide(t.side, t.q1, t.q2);
+      gaps.push({ side: t.side, from, to });
+    }
+    // open the ring once for all its live tabs
+    const selves = [h.ring, ...live.map((t) => t.quad)];
+    for (const arc of openAtMany(h.ring, live.map((t) => t.index), tape).arcs) {
+      if (arc.length >= 2) cuts.push({ pts: arc, closed: false, self: selves });
+    }
   }
 
   // The window edge, cut in the spans between tabs.

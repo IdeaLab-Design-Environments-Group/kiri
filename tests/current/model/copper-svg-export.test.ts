@@ -195,7 +195,11 @@ describe("model/copper-svg-export", () => {
       const { fold, traces, tapeW, pads } = planned("church.fkld");
       const out = buildCopperCarrierExport(fold, traces, tapeW, "k", [], undefined, undefined, pads);
       expect(out.counts.traces).toBeGreaterThan(0);
-      expect(out.counts.tabs).toBe(out.counts.traces); // one tab each, nothing left loose
+      // at least one tab per run, long runs get a second so they can't swing
+      expect(out.counts.tabs).toBeGreaterThanOrEqual(out.counts.traces);
+      expect(out.counts.tabs).toBeLessThanOrEqual(out.counts.traces * 2);
+      // and long runs do get a second tab
+      expect(out.counts.tabs).toBeGreaterThan(out.counts.traces);
       const { T } = sheetFrame(fold);
       const area = (r: Vec2[]): number => {
         let a = 0;
