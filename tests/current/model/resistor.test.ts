@@ -146,7 +146,9 @@ describe("model/resistor", () => {
     const carrier = buildCopperCarrierExport(
       fold, r.traces, tapeW, "k", [], undefined, undefined, r.pads, r.resistors,
     );
-    const cut = carrier.svg.slice(carrier.svg.indexOf('<g id="carrier"'));
+    // carrier group only, the parts annotation is drawn on top of it
+    const from = carrier.svg.indexOf('<g id="carrier"');
+    const cut = carrier.svg.slice(from, carrier.svg.indexOf("</g>", from));
     expect(cut).not.toContain("#8b93a1");
     expect(cut).not.toContain("#111111");
   });
