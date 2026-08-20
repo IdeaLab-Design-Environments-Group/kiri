@@ -422,7 +422,8 @@ export function resistorShape(a: Vec2, b: Vec2, tape: number): ResistorShape | n
   const over = tape * 0.5;               // how far each contact reaches back onto the tape
   const half = tape * 0.5;               // full tape width across
   const bodyW = tape * 0.75;             // a quarter-watt body is about 2.4mm across 3.25mm tape
-  const bodyL = L * 0.8;
+  // body spans the break and laps onto each contact
+  const bodyL = L + over * 0.5;
   const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
   // contact lies across the tape at each cut end
   const contact = (p: Vec2, dir: number): { a: Vec2; b: Vec2; width: number } => {
