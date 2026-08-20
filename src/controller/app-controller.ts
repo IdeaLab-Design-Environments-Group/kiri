@@ -106,6 +106,8 @@ export class AppController {
     // Electronics: place LEDs and battery on any shown flat pattern. No auto-router, nothing pushed back
     this.electronics.setEnabled(!!simObject);
     this.electronics.setPattern(simObject);
+    // the sim gap is the build's only gap, Electronics re-derives tiles and gaps from it
+    this.electronics.setTileGap(state.simTileGap);
     this.sim.setTraces(this.tracesForSim(simObject));
   }
 
@@ -116,11 +118,13 @@ export class AppController {
 
   /** Planned copper pinned to the mesh for the sim, routed here since the modal may never open */
   private tracesForSim(fold: FoldFile | null): AnchoredMesh[] {
-    const circuit = this.store.getState().circuit ?? EMPTY_CIRCUIT;
+    const { circuit: stored, simTileGap } = this.store.getState();
+    const circuit = stored ?? EMPTY_CIRCUIT;
     if (!fold || (!circuit.leds.length && !circuit.battery)) return [];
     try {
       const faces = flatFaces(fold);
-      const gaps = gapGraph(fold, faces).gaps;
+      // same gap as Electronics and the printed tiles, so legs land on the pads
+      const gaps = gapGraph(fold, faces, simTileGap).gaps;
       const sheetMm = this.exporter.printSizeMm();
       const routed = planRoutes(faces, gaps, circuit, sheetMm);
       const tapeW = tapeWidthFor(faces, sheetMm);
