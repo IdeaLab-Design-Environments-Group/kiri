@@ -778,6 +778,12 @@ export class ElectronicsModal {
     if (out.crossingTabs > 0) {
       msg += ` — warning: ${out.crossingTabs} tab${out.crossingTabs === 1 ? "" : "s"} cross another trace`;
     }
+    if (out.unclosedCuts > 0) {
+      // unclosed carrier edges are cut as plain lines and import as line art, so warn
+      msg +=
+        ` — ${out.unclosedCuts} cut${out.unclosedCuts === 1 ? "" : "s"} could not be closed into a shape` +
+        ` and ${out.unclosedCuts === 1 ? "is" : "are"} drawn as ${out.unclosedCuts === 1 ? "a line" : "lines"}`;
+    }
     if (out.tooNarrow) msg += " — too narrow to cut; scale the pattern up before cutting";
     this.statusEl.textContent = msg;
   }

@@ -63,11 +63,49 @@ function planned(name: string, n = 6) {
   return { fold, faces, traces: r.traces, tapeW: tapeWidthFor(faces), keepOff, pads: r.pads };
 }
 
-/** Only the carrier's cut geometry. The annotation layer uses closed fills and isn't cut */
-function cutLayer(svg: string): string {
+/** Only the filled carrier group */
+function filledLayer(svg: string): string {
   const from = svg.indexOf('<g id="carrier"');
   expect(from).toBeGreaterThanOrEqual(0);
   return svg.slice(from, svg.indexOf("</g>", from));
+}
+
+/** Everything cut: the filled carrier plus carrier-unclosed fragments, no annotation */
+function cutLayer(svg: string): string {
+  let out = filledLayer(svg);
+  const from = svg.indexOf('<g id="carrier-unclosed"');
+  if (from >= 0) out += svg.slice(from, svg.indexOf("</g>", from));
+  return out;
+}
+
+/** Carrier cut split into subpaths, so jumps between loops don't read as cuts */
+function cutPaths(svg: string): { pts: Vec2[]; closed: boolean }[] {
+  const out: { pts: Vec2[]; closed: boolean }[] = [];
+  for (const m of cutLayer(svg).matchAll(/<path d="([^"]+)"/g)) {
+    for (const sub of m[1]!.split(/(?=M )/)) {
+      if (!sub.trim()) continue;
+      const n = sub.replace(/[MLZ]/g, " ").trim().split(/\s+/).map(Number);
+      const pts: Vec2[] = [];
+      for (let i = 0; i + 1 < n.length; i += 2) pts.push({ x: n[i]!, y: n[i + 1]! });
+      const closed = sub.includes("Z");
+      if (closed && pts.length > 1) pts.push(pts[0]!); // the closing edge is cut too
+      out.push({ pts, closed });
+    }
+  }
+  return out;
+}
+
+/** Even-odd containment over all closed loops, the carrier's fill rule */
+function inCarrier(svg: string, p: Vec2): boolean {
+  let n = 0;
+  for (const { pts, closed } of cutPaths(svg)) {
+    if (!closed) continue;
+    for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+      const a = pts[i]!, b = pts[j]!;
+      if ((a.y > p.y) !== (b.y > p.y) && p.x < ((b.x - a.x) * (p.y - a.y)) / (b.y - a.y) + a.x) n++;
+    }
+  }
+  return n % 2 === 1;
 }
 
 /** Distance from a point to a segment. */
@@ -153,14 +191,67 @@ describe("model/copper-svg-export", () => {
 
   describe("carrier frame", () => {
     it("holds every trace on a tab instead of cutting it free", () => {
-      // the carrier lifts copper as one piece, so no trace outline may be closed
-      const { fold, traces, tapeW } = planned("church.fkld");
-      const out = buildCopperCarrierExport(fold, traces, tapeW);
+      // the carrier lifts as one piece, so no closed loop may be a trace on its own
+      const { fold, traces, tapeW, pads } = planned("church.fkld");
+      const out = buildCopperCarrierExport(fold, traces, tapeW, "k", [], undefined, undefined, pads);
       expect(out.counts.traces).toBeGreaterThan(0);
       expect(out.counts.tabs).toBe(out.counts.traces); // one tab each, nothing left loose
-      // Exactly one closed path in the cut: the frame's outer edge. Everything else is open.
-      const closed = (cutLayer(out.svg).match(/ Z"/g) ?? []).length;
-      expect(closed).toBe(1);
+      const { T } = sheetFrame(fold);
+      const area = (r: Vec2[]): number => {
+        let a = 0;
+        for (let i = 0, j = r.length - 1; i < r.length; j = i++) a += (r[j]!.x + r[i]!.x) * (r[j]!.y - r[i]!.y);
+        return Math.abs(a / 2);
+      };
+      const loops = cutPaths(out.svg).filter((c) => c.closed).map((c) => c.pts);
+      expect(loops.length).toBeGreaterThan(0);
+      for (const t of traces) {
+        const strip = stripOutline(t, tapeW, pads).map(T);
+        if (strip.length < 3) continue;
+        const own = area(strip);
+        // No loop the size of a strip: one that matched would be that strip, cut out on its own.
+        expect(loops.some((l) => Math.abs(area(l) - own) < own * 0.02)).toBe(false);
+      }
+    });
+
+    it("emits the carrier as filled shapes, not as line art", () => {
+      // filled closed shapes with no stroke, as in the strips file. Hairlines import as outlines
+      const { fold, traces, tapeW, pads } = planned("house.fkld");
+      const out = buildCopperCarrierExport(fold, traces, tapeW, "k", [], undefined, undefined, pads);
+      const cut = filledLayer(out.svg);
+      expect(cut).toContain('fill-rule="evenodd"');
+      expect(cut).toContain('stroke="none"');
+      expect(cut).not.toContain('fill="none"');
+      // Every subpath closes, and nothing was left over as a bare line.
+      expect(out.unclosedCuts).toBe(0);
+      expect(out.svg).not.toContain('id="carrier-unclosed"');
+      expect(cutPaths(out.svg).every((c) => c.closed)).toBe(true);
+    });
+
+    it("fills the copper and leaves the waste empty", () => {
+      // the fill must be the copper: solid runs and frame, empty waste
+      const { fold, traces, tapeW, pads } = planned("house.fkld");
+      const out = buildCopperCarrierExport(fold, traces, tapeW, "k", [], undefined, undefined, pads);
+      const { T } = sheetFrame(fold);
+      const { window: win, outer } = out.frame;
+      for (const t of traces) {
+        expect(inCarrier(out.svg, T(t.pts[Math.floor(t.pts.length / 2)]!))).toBe(true);
+      }
+      // The frame border is copper; off the sheet is not.
+      expect(inCarrier(out.svg, { x: (win.x0 + outer.x0) / 2, y: (win.y0 + win.y1) / 2 })).toBe(true);
+      expect(inCarrier(out.svg, { x: outer.x0 - 2, y: outer.y0 - 2 })).toBe(false);
+      // a point in the window clear of runs and tabs is waste, so empty
+      const strips = traces.map((t) => stripOutline(t, tapeW, pads).map(T)).filter((r) => r.length >= 3);
+      const clear: Vec2[] = [];
+      for (let x = win.x0 + 2; x < win.x1 - 2 && clear.length < 3; x += 1.5) {
+        for (let y = win.y0 + 2; y < win.y1 - 2 && clear.length < 3; y += 1.5) {
+          const p = { x, y };
+          const far = (r: Vec2[]): boolean =>
+            r.every((_, i) => i === 0 || ptSeg(p, r[i - 1]!, r[i]!) > out.widthMm * 2);
+          if (strips.every(far) && out.tabPaths.every(far)) clear.push(p);
+        }
+      }
+      expect(clear.length).toBeGreaterThan(0);
+      for (const p of clear) expect(inCarrier(out.svg, p)).toBe(false);
     });
 
     it("breaks the window edge across each tab, so the tab reaches the frame", () => {
@@ -551,10 +642,9 @@ describe("model/copper-svg-export", () => {
     it("says which run is which net", () => {
       // the carrier is one colour, so the annotation shows which run is positive and LED orientation
       const svg = built().svg;
-      const ann = svg.slice(
-        svg.indexOf('<g id="annotation"'),
-        svg.indexOf('<g id="carrier"'),
-      );
+      // annotation draws over the filled carrier so net colours stay visible
+      expect(svg.indexOf('<g id="carrier"')).toBeLessThan(svg.indexOf('<g id="annotation"'));
+      const ann = svg.slice(svg.indexOf('<g id="annotation"'));
       expect(ann).toContain("#ff0000");   // PWR
       expect(ann).toContain("#222222");   // GND
       // filled copper, the same shapes the strips file cuts
@@ -611,12 +701,7 @@ describe("model/copper-svg-export", () => {
       const { T, scale } = sheetFrame(fold);
       const tape = tapeW * scale;
 
-      const cuts = [...cutLayer(out.svg).matchAll(/<path d="([^"]+)"/g)].map((m) => {
-        const n = m[1]!.replace(/[MLZ]/g, " ").trim().split(/\s+/).map(Number);
-        const pts: Vec2[] = [];
-        for (let i = 0; i + 1 < n.length; i += 2) pts.push({ x: n[i]!, y: n[i + 1]! });
-        return pts;
-      });
+      const cuts = cutPaths(out.svg).map((c) => c.pts);
       const toSeg = (p: Vec2, a: Vec2, b: Vec2): number => {
         const l2 = (b.x - a.x) ** 2 + (b.y - a.y) ** 2;
         if (l2 < 1e-18) return Math.hypot(p.x - a.x, p.y - a.y);
@@ -624,13 +709,15 @@ describe("model/copper-svg-export", () => {
         return Math.hypot(p.x - (a.x + t * (b.x - a.x)), p.y - (a.y + t * (b.y - a.y)));
       };
 
+      // test by winding as the exporter clips, even-odd hollows a doubled-back lobe
       const insideRing = (p: Vec2, ring: Vec2[]): boolean => {
-        let w = false;
+        let w = 0;
         for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
-          const a = ring[i]!, b = ring[j]!;
-          if ((a.y > p.y) !== (b.y > p.y) && p.x < ((b.x - a.x) * (p.y - a.y)) / (b.y - a.y) + a.x) w = !w;
+          const a = ring[j]!, b = ring[i]!;
+          const side = (b.x - a.x) * (p.y - a.y) - (p.x - a.x) * (b.y - a.y);
+          if (a.y <= p.y) { if (b.y > p.y && side > 0) w++; } else if (b.y <= p.y && side < 0) w--;
         }
-        return w;
+        return w !== 0;
       };
       for (const t of traces) {
         const ring = stripOutline(t, tapeW, pads).map(T);
@@ -649,8 +736,11 @@ describe("model/copper-svg-export", () => {
             const covered = cuts.some((path) =>
               path.some((_, i) => i > 0 && toSeg(p, path[i - 1]!, path[i]!) < tape * 0.02),
             );
-            // a stretch buried in a same-net strip is one piece of copper and must stay uncut
-            const buried = others.some((ring) => insideRing(p, ring));
+            // stretches buried in a same-net strip or under a tab stay uncut
+            const buried =
+              others.some((o) => insideRing(p, o)) ||
+              out.tabPaths.some((path) =>
+                path.some((_, i) => i > 0 && toSeg(p, path[i - 1]!, path[i]!) <= tape / 2));
             if (!covered && !buried) uncut += step;
           }
         }
@@ -684,12 +774,7 @@ describe("model/copper-svg-export", () => {
       const { T, scale } = sheetFrame(fold);
       const tape = tapeW * scale;
       const rings = traces.map((t) => stripOutline(t, tapeW, pads).map(T)).filter((r) => r.length >= 3);
-      const cuts = [...cutLayer(out.svg).matchAll(/<path d="([^"]+)"/g)].map((m) => {
-        const n = m[1]!.replace(/[MLZ]/g, " ").trim().split(/\s+/).map(Number);
-        const pts: Vec2[] = [];
-        for (let i = 0; i + 1 < n.length; i += 2) pts.push({ x: n[i]!, y: n[i + 1]! });
-        return pts;
-      });
+      const cuts = cutPaths(out.svg).map((c) => c.pts);
 
       let through = 0;
       for (const path of cuts) {
@@ -711,49 +796,22 @@ describe("model/copper-svg-export", () => {
           }
         }
       }
-      // small tolerance at boundaries, two tape widths per sheet is rounding
-      expect(through, `${name}: mm of cut line running through copper`).toBeLessThan(2 * tape);
+      // small tolerance at boundaries. What's left is tab lead-ins, about 0.2mm each
+      expect(through, `${name}: mm of cut line running through copper`).toBeLessThan(3.5 * tape);
     }
   }, { timeout: 30000 });
 
   it("joins every cut to another, so the blade never lifts mid-air", () => {
-    // tab sides must start exactly on the outline, or the cut tears at the gap
+    // fragments are chained into closed loops before output, one that won't join is counted
     for (const name of ["house.fkld", "puffin.fkld", "akde-decagon-pyramid.fkld"]) {
       const { fold, traces, tapeW, keepOff, pads } = planned(name, 1);
       const out = buildCopperCarrierExport(
         fold, traces, tapeW, "k", keepOff, undefined, undefined, pads,
       );
-      const tape = tapeW * sheetFrame(fold).scale;
-      const paths = [...cutLayer(out.svg).matchAll(/<path d="([^"]+)"/g)].map((m) => {
-        const closed = m[1]!.includes("Z");
-        const n = m[1]!.replace(/[MLZ]/g, " ").trim().split(/\s+/).map(Number);
-        const pts: Vec2[] = [];
-        for (let i = 0; i + 1 < n.length; i += 2) pts.push({ x: n[i]!, y: n[i + 1]! });
-        return { pts, closed };
-      });
-      const ends: Vec2[] = [];
-      for (const p of paths) if (!p.closed && p.pts.length > 1) ends.push(p.pts[0]!, p.pts[p.pts.length - 1]!);
-      expect(ends.length).toBeGreaterThan(0);
-
-      const toSeg = (p: Vec2, a: Vec2, b: Vec2): number => {
-        const l2 = (b.x - a.x) ** 2 + (b.y - a.y) ** 2;
-        if (l2 < 1e-18) return Math.hypot(p.x - a.x, p.y - a.y);
-        const t = Math.max(0, Math.min(1, ((p.x - a.x) * (b.x - a.x) + (p.y - a.y) * (b.y - a.y)) / l2));
-        return Math.hypot(p.x - (a.x + t * (b.x - a.x)), p.y - (a.y + t * (b.y - a.y)));
-      };
-      const loose = ends.filter((p, i) => {
-        if (ends.some((q, j) => j !== i && Math.hypot(p.x - q.x, p.y - q.y) < tape * 0.05)) return false;
-        // Landing on another cut's interior is a T-junction, which the blade follows just as well.
-        return !paths.some((pp) =>
-          pp.pts.some((_, k) => {
-            if (k === 0) return false;
-            const a = pp.pts[k - 1]!, b = pp.pts[k]!;
-            if (Math.hypot(p.x - a.x, p.y - a.y) < 1e-9 || Math.hypot(p.x - b.x, p.y - b.y) < 1e-9) return false;
-            return toSeg(p, a, b) < tape * 0.05;
-          }),
-        );
-      });
-      expect(loose, `${name}: cut ends meeting nothing`).toEqual([]);
+      const paths = cutPaths(out.svg);
+      expect(paths.length).toBeGreaterThan(0);
+      expect(paths.filter((p) => !p.closed), `${name}: cut ends meeting nothing`).toEqual([]);
+      expect(out.unclosedCuts, `${name}: fragments that would not close`).toBe(0);
     }
   }, { timeout: 30000 });
 

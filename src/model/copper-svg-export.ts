@@ -14,6 +14,7 @@ const FRAME_BUFFER = 5;
 
 
 
+
 /** Axes to flip the cut on. Tape laid face down reverses the pattern, which axis depends on the mat. */
 export interface Mirror {
   /** Flip left-right across the sheet's vertical centreline. */
@@ -34,6 +35,8 @@ export function mirrorPoint(p: Vec2, w: number, h: number, m: Mirror): Vec2 {
 const MIN_CUTTABLE_MM = 3;
 
 /** Cut colours, one per net so the cutter treats each as a layer. */
+/** Carrier fill is copper colour, nets are drawn over it. */
+const CARRIER_FILL = "#b87333";
 const PWR_FILL = "#ff0000";
 const GND_FILL = "#222222";
 
@@ -234,32 +237,24 @@ function offsetSide(pts: Vec2[], offs: number[]): Vec2[] {
 
 /** Open a closed ring by `width` centred on ring[index], measured along the ring. */
 /**
- * Split a cut into the parts outside all copper. Same-net runs overlap at junctions, and a full
- * outline would cut through the other strip. `skin` keeps a strip's own boundary counted as outside.
+ * Split a cut into the parts outside all copper. `self` rings are skipped by identity, since a
+ * tolerance leaves gaps that stitchLoops can't close. Sub-spans are classified by midpoint.
  */
 function clipOutside(
-  cut: { pts: Vec2[]; closed: boolean },
+  cut: { pts: Vec2[]; closed: boolean; self?: Vec2[][] },
   solids: Vec2[][],
-  skin: number,
-): string[] {
+): { pts: Vec2[]; closed: boolean }[] {
   const pts = cut.closed ? [...cut.pts, cut.pts[0]!] : cut.pts;
   if (pts.length < 2) return [];
 
   const buried = (p: Vec2): boolean =>
-    solids.some((ring) => {
-      if (!pointInRing(p, ring)) return false;
-      // On the boundary of the strip it belongs to, not inside it.
-      for (let i = 0; i < ring.length; i++) {
-        if (ptSegDist(p, ring[i]!, ring[(i + 1) % ring.length]!) < skin) return false;
-      }
-      return true;
-    });
+    solids.some((ring) => !cut.self?.includes(ring) && pointInRing(p, ring));
 
-  const out: string[] = [];
+  const out: { pts: Vec2[]; closed: boolean }[] = [];
   let run: Vec2[] = [];
   let clipped = false;
   const flush = (): void => {
-    if (run.length >= 2) out.push(openPath(run));
+    if (run.length >= 2) out.push({ pts: run, closed: false });
     run = [];
   };
   for (let i = 1; i < pts.length; i++) {
@@ -282,9 +277,46 @@ function clipOutside(
     }
   }
   // an unclipped closed cut stays closed, so the frame's outer edge isn't reopened
-  if (cut.closed && !clipped) return [ringPath(cut.pts)];
+  if (cut.closed && !clipped) return [{ pts: cut.pts, closed: true }];
   flush();
   return out;
+}
+
+/** Join carrier cut fragments into closed loops for filling, leftovers come back as open */
+function stitchLoops(frags: Vec2[][], tol: number): { loops: Vec2[][]; open: Vec2[][] } {
+  const items = frags.map(dedupe).filter((f) => f.length >= 2);
+  const used = items.map(() => false);
+  const loops: Vec2[][] = [];
+  const open: Vec2[][] = [];
+  const near = (a: Vec2, b: Vec2): boolean => Math.hypot(a.x - b.x, a.y - b.y) <= tol;
+
+  for (let i = 0; i < items.length; i++) {
+    if (used[i]) continue;
+    used[i] = true;
+    let chain = items[i]!.slice();
+    for (let grew = true; grew; ) {
+      grew = false;
+      if (chain.length > 2 && near(chain[0]!, chain[chain.length - 1]!)) break;
+      const head = chain[0]!, tail = chain[chain.length - 1]!;
+      for (let j = 0; j < items.length; j++) {
+        if (used[j]) continue;
+        const f = items[j]!;
+        const a = f[0]!, b = f[f.length - 1]!;
+        // Four ways a fragment can extend the chain: onto either end, either way round.
+        if (near(tail, a)) chain = chain.concat(f.slice(1));
+        else if (near(tail, b)) chain = chain.concat(f.slice(0, -1).reverse());
+        else if (near(head, b)) chain = f.slice(0, -1).concat(chain);
+        else if (near(head, a)) chain = f.slice(1).reverse().concat(chain);
+        else continue;
+        used[j] = true;
+        grew = true;
+        break;
+      }
+    }
+    if (chain.length > 3 && near(chain[0]!, chain[chain.length - 1]!)) loops.push(dedupe(chain.slice(0, -1)));
+    else open.push(chain);
+  }
+  return { loops, open };
 }
 
 /** Fractions along ab where it crosses any solid's edge. */
@@ -303,14 +335,17 @@ function crossingsAlong(a: Vec2, b: Vec2, solids: Vec2[][]): number[] {
   return ts;
 }
 
-/** Even-odd containment. */
+/** Winding-number containment, so self-crossing runs count their overlap lobes as copper. */
 function pointInRing(p: Vec2, ring: Vec2[]): boolean {
-  let win = false;
+  let wind = 0;
   for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
-    const a = ring[i]!, b = ring[j]!;
-    if ((a.y > p.y) !== (b.y > p.y) && p.x < ((b.x - a.x) * (p.y - a.y)) / (b.y - a.y) + a.x) win = !win;
+    const a = ring[j]!, b = ring[i]!;
+    const side = (b.x - a.x) * (p.y - a.y) - (p.x - a.x) * (b.y - a.y);
+    if (a.y <= p.y) {
+      if (b.y > p.y && side > 0) wind++;
+    } else if (b.y <= p.y && side < 0) wind--;
   }
-  return win;
+  return wind !== 0;
 }
 
 export function openAround(ring: Vec2[], index: number, width: number): Vec2[] {
@@ -385,7 +420,7 @@ function unit(a: Vec2): Vec2 {
   return l < 1e-12 ? { x: 1, y: 0 } : { x: a.x / l, y: a.y / l };
 }
 
-/** Carrier annotation under the cuts: runs filled per net at cut width only (pad marks blobbed). Not cut. */
+/** Carrier annotation over the solid carrier: runs filled per net at cut width only. Not cut. */
 function annotationLayer(
   traces: Trace2D[],
   pads: { pwr: Vec2; gnd: Vec2 }[],
@@ -560,13 +595,18 @@ export interface CopperCarrierExport {
   componentTabs: number;
   /** Tab centrelines in sheet coords, for the preview. */
   tabPaths: Vec2[][];
+  /** Fragments that didn't close into a loop. Should be zero, they cut but bound nothing. */
+  unclosedCuts: number;
   /** Frame window and outer edge in sheet coords. */
   frame: { window: Win; outer: Win };
   widthMm: number;
   tooNarrow: boolean;
 }
 
-/** Carrier cut file: one copper frame with every trace tabbed to it, outlines open at tabs. */
+/**
+ * Carrier cut file: one copper piece with a frame and every trace tabbed to it. Fragments are
+ * stitched into an outer rectangle and one inner loop, filled evenodd, so no trace comes free alone.
+ */
 export function buildCopperCarrierExport(
   fold: FoldFile,
   traces: Trace2D[],
@@ -591,7 +631,7 @@ export function buildCopperCarrierExport(
   const runs = traces.filter((t) => t.pts.length >= 2);
 
   // geometry first, cuts are clipped against the copper before writing
-  const cuts: { pts: Vec2[]; closed: boolean }[] = [];
+  const cuts: { pts: Vec2[]; closed: boolean; self?: Vec2[][] }[] = [];
   // The frame's outer edge: a plain closed rectangle, cut all the way round.
   const ox0 = win.x0 - FRAME_BUFFER, oy0 = win.y0 - FRAME_BUFFER;
   const ox1 = win.x1 + FRAME_BUFFER, oy1 = win.y1 + FRAME_BUFFER;
@@ -615,6 +655,11 @@ export function buildCopperCarrierExport(
   let padTabs = 0;
   let componentTabs = 0;
   const tabPaths: Vec2[][] = [];
+  const quads: Vec2[][] = [];
+  /** Built tabs, held until all quads exist since redundancy depends on the rest. */
+  const held: {
+    ring: Vec2[]; quad: Vec2[]; open: Vec2[]; s1: Vec2[]; s2: Vec2[]; side: Side; q1: Vec2; q2: Vec2;
+  }[] = [];
   rings.forEach(({ net, ring }, ri) => {
     if (ring.length < 3) return;
     // only the other net's runs block a tab, same-net runs overlap by design
@@ -628,7 +673,6 @@ export function buildCopperCarrierExport(
     tabPaths.push(choice.path);
     // Open the ring across the tab's footprint, and no more.
     const open = openAround(ring, index, tape);
-    if (open.length >= 2) cuts.push({ pts: open, closed: false });
     // tab sides are the centreline offset both ways, so bent tabs keep their width
     const s1 = offsetSide(choice.path, choice.path.map(() => tape / 2));
     const s2 = offsetSide(choice.path, choice.path.map(() => -tape / 2));
@@ -644,12 +688,33 @@ export function buildCopperCarrierExport(
     const q2 = onWindow(s2[s2.length - 1]!, side, win);
     s1[s1.length - 1] = q1;
     s2[s2.length - 1] = q2;
-    cuts.push({ pts: s1, closed: false }, { pts: s2, closed: false });
-    // break the window edge across the tab or it gets cut off the frame
-    const [from, to] = alongSide(side, q1, q2);
-    gaps.push({ side, from, to });
+    // clip against other runs and tab quads
+    const quad = [...s1, ...s2.slice().reverse()];
+    quads.push(quad);
+    held.push({ ring, quad, open, s1, s2, side, q1, q2 });
     tabs++;
   });
+
+  // Every piece of copper inside the window: the runs and the tabs holding them.
+  const solid = [...rings.map((r) => r.ring), ...quads];
+
+  // a tab buried in same-net copper clips away, so leave its ring unopened or the run comes free
+  for (const h of held) {
+    const sides = [h.s1, h.s2].map((pts) => clipOutside({ pts, closed: false, self: [h.ring, h.quad] }, solid));
+    if (sides.every((f) => f.length === 0)) {
+      cuts.push({ pts: h.ring, closed: true, self: [h.ring, h.quad] });
+      continue;
+    }
+    // skip the ring and quad this side bounds, they'd delete it
+    cuts.push(
+      { pts: h.s1, closed: false, self: [h.ring, h.quad] },
+      { pts: h.s2, closed: false, self: [h.ring, h.quad] },
+    );
+    if (h.open.length >= 2) cuts.push({ pts: h.open, closed: false, self: [h.ring, h.quad] });
+    // break the window edge across the tab or it gets cut off the frame
+    const [from, to] = alongSide(h.side, h.q1, h.q2);
+    gaps.push({ side: h.side, from, to });
+  }
 
   // The window edge, cut in the spans between tabs.
   for (const side of SIDES) {
@@ -659,14 +724,27 @@ export function buildCopperCarrierExport(
   }
 
   // drop cut buried in copper, so overlapping same-net runs get one outer boundary
-  const solid = rings.map((r) => r.ring);
-  const drawn = cuts.flatMap((c) => clipOutside(c, solid, tape * 0.05));
+  const drawn = cuts.flatMap((c) => clipOutside(c, solid));
+
+  // stitch fragments into outer rectangle and inner loop, filled evenodd as solid copper
+  const preClosed = drawn.filter((d) => d.closed).map((d) => d.pts);
+  // tight pass, then 0.1 tape width for near-tangent grazes. Wider gaps stay open and counted
+  const tight = stitchLoops(drawn.filter((d) => !d.closed).map((d) => d.pts), 1e-6);
+  const closing = stitchLoops(tight.open, tape * 0.1);
+  const stitched = { loops: [...tight.loops, ...closing.loops], open: closing.open };
+  const loops = [...preClosed, ...stitched.loops];
   const cutLayer =
-    `  <g id="carrier" fill="none" stroke="#000000" stroke-width="0.25">\n    ` +
-    drawn.map((d) => `<path d="${d}" />`).join("\n    ") +
-    `\n  </g>`;
-  // annotation underneath so the black cut lines stay visible
-  const body = annotationLayer(traces, pads, resistors, switches, tapeW, scale, T, partMm) + cutLayer;
+    `  <g id="carrier" fill="${CARRIER_FILL}" stroke="none" fill-rule="evenodd">\n    ` +
+    `<path d="${loops.map(ringPath).join(" ")}" />` +
+    `\n  </g>` +
+    // unclosed cuts still drawn as lines and counted
+    (stitched.open.length
+      ? `\n  <g id="carrier-unclosed" fill="none" stroke="#000000" stroke-width="0.25">\n    ` +
+        stitched.open.map((o) => `<path d="${openPath(o)}" />`).join("\n    ") +
+        `\n  </g>`
+      : "");
+  // annotation over the filled carrier so it isn't buried
+  const body = cutLayer + "\n" + annotationLayer(traces, pads, resistors, switches, tapeW, scale, T, partMm);
 
   return {
     filename: `${baseName}-copper-carrier${mirrorSuffix(mirror)}.svg`,
@@ -678,6 +756,7 @@ export function buildCopperCarrierExport(
     padTabs,
     componentTabs,
     tabPaths,
+    unclosedCuts: stitched.open.length,
     frame: { window: win, outer: { x0: ox0, y0: oy0, x1: ox1, y1: oy1 } },
     widthMm: tape,
     tooNarrow: tape < MIN_CUTTABLE_MM,
