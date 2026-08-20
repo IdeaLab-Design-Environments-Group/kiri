@@ -21,8 +21,10 @@ export interface Vec2 {
 /** Two-net circuit: every LED bridges PWR and GND. Tape is insulated underneath, so crossings are allowed. */export interface Circuit {
   leds: Led[];
   battery: Battery | null;
-  /** Series resistors on the PWR net. Optional so circuits saved before they existed still load. */
+  /** Series resistors. Optional so circuits saved before they existed still load. */
   resistors?: Resistor[];
+  /** Switches, a 1x03 header in series on a rail */
+  switches?: Switch[];
 }
 
 /**
@@ -34,7 +36,16 @@ export interface Resistor {
   y: number;
 }
 
-export const EMPTY_CIRCUIT: Circuit = { leds: [], battery: null, resistors: [] };
+/**
+ * Switch in series on a rail: 1x03 header at 0.1in pitch, copper broken between pins 2 and 3.
+ * Stored as a point since routes are re-planned.
+ */
+export interface Switch {
+  x: number;
+  y: number;
+}
+
+export const EMPTY_CIRCUIT: Circuit = { leds: [], battery: null, resistors: [], switches: [] };
 /** A single flat face: its polygon (mm) and centroid (mm). */export interface FlatFace {
   /** Vertex indices into `vertices_coords`. */
   verts: number[];

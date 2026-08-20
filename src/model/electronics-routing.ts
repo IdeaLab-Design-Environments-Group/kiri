@@ -33,16 +33,21 @@ export interface RoutedCircuit {
   /** LEDs that could not be reached (no gap or no battery) */
   unreachable: number[];
   /** Where each resistor landed: the two ends of the break its leads bridge */
-  resistors: ResistorSpan[];
+  resistors: PartSpan[];
+  /** Same for each switch: the break between its second and third pin */
+  switches: PartSpan[];
 }
 
-/** Gap a resistor bridges. a and b are the cut ends of the PWR run where its leads land. */
-export interface ResistorSpan {
+/** Gap a part bridges. a and b are the cut ends of the run where its contacts land. */
+export interface PartSpan {
   a: Vec2;
   b: Vec2;
 }
 
-export const EMPTY_ROUTE: RoutedCircuit = { traces: [], pads: [], unreachable: [], resistors: [] };
+/** @deprecated alias of PartSpan */
+export type ResistorSpan = PartSpan;
+
+export const EMPTY_ROUTE: RoutedCircuit = { traces: [], pads: [], unreachable: [], resistors: [], switches: [] };
 
 /** Extra cost to pass a hinge with an LED on it. Finite so dead-end tiles stay reachable. */
 const OCCUPIED_TOLL = 500;
@@ -256,7 +261,7 @@ export function planRoutes(
   const battery: Battery | null = circuit.battery;
   if (!battery || !faces[battery.face]) {
     circuit.leds.forEach((_, i) => unreachable.push(i));
-    return { traces: [], pads, unreachable, resistors: [] };
+    return { traces: [], pads, unreachable, resistors: [], switches: [] };
   }
 
   const diag = patternDiag(faces);
@@ -281,7 +286,7 @@ export function planRoutes(
       legFaces: [gap.faceA, gap.faceB],
     });
   });
-  if (!targets.length) return { traces: [], pads, unreachable, resistors: [] };
+  if (!targets.length) return { traces: [], pads, unreachable, resistors: [], switches: [] };
 
   // Drop LEDs on islands the battery cannot reach. Crease crossing penalty scales with the diagonal.
   const corridor = buildCorridor(faces, gaps, patternDiag(faces) * FOLD_PENALTY_FRAC, tapeW);
@@ -293,7 +298,7 @@ export function planRoutes(
     targets.splice(i, 1);
   }
   unreachable.sort((a, b) => a - b);
-  if (!targets.length) return { traces: [], pads, unreachable, resistors: [] };
+  if (!targets.length) return { traces: [], pads, unreachable, resistors: [], switches: [] };
 
   // Tour: nearest neighbour from the battery, then 2-opt.
   // A 2-opt optimum has no self-crossings, and the rails only cross where the tour does.
@@ -715,12 +720,22 @@ export function planRoutes(
     pads[t.slot] = flip[i] ? { pwr: l1, gnd: l0 } : { pwr: l0, gnd: l1 };
   }
 
-  const broken = breakForResistors(best, circuit.resistors ?? [], tapeW);
-  return { traces: broken.traces, pads, unreachable, resistors: broken.placed };
+  const withRes = breakForResistors(best, circuit.resistors ?? [], tapeW);
+  const withSw = breakRuns(withRes.traces, circuit.switches ?? [], (SWITCH_PITCH_MM * tapeW) / TAPE_MM);
+  return {
+    traces: withSw.traces,
+    pads,
+    unreachable,
+    resistors: withRes.placed,
+    switches: withSw.placed,
+  };
 }
 
 /** Through-hole resistor body length in mm, the copper it replaces. Leads are taped down either side. */
 export const RESISTOR_MM = 6.5;
+
+/** 1x03 header pin pitch in mm (0.1in). The break is one pitch, between pins 2 and 3. */
+export const SWITCH_PITCH_MM = 2.54;
 
 /**
  * Cut the run each resistor sits on, or the copper underneath shorts it out. Either rail works.
@@ -731,12 +746,21 @@ export function breakForResistors(
   resistors: { x: number; y: number }[],
   tapeW: number,
 ): { traces: Trace2D[]; placed: ResistorSpan[] } {
-  const placed: ResistorSpan[] = [];
-  if (!resistors.length) return { traces, placed };
   // body length in pattern units, scaled from the tape
-  const body = (RESISTOR_MM * tapeW) / TAPE_MM;
+  return breakRuns(traces, resistors, (RESISTOR_MM * tapeW) / TAPE_MM);
+}
+
+/** Break each run where a part sits, leaving gap of bare pattern. Shared by resistors and switches. */
+export function breakRuns(
+  traces: Trace2D[],
+  parts: { x: number; y: number }[],
+  gap: number,
+): { traces: Trace2D[]; placed: PartSpan[] } {
+  const placed: PartSpan[] = [];
+  if (!parts.length) return { traces, placed };
+  const body = gap;
   let out = traces;
-  for (const r of resistors) {
+  for (const r of parts) {
     let bestRun = -1, bestSeg = -1, bestT = 0, bestD = Infinity;
     out.forEach((t, ti) => {
       for (let i = 1; i < t.pts.length; i++) {

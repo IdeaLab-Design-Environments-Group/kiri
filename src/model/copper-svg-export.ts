@@ -112,6 +112,8 @@ export function buildCopperSvgExport(
   resistors: { a: Vec2; b: Vec2 }[] = [],
   /** Part width across the run, so resistors match LEDs. Defaults to tape width. */
   partMm?: number,
+  /** Switch positions over breaks, drawn only */
+  switches: { a: Vec2; b: Vec2 }[] = [],
 ): CopperSvgExport {
   const { w, h, T, scale } = sheetFrame(fold, mirror, sheetMm);
   // cut width in mm, T already scales the outlines
@@ -130,7 +132,10 @@ export function buildCopperSvgExport(
 
   const pwr = layer("pwr");
   const gnd = layer("gnd");
-  const parts = resistors.flatMap((r) => resistorMarks(r, tapeMm, T, partMm));
+  const parts = [
+    ...resistors.flatMap((r) => resistorMarks(r, tapeMm, T, partMm)),
+    ...switches.flatMap((r) => switchMarks(r, tapeMm, T, partMm)),
+  ];
   const body =
     `  <g id="pwr" fill="${PWR_FILL}" stroke="none" fill-rule="nonzero">\n    ${pwr.body}\n  </g>\n` +
     `  <g id="gnd" fill="${GND_FILL}" stroke="none" fill-rule="nonzero">\n    ${gnd.body}\n  </g>` +
@@ -385,6 +390,7 @@ function annotationLayer(
   traces: Trace2D[],
   pads: { pwr: Vec2; gnd: Vec2 }[],
   resistors: { a: Vec2; b: Vec2 }[],
+  switches: { a: Vec2; b: Vec2 }[],
   tapeW: number,
   scale: number,
   T: (p: Vec2) => Vec2,
@@ -402,6 +408,7 @@ function annotationLayer(
 
   // resistors drawn over the copper, as they're laid
   for (const r of resistors) parts.push(...resistorMarks(r, tapeW * scale, T, partMm));
+  for (const r of switches) parts.push(...switchMarks(r, tapeW * scale, T, partMm));
 
   if (!parts.length) return "";
   return `  <g id="annotation" stroke-linejoin="round">\n    ${parts.join("\n    ")}\n  </g>\n`;
@@ -450,6 +457,60 @@ export function resistorShape(
       angle: (Math.atan2(dy, dx) * 180) / Math.PI, cx: mid.x, cy: mid.y,
     },
   };
+}
+
+/** Pins and body of a 1x03 switch on 0.1in pitch. The break spans pins 2 and 3, pin 1 sits beside pin 2. */
+export function switchShape(a: Vec2, b: Vec2, tape: number, cross = tape): ResistorShape | null {
+  const dx = b.x - a.x, dy = b.y - a.y;
+  const L = Math.hypot(dx, dy);
+  if (L < 1e-9) return null;
+  const ux = dx / L, uy = dy / L;
+  const px = -uy, py = ux;
+  const half = cross * 0.5;
+  const foot = cross * 0.45;             // how far along the run each pin's contact reaches
+  // pin 1 is one pitch `L` behind pin 2
+  const pin = (p: Vec2, along: number): { a: Vec2; b: Vec2; width: number } => {
+    const c = { x: p.x + ux * along, y: p.y + uy * along };
+    return {
+      a: { x: c.x - px * half, y: c.y - py * half },
+      b: { x: c.x + px * half, y: c.y + py * half },
+      width: foot,
+    };
+  };
+  const mid = { x: (a.x + b.x) / 2 - ux * (L / 2), y: (a.y + b.y) / 2 - uy * (L / 2) };
+  const bodyL = 3 * L;                   // three positions at one pitch each
+  return {
+    // Pin 1 and pin 2 behind the break, pin 3 in front of it.
+    leads: [pin(a, -L - foot / 2), pin(a, -foot / 2), pin(b, foot / 2)],
+    body: {
+      x: mid.x - bodyL / 2, y: mid.y - cross * 0.85 / 2, w: bodyL, h: cross * 0.85,
+      angle: (Math.atan2(dy, dx) * 180) / Math.PI, cx: mid.x, cy: mid.y,
+    },
+  };
+}
+
+function partMarks(sh: ResistorShape, bodyFill: string): string[] {
+  const { leads, body } = sh;
+  return [
+    ...leads.map(
+      (l) =>
+        `<line x1="${fmt(l.a.x)}" y1="${fmt(l.a.y)}" x2="${fmt(l.b.x)}" y2="${fmt(l.b.y)}" ` +
+        `stroke="${RES_LEAD}" stroke-width="${fmt(l.width)}" stroke-linecap="butt" />`,
+    ),
+    `<rect x="${fmt(body.x)}" y="${fmt(body.y)}" width="${fmt(body.w)}" ` +
+      `height="${fmt(body.h)}" rx="${fmt(body.h * 0.18)}" fill="${bodyFill}" ` +
+      `transform="rotate(${fmt(body.angle)} ${fmt(body.cx)} ${fmt(body.cy)})" />`,
+  ];
+}
+
+function switchMarks(
+  r: { a: Vec2; b: Vec2 },
+  tape: number,
+  T: (p: Vec2) => Vec2,
+  cross?: number,
+): string[] {
+  const sh = switchShape(T(r.a), T(r.b), tape, cross);
+  return sh ? partMarks(sh, RES_BODY) : [];
 }
 
 function resistorMarks(
@@ -521,6 +582,8 @@ export function buildCopperCarrierExport(
   resistors: { a: Vec2; b: Vec2 }[] = [],
   /** Part width across the run, so resistors match LEDs. Defaults to tape width. */
   partMm?: number,
+  /** Switch positions over breaks, drawn only */
+  switches: { a: Vec2; b: Vec2 }[] = [],
 ): CopperCarrierExport {
   const { w, h, window: win, T, scale } = sheetFrame(fold, mirror, sheetMm);
   // work in sheet mm, so convert the tape width first
@@ -603,7 +666,7 @@ export function buildCopperCarrierExport(
     drawn.map((d) => `<path d="${d}" />`).join("\n    ") +
     `\n  </g>`;
   // annotation underneath so the black cut lines stay visible
-  const body = annotationLayer(traces, pads, resistors, tapeW, scale, T, partMm) + cutLayer;
+  const body = annotationLayer(traces, pads, resistors, switches, tapeW, scale, T, partMm) + cutLayer;
 
   return {
     filename: `${baseName}-copper-carrier${mirrorSuffix(mirror)}.svg`,
