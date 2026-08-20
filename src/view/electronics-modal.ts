@@ -36,6 +36,7 @@ import {
   batteryTerminals,
   planRoutes,
 } from "../model/electronics-routing.js";
+import { TILE_INSET_FRAC } from "../model/tile-subdiv.js";
 import type { FoldFile } from "../model/fold-file.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -61,6 +62,8 @@ export class ElectronicsModal {
   private mirror: Mirror = { x: false, y: false };
   /** Cut size for a scale-less pattern, from the export menu, routing and dimensions derive from it */
   private sheetMm: number | undefined;
+  /** Tile gap fraction from the sim Gap slider, must track it so placement matches the print */
+  private tileGap = TILE_INSET_FRAC;
   /** Index in circuit.leds of the last tapped LED, or -1 */
   private selected = -1;
   private fold: FoldFile | null = null;
@@ -210,15 +213,30 @@ export class ElectronicsModal {
   setPattern(fold: FoldFile | null): void {
     if (fold === this.fold) return;
     this.fold = fold;
-    this.faces = fold ? flatFaces(fold) : [];
-    this.tiles = fold ? tilePolys(fold, this.faces) : [];
-    this.gaps = fold ? gapGraph(fold, this.faces).gaps : [];
-    this.points = fold ? flatPoints(fold) : [];
+    this.rebuildGeometry();
     this.circuit = { leds: [], battery: null };
     this.computeBounds();
     this.fitView();
     this.syncButtons();
     if (!this.overlay.hidden) this.render();
+  }
+
+  /** Set the tile gap from the Gap slider. LEDs are stored by face pair, so they re-land on the new pads */
+  setTileGap(gap: number): void {
+    if (gap === this.tileGap) return;
+    this.tileGap = gap;
+    this.rebuildGeometry();
+    // render only, the circuit is unchanged and this runs inside the controller's render
+    if (!this.overlay.hidden) this.render();
+  }
+
+  /** Rebuild drawn and clickable geometry from the pattern and gap */
+  private rebuildGeometry(): void {
+    const fold = this.fold;
+    this.faces = fold ? flatFaces(fold) : [];
+    this.tiles = fold ? tilePolys(fold, this.faces, this.tileGap) : [];
+    this.gaps = fold ? gapGraph(fold, this.faces, this.tileGap).gaps : [];
+    this.points = fold ? flatPoints(fold) : [];
   }
 
   /** Set the print size and re-plan, since tape is a fixed 3.25mm whatever the sheet */
