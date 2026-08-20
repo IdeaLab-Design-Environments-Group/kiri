@@ -46,6 +46,12 @@ const CARRIER_FILL = "#b87333";
 const PWR_FILL = "#ff0000";
 const GND_FILL = "#222222";
 
+/** Switch body in mm, 8.5 x 3.5, from the C&K JS102011SCQN drawing. A named part has a fixed size. */
+const SWITCH_BODY_MM = { length: 8.5, width: 3.5 };
+
+/** Terminal width, 0.5mm. */
+const SWITCH_PIN_MM = 0.5;
+
 /** Resistor colours: black body, grey leads. */
 const RES_BODY = "#111111";
 const RES_LEAD = "#8b93a1";
@@ -573,7 +579,7 @@ export function switchShape(a: Vec2, b: Vec2, tape: number, cross = tape): Resis
   const ux = dx / L, uy = dy / L;
   const px = -uy, py = ux;
   const half = cross * 0.5;
-  const foot = cross * 0.45;             // how far along the run each pin's contact reaches
+  const foot = SWITCH_PIN_MM;            // the terminal's own width, along the run
   // pin 1 is one pitch `L` behind pin 2
   const pin = (p: Vec2, along: number): { a: Vec2; b: Vec2; width: number } => {
     const c = { x: p.x + ux * along, y: p.y + uy * along };
@@ -583,13 +589,15 @@ export function switchShape(a: Vec2, b: Vec2, tape: number, cross = tape): Resis
       width: foot,
     };
   };
-  const mid = { x: (a.x + b.x) / 2 - ux * (L / 2), y: (a.y + b.y) / 2 - uy * (L / 2) };
-  const bodyL = 3 * L;                   // three positions at one pitch each
+  // centred on the middle terminal, as in the part drawing
+  const mid = { x: a.x, y: a.y };
+  const bodyL = SWITCH_BODY_MM.length;
+  const bodyW = SWITCH_BODY_MM.width;
   return {
-    // Pin 1 and pin 2 behind the break, pin 3 in front of it.
-    leads: [pin(a, -L - foot / 2), pin(a, -foot / 2), pin(b, foot / 2)],
+    // terminals 1 and 2 behind the break, 3 in front, at exact pitch so 2 and 3 sit on the cut edges
+    leads: [pin(a, -L), pin(a, 0), pin(b, 0)],
     body: {
-      x: mid.x - bodyL / 2, y: mid.y - cross * 0.85 / 2, w: bodyL, h: cross * 0.85,
+      x: mid.x - bodyL / 2, y: mid.y - bodyW / 2, w: bodyL, h: bodyW,
       angle: (Math.atan2(dy, dx) * 180) / Math.PI, cx: mid.x, cy: mid.y,
     },
   };

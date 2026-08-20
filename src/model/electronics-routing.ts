@@ -734,8 +734,8 @@ export function planRoutes(
 /** Through-hole resistor body length in mm, the copper it replaces. Leads are taped down either side. */
 export const RESISTOR_MM = 6.5;
 
-/** 1x03 header pin pitch in mm (0.1in). The break is one pitch, between pins 2 and 3. */
-export const SWITCH_PITCH_MM = 2.54;
+/** C&K JS102011SCQN terminal pitch in mm, 2.5 per datasheet. Break is one pitch, between terminals 2 and 3 */
+export const SWITCH_PITCH_MM = 2.5;
 
 /**
  * Cut the run each resistor sits on, or the copper underneath shorts it out. Either rail works.
