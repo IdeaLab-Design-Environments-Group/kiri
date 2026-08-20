@@ -479,6 +479,14 @@ export function buildCopperCarrierExport(
     // tab sides are the centreline offset both ways, so bent tabs keep their width
     const s1 = offsetSide(choice.path, choice.path.map(() => tape / 2));
     const s2 = offsetSide(choice.path, choice.path.map(() => -tape / 2));
+    // land tab sides exactly on the outline's ends so the cut stays continuous
+    if (open.length >= 2) {
+      const a = open[0]!, b = open[open.length - 1]!;
+      const gap = (p: Vec2, q: Vec2): number => Math.hypot(p.x - q.x, p.y - q.y);
+      const straight = gap(s1[0]!, a) + gap(s2[0]!, b) <= gap(s1[0]!, b) + gap(s2[0]!, a);
+      s1[0] = straight ? a : b;
+      s2[0] = straight ? b : a;
+    }
     const q1 = onWindow(s1[s1.length - 1]!, side, win);
     const q2 = onWindow(s2[s2.length - 1]!, side, win);
     s1[s1.length - 1] = q1;
