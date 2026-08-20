@@ -32,9 +32,17 @@ export interface RoutedCircuit {
   pads: PadPair[];
   /** LEDs that could not be reached (no gap or no battery) */
   unreachable: number[];
+  /** Where each resistor landed: the two ends of the break its leads bridge */
+  resistors: ResistorSpan[];
 }
 
-export const EMPTY_ROUTE: RoutedCircuit = { traces: [], pads: [], unreachable: [] };
+/** Gap a resistor bridges. a and b are the cut ends of the PWR run where its leads land. */
+export interface ResistorSpan {
+  a: Vec2;
+  b: Vec2;
+}
+
+export const EMPTY_ROUTE: RoutedCircuit = { traces: [], pads: [], unreachable: [], resistors: [] };
 
 /** Extra cost to pass a hinge with an LED on it. Finite so dead-end tiles stay reachable. */
 const OCCUPIED_TOLL = 500;
@@ -248,7 +256,7 @@ export function planRoutes(
   const battery: Battery | null = circuit.battery;
   if (!battery || !faces[battery.face]) {
     circuit.leds.forEach((_, i) => unreachable.push(i));
-    return { traces: [], pads, unreachable };
+    return { traces: [], pads, unreachable, resistors: [] };
   }
 
   const diag = patternDiag(faces);
@@ -273,7 +281,7 @@ export function planRoutes(
       legFaces: [gap.faceA, gap.faceB],
     });
   });
-  if (!targets.length) return { traces: [], pads, unreachable };
+  if (!targets.length) return { traces: [], pads, unreachable, resistors: [] };
 
   // Drop LEDs on islands the battery cannot reach. Crease crossing penalty scales with the diagonal.
   const corridor = buildCorridor(faces, gaps, patternDiag(faces) * FOLD_PENALTY_FRAC, tapeW);
@@ -285,7 +293,7 @@ export function planRoutes(
     targets.splice(i, 1);
   }
   unreachable.sort((a, b) => a - b);
-  if (!targets.length) return { traces: [], pads, unreachable };
+  if (!targets.length) return { traces: [], pads, unreachable, resistors: [] };
 
   // Tour: nearest neighbour from the battery, then 2-opt.
   // A 2-opt optimum has no self-crossings, and the rails only cross where the tour does.
@@ -707,7 +715,89 @@ export function planRoutes(
     pads[t.slot] = flip[i] ? { pwr: l1, gnd: l0 } : { pwr: l0, gnd: l1 };
   }
 
-  return { traces: best, pads, unreachable };
+  const broken = breakForResistors(best, circuit.resistors ?? [], tapeW);
+  return { traces: broken.traces, pads, unreachable, resistors: broken.placed };
+}
+
+/** Through-hole resistor body length in mm, the copper it replaces. Leads are taped down either side. */
+export const RESISTOR_MM = 6.5;
+
+/**
+ * Cut each PWR run in two where a resistor sits, or the copper underneath shorts it out.
+ * Halves come back as ordinary runs. Resistors snap to the nearest point on a PWR run.
+ */
+export function breakForResistors(
+  traces: Trace2D[],
+  resistors: { x: number; y: number }[],
+  tapeW: number,
+): { traces: Trace2D[]; placed: ResistorSpan[] } {
+  const placed: ResistorSpan[] = [];
+  if (!resistors.length) return { traces, placed };
+  // body length in pattern units, scaled from the tape
+  const body = (RESISTOR_MM * tapeW) / TAPE_MM;
+  let out = traces;
+  for (const r of resistors) {
+    let bestRun = -1, bestSeg = -1, bestT = 0, bestD = Infinity;
+    out.forEach((t, ti) => {
+      if (t.net !== "pwr") return; // both ends on +, so it can only sit on a PWR run
+      for (let i = 1; i < t.pts.length; i++) {
+        const a = t.pts[i - 1]!, b = t.pts[i]!;
+        const l2 = dist2(a, b);
+        if (l2 < 1e-18) continue;
+        const u = Math.max(0, Math.min(1, ((r.x - a.x) * (b.x - a.x) + (r.y - a.y) * (b.y - a.y)) / l2));
+        const p = { x: a.x + (b.x - a.x) * u, y: a.y + (b.y - a.y) * u };
+        const d = Math.hypot(r.x - p.x, r.y - p.y);
+        if (d < bestD) { bestD = d; bestRun = ti; bestSeg = i; bestT = u; }
+      }
+    });
+    if (bestRun < 0) continue; // no PWR copper here, nothing to break
+    const split = splitRun(out, bestRun, bestSeg, bestT, body);
+    out = split.traces;
+    if (split.span) placed.push(split.span);
+  }
+  return { traces: out, placed };
+}
+
+/** Split run ri at a point, leaving body of bare pattern between the halves */
+function splitRun(
+  traces: Trace2D[],
+  ri: number,
+  seg: number,
+  t: number,
+  body: number,
+): { traces: Trace2D[]; span: ResistorSpan | null } {
+  const run = traces[ri]!;
+  const a = run.pts[seg - 1]!, b = run.pts[seg]!;
+  const at = { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t };
+  // walk half the body each way so the gap is centred on the resistor
+  const head = [...run.pts.slice(0, seg), at];
+  const tail = [at, ...run.pts.slice(seg)];
+  const first = trimEnd(head, body / 2);
+  const second = trimEnd([...tail].reverse(), body / 2).reverse();
+  const kept: Trace2D[] = [];
+  for (const pts of [first, second]) if (pts.length >= 2) kept.push({ net: run.net, pts });
+  // run too short to break keeps its copper so the branch keeps its supply
+  if (kept.length < 2) return { traces, span: null };
+  const span = { a: first[first.length - 1]!, b: second[0]! };
+  return { traces: [...traces.slice(0, ri), ...kept, ...traces.slice(ri + 1)], span };
+}
+
+/** Trim back of length off the end of a polyline */
+function trimEnd(pts: Vec2[], back: number): Vec2[] {
+  let left = back;
+  const out = [...pts];
+  while (out.length >= 2) {
+    const a = out[out.length - 2]!, b = out[out.length - 1]!;
+    const l = len(sub(b, a));
+    if (l > left) {
+      const f = (l - left) / l;
+      out[out.length - 1] = { x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f };
+      return out;
+    }
+    left -= l;
+    out.pop();
+  }
+  return out;
 }
 
 /** Turn a net's walk into tape to lay: drop retraced segments and split the tree into long chains. */

@@ -37,6 +37,10 @@ const MIN_CUTTABLE_MM = 3;
 const PWR_FILL = "#ff0000";
 const GND_FILL = "#222222";
 
+/** Resistor colours: black body, grey leads. */
+const RES_BODY = "#111111";
+const RES_LEAD = "#8b93a1";
+
 export interface CopperSvgExport {
   filename: string;
   svg: string;
@@ -104,6 +108,8 @@ export function buildCopperSvgExport(
   pads: { pwr: Vec2; gnd: Vec2 }[] = [],
   mirror: Mirror = NO_MIRROR,
   sheetMm?: number,
+  /** Resistor positions over PWR run breaks. Parts layer only. */
+  resistors: { a: Vec2; b: Vec2 }[] = [],
 ): CopperSvgExport {
   const { w, h, T, scale } = sheetFrame(fold, mirror, sheetMm);
   // cut width in mm, T already scales the outlines
@@ -122,9 +128,12 @@ export function buildCopperSvgExport(
 
   const pwr = layer("pwr");
   const gnd = layer("gnd");
+  const parts = resistors.flatMap((r) => resistorMarks(r, tapeMm, T));
   const body =
     `  <g id="pwr" fill="${PWR_FILL}" stroke="none" fill-rule="nonzero">\n    ${pwr.body}\n  </g>\n` +
-    `  <g id="gnd" fill="${GND_FILL}" stroke="none" fill-rule="nonzero">\n    ${gnd.body}\n  </g>`;
+    `  <g id="gnd" fill="${GND_FILL}" stroke="none" fill-rule="nonzero">\n    ${gnd.body}\n  </g>` +
+    // parts layer, never cut
+    (parts.length ? `\n  <g id="parts">\n    ${parts.join("\n    ")}\n  </g>` : "");
 
   return {
     widthMm: tapeMm,
@@ -373,7 +382,9 @@ function unit(a: Vec2): Vec2 {
 function annotationLayer(
   traces: Trace2D[],
   pads: { pwr: Vec2; gnd: Vec2 }[],
+  resistors: { a: Vec2; b: Vec2 }[],
   tapeW: number,
+  scale: number,
   T: (p: Vec2) => Vec2,
 ): string {
   const parts: string[] = [];
@@ -386,8 +397,60 @@ function annotationLayer(
     parts.push(`<path d="${ringPath(ring.map(T))}" fill="${colour}" fill-rule="nonzero" />`);
   }
 
+  // resistors drawn over the copper, as they're laid
+  for (const r of resistors) parts.push(...resistorMarks(r, tapeW * scale, T));
+
   if (!parts.length) return "";
   return `  <g id="annotation" stroke-linejoin="round">\n    ${parts.join("\n    ")}\n  </g>\n`;
+}
+
+/** Resistor drawing: grey leads over the full span onto the copper, black body over the gap. */
+export interface ResistorShape {
+  /** Leads, reaching past the break onto copper both sides. */
+  lead: { a: Vec2; b: Vec2; width: number };
+  /** Body, square across the run. */
+  body: { x: number; y: number; w: number; h: number; angle: number; cx: number; cy: number };
+}
+
+/** Resistor leads and body for a break, in sheet coords. Leads overlap each end by LEAD_OVER. */
+export function resistorShape(a: Vec2, b: Vec2, tape: number): ResistorShape | null {
+  const dx = b.x - a.x, dy = b.y - a.y;
+  const L = Math.hypot(dx, dy);
+  if (L < 1e-9) return null;
+  const ux = dx / L, uy = dy / L;
+  const over = tape * 0.55;              // how far each lead lies on the tape
+  const bodyW = tape * 0.75;             // a quarter-watt body is about 2.4mm across 3.25mm tape
+  const bodyL = L * 0.8;
+  const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+  return {
+    lead: {
+      a: { x: a.x - ux * over, y: a.y - uy * over },
+      b: { x: b.x + ux * over, y: b.y + uy * over },
+      width: tape * 0.42,
+    },
+    body: {
+      x: mid.x - bodyL / 2, y: mid.y - bodyW / 2, w: bodyL, h: bodyW,
+      angle: (Math.atan2(dy, dx) * 180) / Math.PI, cx: mid.x, cy: mid.y,
+    },
+  };
+}
+
+function resistorMarks(r: { a: Vec2; b: Vec2 }, tape: number, T: (p: Vec2) => Vec2): string[] {
+  const sh = resistorShape(T(r.a), T(r.b), tape);
+  if (!sh) return [];
+  const { lead, body } = sh;
+  const a = lead.a, b = lead.b;
+  const bodyL = body.w, bodyW = body.h, ang = body.angle;
+  const mid = { x: body.cx, y: body.cy };
+  return [
+    // leads over the full span, a bit narrower than the tape
+    `<line x1="${fmt(a.x)}" y1="${fmt(a.y)}" x2="${fmt(b.x)}" y2="${fmt(b.y)}" ` +
+      `stroke="${RES_LEAD}" stroke-width="${fmt(lead.width)}" stroke-linecap="butt" />`,
+    // The body, square across the run.
+    `<rect x="${fmt(mid.x - bodyL / 2)}" y="${fmt(mid.y - bodyW / 2)}" width="${fmt(bodyL)}" ` +
+      `height="${fmt(bodyW)}" rx="${fmt(bodyW * 0.18)}" fill="${RES_BODY}" ` +
+      `transform="rotate(${fmt(ang)} ${fmt(mid.x)} ${fmt(mid.y)})" />`,
+  ];
 }
 
 /** Filename suffix naming the mirror axis, since mirrored and straight files look alike on disk. */
@@ -431,6 +494,8 @@ export function buildCopperCarrierExport(
   sheetMm?: number,
   /** LED pads, so runs narrow between LED legs like the strips file. Otherwise the carrier shorts the nets. */
   pads: { pwr: Vec2; gnd: Vec2 }[] = [],
+  /** Resistor positions over PWR run breaks, drawn only */
+  resistors: { a: Vec2; b: Vec2 }[] = [],
 ): CopperCarrierExport {
   const { w, h, window: win, T, scale } = sheetFrame(fold, mirror, sheetMm);
   // work in sheet mm, so convert the tape width first
@@ -513,7 +578,7 @@ export function buildCopperCarrierExport(
     drawn.map((d) => `<path d="${d}" />`).join("\n    ") +
     `\n  </g>`;
   // annotation underneath so the black cut lines stay visible
-  const body = annotationLayer(traces, pads, tapeW, T) + cutLayer;
+  const body = annotationLayer(traces, pads, resistors, tapeW, scale, T) + cutLayer;
 
   return {
     filename: `${baseName}-copper-carrier${mirrorSuffix(mirror)}.svg`,

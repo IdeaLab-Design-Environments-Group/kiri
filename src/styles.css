@@ -823,6 +823,10 @@ body {
   fill-rule: nonzero;
   opacity: 0.55;
 }
+/* A resistor: black body, grey leads reaching onto the copper it bridges. */
+.el-res-lead { stroke: #8b93a1; fill: none; stroke-linecap: butt; }
+.el-res-body { fill: #111111; }
+.el-key-res { color: #4b5563; }
 .el-tape-pwr { fill: #ff0000; }
 .el-tape-gnd { fill: #222222; }
 /* LED: PWR red and GND dark pads joined by an amber body */
