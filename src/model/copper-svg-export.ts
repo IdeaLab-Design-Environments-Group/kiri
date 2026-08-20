@@ -110,6 +110,8 @@ export function buildCopperSvgExport(
   sheetMm?: number,
   /** Resistor positions over PWR run breaks. Parts layer only. */
   resistors: { a: Vec2; b: Vec2 }[] = [],
+  /** Part width across the run, so resistors match LEDs. Defaults to tape width. */
+  partMm?: number,
 ): CopperSvgExport {
   const { w, h, T, scale } = sheetFrame(fold, mirror, sheetMm);
   // cut width in mm, T already scales the outlines
@@ -128,7 +130,7 @@ export function buildCopperSvgExport(
 
   const pwr = layer("pwr");
   const gnd = layer("gnd");
-  const parts = resistors.flatMap((r) => resistorMarks(r, tapeMm, T));
+  const parts = resistors.flatMap((r) => resistorMarks(r, tapeMm, T, partMm));
   const body =
     `  <g id="pwr" fill="${PWR_FILL}" stroke="none" fill-rule="nonzero">\n    ${pwr.body}\n  </g>\n` +
     `  <g id="gnd" fill="${GND_FILL}" stroke="none" fill-rule="nonzero">\n    ${gnd.body}\n  </g>` +
@@ -386,6 +388,7 @@ function annotationLayer(
   tapeW: number,
   scale: number,
   T: (p: Vec2) => Vec2,
+  partMm?: number,
 ): string {
   const parts: string[] = [];
 
@@ -398,7 +401,7 @@ function annotationLayer(
   }
 
   // resistors drawn over the copper, as they're laid
-  for (const r of resistors) parts.push(...resistorMarks(r, tapeW * scale, T));
+  for (const r of resistors) parts.push(...resistorMarks(r, tapeW * scale, T, partMm));
 
   if (!parts.length) return "";
   return `  <g id="annotation" stroke-linejoin="round">\n    ${parts.join("\n    ")}\n  </g>\n`;
@@ -413,15 +416,21 @@ export interface ResistorShape {
 }
 
 /** Resistor leads and body for a break, in sheet coords. Leads overlap each end by LEAD_OVER. */
-export function resistorShape(a: Vec2, b: Vec2, tape: number): ResistorShape | null {
+export function resistorShape(
+  a: Vec2,
+  b: Vec2,
+  tape: number,
+  /** Part width across the run. Defaults to tape width, the canvas passes its LED size. */
+  cross = tape,
+): ResistorShape | null {
   const dx = b.x - a.x, dy = b.y - a.y;
   const L = Math.hypot(dx, dy);
   if (L < 1e-9) return null;
   const ux = dx / L, uy = dy / L;
   const px = -uy, py = ux;               // across the run
   const over = tape * 0.5;               // how far each contact reaches back onto the tape
-  const half = tape * 0.5;               // full tape width across
-  const bodyW = tape * 0.75;             // a quarter-watt body is about 2.4mm across 3.25mm tape
+  const half = cross * 0.5;              // and how far across it
+  const bodyW = cross * 0.85;            // the body, a little inside its contacts
   // body spans the break and laps onto each contact
   const bodyL = L + over * 0.5;
   const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
@@ -443,8 +452,13 @@ export function resistorShape(a: Vec2, b: Vec2, tape: number): ResistorShape | n
   };
 }
 
-function resistorMarks(r: { a: Vec2; b: Vec2 }, tape: number, T: (p: Vec2) => Vec2): string[] {
-  const sh = resistorShape(T(r.a), T(r.b), tape);
+function resistorMarks(
+  r: { a: Vec2; b: Vec2 },
+  tape: number,
+  T: (p: Vec2) => Vec2,
+  cross?: number,
+): string[] {
+  const sh = resistorShape(T(r.a), T(r.b), tape, cross);
   if (!sh) return [];
   const { leads, body } = sh;
   const bodyL = body.w, bodyW = body.h, ang = body.angle;
@@ -505,6 +519,8 @@ export function buildCopperCarrierExport(
   pads: { pwr: Vec2; gnd: Vec2 }[] = [],
   /** Resistor positions over PWR run breaks, drawn only */
   resistors: { a: Vec2; b: Vec2 }[] = [],
+  /** Part width across the run, so resistors match LEDs. Defaults to tape width. */
+  partMm?: number,
 ): CopperCarrierExport {
   const { w, h, window: win, T, scale } = sheetFrame(fold, mirror, sheetMm);
   // work in sheet mm, so convert the tape width first
@@ -587,7 +603,7 @@ export function buildCopperCarrierExport(
     drawn.map((d) => `<path d="${d}" />`).join("\n    ") +
     `\n  </g>`;
   // annotation underneath so the black cut lines stay visible
-  const body = annotationLayer(traces, pads, resistors, tapeW, scale, T) + cutLayer;
+  const body = annotationLayer(traces, pads, resistors, tapeW, scale, T, partMm) + cutLayer;
 
   return {
     filename: `${baseName}-copper-carrier${mirrorSuffix(mirror)}.svg`,
