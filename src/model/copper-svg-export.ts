@@ -58,7 +58,7 @@ const SWITCH = {
 
 /** Resistor colours: black body, grey leads. */
 const RES_BODY = "#111111";
-const RES_LEAD = "#8b93a1";
+const RES_LEAD = "#c3cad6";   // bright enough to read against the black housing it sits on
 
 export interface CopperSvgExport {
   filename: string;
@@ -612,7 +612,8 @@ export function switchShape(a: Vec2, b: Vec2, tape: number, cross = tape): Resis
   // The housing spans both rows, centred between them.
   const cx = (a.x + b.x) / 2, cy = (a.y + b.y) / 2;
   const bodyL = 2 * SWITCH.pitch + p0.w;   // across the rail: both throws and their pads
-  const bodyW = L + p0.h;                  // along it: edge to edge, plus a pad
+  // along the rail, edge to edge between the pad rows so each terminal half overhangs
+  const bodyW = L;
   // A pad at its own size: `w` across the part's long axis, `h` along the rail.
   const pad = (c: Vec2): { a: Vec2; b: Vec2; width: number } => {
     const half = p0.h / 2;
