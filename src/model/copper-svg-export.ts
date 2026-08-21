@@ -615,7 +615,8 @@ export function switchShape(a: Vec2, b: Vec2, tape: number, cross = tape): Resis
   const idle = { x: row.x - px * SWITCH.pitch, y: row.y - py * SWITCH.pitch };
   // The housing spans both rows, centred between them.
   const cx = (a.x + row.x) / 2, cy = (a.y + row.y) / 2;
-  const bodyL = 2 * SWITCH.pitch + p0.w;   // across the rail: both throws and their pads
+  // across the rail, narrower than the terminals so the legs stick out at the ends
+  const bodyL = 2 * SWITCH.pitch - p0.w;
   // along the rail, edge to edge between the pad rows so each terminal half overhangs
   const bodyW = SWITCH.rowSep;
   // A pad at its own size: `w` across the part's long axis, `h` along the rail.
