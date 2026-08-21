@@ -184,7 +184,8 @@ export function stripOutline(
   tapeW: number,
   pads: { pwr: Vec2; gnd: Vec2 }[] = [],
 ): Vec2[] {
-  return outlineStrip(t.pts, widthsFor(t, tapeW, pads));
+  // part lands carry their own width, plain tape uses tapeW
+  return outlineStrip(t.pts, widthsFor(t, t.width ?? tapeW, pads));
 }
 
 /** Tape width per run point: full, narrowed at LED pads close enough that full width would short the chip. */
@@ -603,46 +604,35 @@ export function switchShape(a: Vec2, b: Vec2, tape: number, cross = tape): Resis
   if (L < 1e-9) return null;
   const ux = dx / L, uy = dy / L;
   const px = -uy, py = ux;               // across the run, towards the body
-  // A pad, at its own size: a bar `h` long across the run, `w` thick along it.
-  const pad = (p: Vec2, along: number, spec: { w: number; h: number }): { a: Vec2; b: Vec2; width: number } => {
-    const c = { x: p.x + ux * along, y: p.y + uy * along };
-    const half = spec.h / 2;
-    return {
-      a: { x: c.x - px * half, y: c.y - py * half },
-      b: { x: c.x + px * half, y: c.y + py * half },
-      width: spec.w,
-    };
-  };
-  // terminals at part pitch along its axis, centred on the break (cut-end chord is short)
-  const m = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
-  const at = (n: number): Vec2 => ({
-    x: m.x + ux * (n - 0.5) * SWITCH.pitch,
-    y: m.y + uy * (n - 0.5) * SWITCH.pitch,
+  // across the break: common mid-gap, live throw a pitch one way, idle over bare pattern the other
+  const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+  const across = (n: number): Vec2 => ({
+    x: mid.x + px * n * SWITCH.pitch,
+    y: mid.y + py * n * SWITCH.pitch,
   });
-  const common = at(1);
-  // The housing, a pad row's offset to one side, centred on the common.
-  const cx = common.x + px * SWITCH.offset;
-  const cy = common.y + py * SWITCH.offset;
-  // long enough for all three pads, deep enough to cover the holes
+  const common = across(0);
+  const live = across(1);   // the throw the outgoing run reaches
+  const idle = across(-1);  // the throw over bare pattern
+  // housing offset from the row, on the pads' offset side
+  const cx = common.x + ux * SWITCH.offset;
+  const cy = common.y + uy * SWITCH.offset;
   const p0 = SWITCH.fp.pads[0]!;
   const bodyL = 2 * SWITCH.pitch + p0.w;
-  // twice the pad offset, so the near edge meets the pad row and the holes sit in the middle
   const bodyW = 2 * SWITCH.offset;
-  // idle throw is a pitch past the common, its copper is cut away
-  const idle = at(2);
-  const clear = 0.3;                     // bare pattern round the pad, so the window can be weeded
-  const nl = (p0.w + 2 * clear) / 2, nw = (p0.h + 2 * clear) / 2;
-  const corner = (dl: number, dw: number): Vec2 => ({
-    x: idle.x + ux * dl + px * dw,
-    y: idle.y + uy * dl + py * dw,
-  });
+  // pad at its own size, across the row
+  const pad = (c: Vec2): { a: Vec2; b: Vec2; width: number } => {
+    const half = p0.h / 2;
+    return {
+      a: { x: c.x - ux * half, y: c.y - uy * half },
+      b: { x: c.x + ux * half, y: c.y + uy * half },
+      width: p0.w,
+    };
+  };
   return {
-    // terminal 1 on the incoming rail, common on the outgoing, idle over the window, at part pitch
-    leads: [pad(at(0), 0, p0), pad(common, 0, p0), pad(idle, 0, p0)],
-    notch: [corner(-nl, -nw), corner(nl, -nw), corner(nl, nw), corner(-nl, nw)],
+    leads: [pad(idle), pad(common), pad(live)],
     body: {
       x: cx - bodyL / 2, y: cy - bodyW / 2, w: bodyL, h: bodyW,
-      angle: (Math.atan2(dy, dx) * 180) / Math.PI, cx, cy,
+      angle: (Math.atan2(py, px) * 180) / Math.PI, cx, cy,
     },
     // The two mounting holes, on the body's own centre line.
     holes: SWITCH.fp.holes.map((h) => ({

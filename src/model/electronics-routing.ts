@@ -19,6 +19,8 @@ import { R_1206, slide_switch } from "./footprints.generated.js";
 export interface Trace2D {
   pts: Vec2[];
   net: "pwr" | "gnd";
+  /** Width in pattern units when not ordinary tape, so lands under switch pads do not touch the next one */
+  width?: number;
 }
 
 /** An LED's two pads per net, aligned with circuit.leds */
@@ -43,6 +45,8 @@ export interface RoutedCircuit {
 export interface PartSpan {
   a: Vec2;
   b: Vec2;
+  /** Rail it was placed on, so land copper joins the right net */
+  net: "pwr" | "gnd";
 }
 
 /** @deprecated alias of PartSpan */
@@ -722,15 +726,26 @@ export function planRoutes(
   }
 
   const withRes = breakForResistors(best, circuit.resistors ?? [], tapeW);
-  // switch reaches a half-pitch behind the cut and three in front, plus half a pad, see SWITCH_GAP_MM
+  // terminals run across the rail, so the part needs only its half-gap plus a pad each side
   const toFlat = (mm: number): number => (mm * tapeW) / TAPE_MM;
-  const swPad = slide_switch.pads[0]!.w / 2;
+  const swReach = toFlat(SWITCH_GAP_MM / 2 + slide_switch.pads[0]!.w);
   const withSw = breakRuns(withRes.traces, circuit.switches ?? [], toFlat(SWITCH_GAP_MM), {
-    before: toFlat(SWITCH_PITCH_MM / 2 + swPad),
-    after: toFlat((3 * SWITCH_PITCH_MM) / 2 + swPad),
+    before: swReach,
+    after: swReach,
   });
+  const swTraces = [
+    ...withSw.traces,
+    ...withSw.placed.flatMap((span) =>
+      switchLand(
+        span,
+        toFlat(SWITCH_PITCH_MM),
+        toFlat(slide_switch.pads[0]!.h),
+        toFlat(slide_switch.pads[0]!.w),
+      ),
+    ),
+  ];
   return {
-    traces: withSw.traces,
+    traces: swTraces,
     pads,
     unreachable,
     resistors: withRes.placed,
@@ -745,9 +760,8 @@ export const RESISTOR_MM =
 /** Switch pad pitch in mm, from pcb.py slide_switch (C&K AYZ0102AGRLC). Break falls between pads 2 and 3. */
 export const SWITCH_PITCH_MM = slide_switch.pads[1]!.cx - slide_switch.pads[0]!.cx;
 
-/** Copper a switch removes in mm: pitch minus a pad and a margin, so terminal 1 and common sit on copper */
-export const SWITCH_GAP_MM =
-  SWITCH_PITCH_MM - slide_switch.pads[0]!.w - 2 * 0.2;
+/** Copper a switch removes in mm: two pad widths plus a margin, so the live land clears the common */
+export const SWITCH_GAP_MM = 2 * slide_switch.pads[0]!.h + 0.6;
 
 /**
  * Cut the run each resistor sits on, or the copper underneath shorts it out. Either rail works.
@@ -796,9 +810,36 @@ export function breakRuns(
       : { traces: out, span: null };
     out = split.traces;
     // turned round, the span is reported end for end
-    if (split.span) placed.push(forward ? split.span : { a: split.span.b, b: split.span.a });
+    if (split.span) {
+      placed.push(forward ? split.span : { a: split.span.b, b: split.span.a, net: split.span.net });
+    }
   }
   return { traces: out, placed };
+}
+
+/**
+ * Land copper under a switch: a stub to the common and an L to one throw. The other throw stays off
+ * the copper, which opens the circuit. Stubs are pad width so they do not short across terminals.
+ */
+function switchLand(span: PartSpan, pitch: number, padW: number, padL: number): Trace2D[] {
+  const { a, b } = span;
+  const d = sub(b, a);
+  const L = len(d);
+  if (L < 1e-12) return [];
+  const u = { x: d.x / L, y: d.y / L };
+  const p = { x: -u.y, y: u.x };
+  const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }; // the common, in the middle of the break
+  const live = { x: mid.x + p.x * pitch, y: mid.y + p.y * pitch };
+  // land runs half a pad past its terminal so the whole pad has copper under it
+  const over = padL / 2;
+  const commonEnd = { x: mid.x + u.x * over, y: mid.y + u.y * over };
+  const liveEnd = { x: live.x + p.x * over, y: live.y + p.y * over };
+  // L-shaped land so it does not cut the corner past the common
+  const corner = { x: b.x + p.x * pitch, y: b.y + p.y * pitch };
+  return [
+    { net: span.net, pts: [a, commonEnd], width: padW },
+    { net: span.net, pts: [b, corner, liveEnd], width: padW },
+  ];
 }
 
 /** Move a break inboard until a half-body fits each side, measured along the run. Null if too short. */
@@ -854,7 +895,7 @@ function splitRun(
   for (const pts of [first, second]) if (pts.length >= 2) kept.push({ net: run.net, pts });
   // run too short to break keeps its copper so the branch keeps its supply
   if (kept.length < 2) return { traces, span: null };
-  const span = { a: first[first.length - 1]!, b: second[0]! };
+  const span = { a: first[first.length - 1]!, b: second[0]!, net: run.net };
   return { traces: [...traces.slice(0, ri), ...kept, ...traces.slice(ri + 1)], span };
 }
 

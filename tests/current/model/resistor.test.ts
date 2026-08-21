@@ -1,9 +1,8 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { flatFaces, gapGraph, ledOf, type Circuit } from "../../../src/model/electronics.js";
+import { flatFaces, gapGraph, ledOf, type Circuit, type Vec2 } from "../../../src/model/electronics.js";
 import {
   RESISTOR_MM,
-  SWITCH_GAP_MM,
   SWITCH_PITCH_MM,
   breakRuns,
   planRoutes,
@@ -14,6 +13,7 @@ import {
   buildCopperCarrierExport,
   buildCopperSvgExport,
   resistorShape,
+  stripOutline,
   switchShape,
 } from "../../../src/model/copper-svg-export.js";
 import { printScale } from "../../../src/model/print-scale.js";
@@ -159,140 +159,136 @@ describe("model/resistor", () => {
 });
 
 describe("model/switch", () => {
-  it("wires the common alone, one throw on the rail and one on bare pattern", () => {
-    // SPDT: terminal 1 on incoming copper, common alone on outgoing, idle throw over a cut window
-    const { fold, faces, gaps, base, plain, mid, tapeW, k } = fixture();
-    const r = planRoutes(faces, gaps, { ...base, switches: [mid] });
+  /** house with one LED and a switch mid rail */
+  function withSwitch(net: "pwr" | "gnd" = "pwr", at?: (pts: Vec2[]) => Vec2) {
+    const { fold, faces, gaps, base, plain, tapeW, k } = fixture();
+    const run = plain.traces.find((t) => t.net === net)!;
+    const pick = at ?? ((p: Vec2[]) => ({
+      x: (p[0]!.x + p[p.length - 1]!.x) / 2,
+      y: (p[0]!.y + p[p.length - 1]!.y) / 2,
+    }));
+    const r = planRoutes(faces, gaps, { ...base, switches: [pick(run.pts)] });
+    return { fold, faces, gaps, base, plain, tapeW, k, r };
+  }
 
-    expect(r.switches).toHaveLength(1);
-    const removed = (totalLength(plain.traces) - totalLength(r.traces)) * k;
-    // break is pitch minus a pad length, see SWITCH_GAP_MM
-    expect(removed).toBeCloseTo(SWITCH_GAP_MM, 1);
-
-    const { a, b } = r.switches[0]!;
-    const sh = switchShape(a, b, tapeW)!;
-    expect(sh.leads).toHaveLength(3);
-
-    // one contact behind the break, two in front, along the run
-    const ux = (b.x - a.x) / Math.hypot(b.x - a.x, b.y - a.y);
-    const uy = (b.y - a.y) / Math.hypot(b.x - a.x, b.y - a.y);
-    const along = (p: { x: number; y: number }): number => (p.x - a.x) * ux + (p.y - a.y) * uy;
-    const span = Math.hypot(b.x - a.x, b.y - a.y);
-    const sides = sh.leads.map((l) => along({ x: (l.a.x + l.b.x) / 2, y: (l.a.y + l.b.y) / 2 }));
-    // terminal 1 behind, common and idle throw past the break
-    expect(sides.filter((d) => d <= 1e-9)).toHaveLength(1);
-    expect(sides.filter((d) => d >= span - 1e-9)).toHaveLength(2);
-
-    // contacts at the part's own pitch even where the run bends in the break
-    const ordered = [...sides].sort((x, y) => x - y);
-    expect(ordered[1]! - ordered[0]!).toBeCloseTo(SWITCH_PITCH_MM, 6);
-    expect(ordered[2]! - ordered[1]!).toBeCloseTo(SWITCH_PITCH_MM, 6);
-
-    // All three on the copper's centreline, not off its edge.
-    for (const l of sh.leads) {
-      const c = { x: (l.a.x + l.b.x) / 2, y: (l.a.y + l.b.y) / 2 };
-      const off = (c.x - a.x) * -uy + (c.y - a.y) * ux;
-      expect(Math.abs(off)).toBeLessThan(1e-9);
+  /** Winding-number containment, in sheet mm */
+  const inRing = (p: Vec2, ring: Vec2[]): boolean => {
+    let w = false;
+    for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+      const a = ring[i]!, b = ring[j]!;
+      if ((a.y > p.y) !== (b.y > p.y) && p.x < ((b.x - a.x) * (p.y - a.y)) / (b.y - a.y) + a.x) w = !w;
     }
+    return w;
+  };
 
-    // window sits on the idle throw
-    expect(sh.notch).toBeTruthy();
-    const nc = sh.notch!.reduce((acc, p) => ({ x: acc.x + p.x / 4, y: acc.y + p.y / 4 }), { x: 0, y: 0 });
-    const idle = sh.leads[2]!;
-    expect(along(nc)).toBeCloseTo(along({ x: (idle.a.x + idle.b.x) / 2, y: (idle.a.y + idle.b.y) / 2 }), 6);
-    // window a full pitch from the common
-    const common = sh.leads[1]!;
-    expect(along(nc) - along({ x: (common.a.x + common.b.x) / 2, y: (common.a.y + common.b.y) / 2 }))
-      .toBeCloseTo(SWITCH_PITCH_MM, 6);
-    // window clears the pad and is narrower than the tape
-    const w = Math.hypot(sh.notch![1]!.x - sh.notch![0]!.x, sh.notch![1]!.y - sh.notch![0]!.y);
-    const h = Math.hypot(sh.notch![2]!.x - sh.notch![1]!.x, sh.notch![2]!.y - sh.notch![1]!.y);
-    expect(w).toBeGreaterThan(sh.leads[0]!.width);
-    expect(h).toBeGreaterThan(0.047 * 25.4);
-    expect(h).toBeLessThan(tapeW * printScale(fold));
+  /** Copper under each terminal, and whether the two lands touch */
+  function seat(r: ReturnType<typeof withSwitch>["r"], tapeW: number, k: number) {
+    const w0 = r.switches[0]!;
+    const sh = switchShape({ x: w0.a.x * k, y: w0.a.y * k }, { x: w0.b.x * k, y: w0.b.y * k }, tapeW * k)!;
+    const rings = r.traces.map((t, i) => ({
+      i,
+      land: t.width !== undefined,
+      ring: stripOutline(t, tapeW, r.pads).map((q) => ({ x: q.x * k, y: q.y * k })),
+    }));
+    const on = sh.leads.map((l) => {
+      const c = { x: (l.a.x + l.b.x) / 2, y: (l.a.y + l.b.y) / 2 };
+      return rings.filter((rg) => inRing(c, rg.ring)).map((rg) => rg.i);
+    });
+    const lands = rings.filter((x) => x.land);
+    let clear = Infinity;
+    if (lands.length === 2) {
+      for (const a of lands[0]!.ring) {
+        for (const b of lands[1]!.ring) clear = Math.min(clear, Math.hypot(a.x - b.x, a.y - b.y));
+      }
+    }
+    return { sh, rings, lands, idle: on[0]!, common: on[1]!, live: on[2]!, clear };
+  }
 
-    // window is a hole in the strip path, evenodd fill
-    const out = buildCopperSvgExport(
-      fold, r.traces, tapeW, "k", r.pads, undefined, undefined, r.resistors, undefined, r.switches,
-    );
-    expect(out.svg).toContain('id="parts"');
-    expect(out.svg).toContain('fill-rule="evenodd"');
-    expect(out.svg).toMatch(/<path d="M [^"]*Z M [^"]*Z"/);
+  it("steps the rail across the part: in at the common, out at one throw", () => {
+    // SPDT: rail meets the common and leaves from one throw on its own land, other throw over bare pattern
+    for (const net of ["pwr", "gnd"] as const) {
+      const { r, tapeW, k } = withSwitch(net);
+      expect(r.switches, net).toHaveLength(1);
+      const { idle, common, live, lands, clear } = seat(r, tapeW, k);
+
+      expect(idle, `${net}: the idle throw must reach no copper`).toEqual([]);
+      expect(common, `${net}: the common must sit on land`).toHaveLength(1);
+      expect(live, `${net}: the live throw must sit on land`).toHaveLength(1);
+      expect(common[0], `${net}: common and live must be separate copper`).not.toBe(live[0]);
+
+      // the two lands must not touch, or the switch is bypassed
+      expect(lands).toHaveLength(2);
+      expect(clear, `${net}: land clearance`).toBeGreaterThan(0.3);
+    }
+  });
+
+  it("lands on pad-sized copper, not on full tape", () => {
+    // terminals .098in apart, full-width stubs would short them
+    const { r, tapeW, k } = withSwitch();
+    const lands = r.traces.filter((t) => t.width !== undefined);
+    expect(lands).toHaveLength(2);
+    for (const l of lands) {
+      expect(l.width! * k).toBeCloseTo(slide_switch.pads[0]!.h, 4);
+      expect(l.width!).toBeLessThan(tapeW);
+    }
   });
 
   it("is the size the datasheet says", () => {
     // pcb.py slide_switch (C&K AYZ0102AGRLC): .039 x .047in pads on .098in centres, .034in holes at +-.059in
-    const { faces, gaps, base, mid, tapeW, k } = fixture();
-    const r = planRoutes(faces, gaps, { ...base, switches: [mid] });
-    const { a, b } = r.switches[0]!;
+    const { r, tapeW, k } = withSwitch();
+    const { sh } = seat(r, tapeW, k);
 
-    // chord can only be shorter than the pitch removed, since the run bends in the break
-    const chord = Math.hypot(a.x - b.x, a.y - b.y) * k;
-    expect(chord).toBeGreaterThan(0);
-    expect(chord).toBeLessThanOrEqual(SWITCH_PITCH_MM + 1e-9);
-
-    // Sheet coordinates are millimetres, so the part is measured directly.
-    const sh = switchShape({ x: 0, y: 0 }, { x: SWITCH_PITCH_MM, y: 0 }, tapeW * k)!;
-    // Pads .039 x .047in, from pcb.py's slide_switch.
+    expect(sh.leads).toHaveLength(3);
     for (const l of sh.leads) {
-      expect(l.width).toBeCloseTo(0.039 * 25.4, 4);
-      expect(Math.hypot(l.b.x - l.a.x, l.b.y - l.a.y)).toBeCloseTo(0.047 * 25.4, 4);
+      expect(l.width).toBeCloseTo(slide_switch.pads[0]!.w, 4);
+      expect(Math.hypot(l.b.x - l.a.x, l.b.y - l.a.y)).toBeCloseTo(slide_switch.pads[0]!.h, 4);
     }
-    // two .034in mounting holes
+
+    // At the part's own pitch, and in a row.
+    const c = sh.leads.map((l) => ({ x: (l.a.x + l.b.x) / 2, y: (l.a.y + l.b.y) / 2 }));
+    expect(Math.hypot(c[1]!.x - c[0]!.x, c[1]!.y - c[0]!.y)).toBeCloseTo(SWITCH_PITCH_MM, 6);
+    expect(Math.hypot(c[2]!.x - c[1]!.x, c[2]!.y - c[1]!.y)).toBeCloseTo(SWITCH_PITCH_MM, 6);
+
     expect(sh.holes).toHaveLength(2);
     for (const h of sh.holes!) expect(h.r).toBeCloseTo((0.034 * 25.4) / 2, 4);
     expect(Math.hypot(sh.holes![1]!.c.x - sh.holes![0]!.c.x, sh.holes![1]!.c.y - sh.holes![0]!.c.y))
       .toBeCloseTo(0.118 * 25.4, 4);
-    // housing offset .1in from the pad row
-    expect(Math.hypot(sh.body.cy - 0, sh.body.cx - SWITCH_PITCH_MM / 2)).toBeGreaterThan(0.09 * 25.4);
 
-    // Three terminals at one pitch, so 5,0 across all of them.
-    const along = sh.leads.map((l) => (l.a.x + l.b.x) / 2).sort((x, y) => x - y);
-    expect(along[1]! - along[0]!).toBeCloseTo(SWITCH_PITCH_MM, 6);
-    expect(along[2]! - along[1]!).toBeCloseTo(SWITCH_PITCH_MM, 6);
-    expect(along[2]! - along[0]!).toBeCloseTo(2 * SWITCH_PITCH_MM, 6);
-
-
+    // no window, the idle throw sits off the copper
+    expect(sh.notch).toBeUndefined();
   });
 
-  it("places one dropped at the very end of a long enough run", () => {
+  it("places one dropped at the very end of a run, on either rail", () => {
     // a part dropped near a run end slides inboard
-    const { faces, gaps, base, plain, k } = fixture();
-    const run = plain.traces.find((t) => t.net === "pwr")!;
-    for (const at of [run.pts[0]!, run.pts[run.pts.length - 1]!]) {
-      const r = planRoutes(faces, gaps, { ...base, switches: [at] });
-      expect(r.switches, "at an end").toHaveLength(1);
-      expect(r.traces.filter((t) => t.net === "pwr")).toHaveLength(
-        plain.traces.filter((t) => t.net === "pwr").length + 1,
-      );
-      expect((totalLength(plain.traces) - totalLength(r.traces)) * k).toBeCloseTo(SWITCH_GAP_MM, 2);
+    for (const net of ["pwr", "gnd"] as const) {
+      for (const which of [0, -1]) {
+        const { r, tapeW, k } = withSwitch(net, (p) => (which === 0 ? p[0]! : p[p.length - 1]!));
+        expect(r.switches, `${net} at an end`).toHaveLength(1);
+        const { idle, common, live } = seat(r, tapeW, k);
+        expect(idle).toEqual([]);
+        expect(common).toHaveLength(1);
+        expect(live).toHaveLength(1);
+      }
     }
   });
 
-  it("refuses a run too short to seat the whole part", () => {
-    // switch needs 5.97mm and house's GND run is 5.7mm, so it is refused and reported
-    const { faces, gaps, base, plain, k } = fixture();
-    const gnd = plain.traces.find((t) => t.net === "gnd")!;
-    let length = 0;
-    for (let i = 1; i < gnd.pts.length; i++) {
-      length += Math.hypot(gnd.pts[i]!.x - gnd.pts[i - 1]!.x, gnd.pts[i]!.y - gnd.pts[i - 1]!.y);
-    }
-    expect(length * k).toBeLessThan(2 * SWITCH_PITCH_MM + slide_switch.pads[0]!.w);
-
-    const r = planRoutes(faces, gaps, { ...base, switches: [gnd.pts[Math.floor(gnd.pts.length / 2)]!] });
-    expect(r.switches).toHaveLength(0);
-    expect(r.traces.filter((t) => t.net === "gnd")).toHaveLength(1);
+  it("refuses a run too short to seat the part", () => {
+    // short runs are not broken, tested on breakRuns since no bundled run is too short for the switch
+    const run = { net: "pwr" as const, pts: [{ x: 0, y: 0 }, { x: 1, y: 0 }] };
+    const tooBig = breakRuns([run], [{ x: 0.5, y: 0 }], 4, { before: 4, after: 4 });
+    expect(tooBig.traces).toEqual([run]);
+    expect(tooBig.placed).toEqual([]);
   });
 
   it("takes a switch and a resistor on the same circuit", () => {
-    const { faces, gaps, base, plain, mid, k } = fixture(3);
+    const { faces, gaps, base, plain, mid } = fixture(3);
     const pwr = plain.traces.filter((t) => t.net === "pwr");
     const other = pwr[pwr.length - 1]!;
     const at = other.pts[Math.floor(other.pts.length / 2)]!;
     const r = planRoutes(faces, gaps, { ...base, resistors: [mid], switches: [at] });
     expect(r.resistors).toHaveLength(1);
     expect(r.switches).toHaveLength(1);
-    const removed = (totalLength(plain.traces) - totalLength(r.traces)) * k;
-    expect(removed).toBeCloseTo(RESISTOR_MM + SWITCH_GAP_MM, 1);
+    // two switch lands plus one more run from the resistor break
+    expect(r.traces.filter((t) => t.width !== undefined)).toHaveLength(2);
   });
 });
