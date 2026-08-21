@@ -176,9 +176,22 @@ describe("model/switch", () => {
     const along = (p: { x: number; y: number }): number => (p.x - a.x) * ux + (p.y - a.y) * uy;
     const span = Math.hypot(b.x - a.x, b.y - a.y);
     const sides = sh.leads.map((l) => along({ x: (l.a.x + l.b.x) / 2, y: (l.a.y + l.b.y) / 2 }));
-    // break is one pitch, so terminals 2 and 3 sit on the cut edges
+    // Two terminals behind the break, one past it.
     expect(sides.filter((d) => d <= 1e-9)).toHaveLength(2);
-    expect(sides.filter((d) => d >= span - 1e-9)).toHaveLength(1);
+    expect(sides.filter((d) => d > 1e-9)).toHaveLength(1);
+    void span;
+
+    // contacts at the part's own pitch even where the run bends in the break
+    const ordered = [...sides].sort((x, y) => x - y);
+    expect(ordered[1]! - ordered[0]!).toBeCloseTo(SWITCH_PITCH_MM, 6);
+    expect(ordered[2]! - ordered[1]!).toBeCloseTo(SWITCH_PITCH_MM, 6);
+
+    // All three on the copper's centreline, not off its edge.
+    for (const l of sh.leads) {
+      const c = { x: (l.a.x + l.b.x) / 2, y: (l.a.y + l.b.y) / 2 };
+      const off = (c.x - a.x) * -uy + (c.y - a.y) * ux;
+      expect(Math.abs(off)).toBeLessThan(1e-9);
+    }
 
     // And it is drawn on the file, not cut into it.
     const out = buildCopperSvgExport(

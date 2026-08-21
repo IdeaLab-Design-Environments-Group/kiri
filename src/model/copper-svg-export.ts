@@ -607,7 +607,8 @@ export function switchShape(a: Vec2, b: Vec2, tape: number, cross = tape): Resis
   // twice the pad offset, so the near edge meets the pad row and the holes sit in the middle
   const bodyW = 2 * SWITCH.offset;
   return {
-    leads: [pad(a, -L, p0), pad(a, 0, p0), pad(b, 0, p0)],
+    // part pitch, since the chord across the bent break is shorter (2.25mm vs 2.489mm on house)
+    leads: [pad(a, -SWITCH.pitch, p0), pad(a, 0, p0), pad(a, SWITCH.pitch, p0)],
     body: {
       x: cx - bodyL / 2, y: cy - bodyW / 2, w: bodyL, h: bodyW,
       angle: (Math.atan2(dy, dx) * 180) / Math.PI, cx, cy,
