@@ -636,37 +636,35 @@ describe("model/copper-svg-export", () => {
   });
 
   describe("annotation", () => {
-    const built = () => {
+    const built = (withParts = true) => {
       const { fold, traces, tapeW, keepOff, pads } = planned("house.fkld", 3);
-      const faces = flatFaces(fold);
-      const term = batteryTerminals(faces[0]!.centroid, patternDiag(faces), faces[0]!.poly, tapeW);
-      return buildCopperCarrierExport(fold, traces, tapeW, "k", keepOff, undefined, undefined, pads);
+      const pwr = traces.find((t) => t.net === "pwr")!;
+      const at = pwr.pts[Math.floor(pwr.pts.length / 2)]!;
+      const res = withParts ? [{ a: at, b: pwr.pts[Math.min(1, pwr.pts.length - 1)]! }] : [];
+      return buildCopperCarrierExport(
+        fold, traces, tapeW, "k", keepOff, undefined, undefined, pads, res,
+      );
     };
 
-    it("says which run is which net", () => {
-      // the carrier is one colour, so the annotation shows which run is positive and LED orientation
+    it("marks the parts and leaves the copper to the carrier", () => {
+      // the carrier is one filled copper piece, runs are not redrawn in net colours
       const svg = built().svg;
-      // annotation draws over the filled carrier so net colours stay visible
-      expect(svg.indexOf('<g id="carrier"')).toBeLessThan(svg.indexOf('<g id="annotation"'));
+      // The annotation group follows the cut, so it draws over the copper rather than under it.
       const ann = svg.slice(svg.indexOf('<g id="annotation"'));
-      expect(ann).toContain("#ff0000");   // PWR
-      expect(ann).toContain("#222222");   // GND
-      // filled copper, the same shapes the strips file cuts
-      expect(ann).toMatch(/fill="#ff0000" fill-rule="nonzero"/);
-      // copper only, markers over a strip would widen it past the cut line
-      expect(ann).not.toContain("<circle");
-      expect(ann).not.toContain("<text");
-      expect(ann).not.toContain("#d8b24a");
+      expect(ann).not.toContain("#ff0000");   // no PWR run redrawn
+      expect(ann).not.toContain("#222222");   // nor GND
+      // What is left is the part: where it goes, and which way round.
+      expect(ann).toContain("#111111");       // its body
+      expect(ann).toContain("#c3cad6");       // its leads
     });
 
     it("keeps the annotation out of the cut, so it can be switched off", () => {
       // every carrier path is cut, so annotations live in their own group
       const svg = built().svg;
       const cut = cutLayer(svg);
-      expect(cut).not.toContain("#ff0000");
-      expect(cut).not.toContain("#d8b24a");
+      expect(cut).not.toContain("#111111");
+      expect(cut).not.toContain("#c3cad6");
       expect(cut).not.toContain("<circle");
-      expect(cut).not.toContain("<text");
     });
 
     it("is left out entirely when there is nothing to annotate", () => {
@@ -675,21 +673,23 @@ describe("model/copper-svg-export", () => {
     });
 
     it("mirrors with the cut it annotates", () => {
-      // marks share the transform, so mirroring can't put + on the wrong terminal
+      // parts share the transform, so mirroring can't mark a part off its copper
       const { fold, traces, tapeW, pads } = planned("house.fkld", 3);
-      const faces = flatFaces(fold);
-      const term = batteryTerminals(faces[0]!.centroid, patternDiag(faces), faces[0]!.poly, tapeW);
-      const plain = buildCopperCarrierExport(fold, traces, tapeW, "k", [], undefined, undefined, pads);
-      const flipped = buildCopperCarrierExport(
-        fold, traces, tapeW, "k", [], { x: true, y: false }, undefined, pads,
+      const pwr = traces.find((t) => t.net === "pwr")!;
+      const res = [{ a: pwr.pts[Math.floor(pwr.pts.length / 2)]!, b: pwr.pts[1]! }];
+      const plain = buildCopperCarrierExport(
+        fold, traces, tapeW, "k", [], undefined, undefined, pads, res,
       );
-      // The first x in the annotation's first filled ring.
-      const cx = (svg: string): number =>
-        Number(
-          svg
-            .slice(svg.indexOf('<g id="annotation"'))
-            .match(/<path d="M ([\d.-]+)/)![1],
-        );
+      const flipped = buildCopperCarrierExport(
+        fold, traces, tapeW, "k", [], { x: true, y: false }, undefined, pads, res,
+      );
+      // a lead's midpoint, since mirroring swaps the band's ends
+      const cx = (svg: string): number => {
+        const m = svg
+          .slice(svg.indexOf('<g id="annotation"'))
+          .match(/<line[^>]*?x1="([\d.-]+)"[^>]*?x2="([\d.-]+)"/)!;
+        return (Number(m[1]) + Number(m[2])) / 2;
+      };
       const { w } = sheetFrame(fold);
       expect(cx(flipped.svg)).toBeCloseTo(w - cx(plain.svg), 2);
     });

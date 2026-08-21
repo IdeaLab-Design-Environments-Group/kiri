@@ -533,15 +533,7 @@ function annotationLayer(
 ): string {
   const parts: string[] = [];
 
-  // copper as the strips file draws it, filled outline, so the cut width shows
-  for (const t of traces) {
-    const ring = stripOutline(t, tapeW, pads);
-    if (ring.length < 3) continue;
-    const colour = t.net === "pwr" ? PWR_FILL : GND_FILL;
-    parts.push(`<path d="${ringPath(ring.map(T))}" fill="${colour}" fill-rule="nonzero" />`);
-  }
-
-  // resistors drawn over the copper, as they're laid
+  // only parts here, the carrier shape is already the copper
   for (const r of resistors) parts.push(...resistorMarks(r, tapeW * scale, T, partMm));
   for (const r of switches) parts.push(...switchMarks(r, tapeW * scale, T, partMm));
 
@@ -618,8 +610,8 @@ export function switchShape(a: Vec2, b: Vec2, tape: number, cross = tape): Resis
   const idle = { x: row.x - px * SWITCH.pitch, y: row.y - py * SWITCH.pitch };
   // The housing spans both rows, centred between them.
   const cx = (a.x + row.x) / 2, cy = (a.y + row.y) / 2;
-  // across the rail, narrower than the terminals so the legs stick out at the ends
-  const bodyL = 2 * SWITCH.pitch - p0.w;
+  // across the rail out to the throw centres, so each terminal half overlaps a housing corner
+  const bodyL = 2 * SWITCH.pitch;
   // along the rail, edge to edge between the pad rows so each terminal half overhangs
   const bodyW = SWITCH.rowSep;
   // A pad at its own size: `w` across the part's long axis, `h` along the rail.
