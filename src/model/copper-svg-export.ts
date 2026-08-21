@@ -16,6 +16,9 @@ const TAB_EVERY_MM = 60;
 /** Max tabs per run, each is a spot joined to the waste. */
 const MAX_TABS_PER_RUN = 2;
 
+/** Extra cost in tape widths for reaching a wall that already has a tab. */
+const CROWD_TOLL = 6;
+
 /** Carrier frame border width outside the pattern window. */
 const FRAME_BUFFER = 5;
 
@@ -779,6 +782,8 @@ export function buildCopperCarrierExport(
   let padTabs = 0;
   let componentTabs = 0;
   const tabPaths: Vec2[][] = [];
+  /** All tabs placed so far, to avoid them and their walls. */
+  const chosen: { side: Side; path: Vec2[] }[] = [];
   const quads: Vec2[][] = [];
   /** Built tabs, held until all quads exist since redundancy depends on the rest. */
   /** Held per ring: two tabs make two arcs of the same ring, emitted once. */
@@ -802,7 +807,7 @@ export function buildCopperCarrierExport(
     const picks: { index: number; side: Side; path: Vec2[] }[] = [];
     const taken = [...avoid];
     for (let t = 0; t < want; t++) {
-      const choice = pickTab(ring, others, win, tape, taken);
+      const choice = pickTab(ring, others, win, tape, taken, chosen);
       if (!choice) break;
       // first tab is taken as is, extras only if clean
       if (t > 0 && (!choice.clear || choice.onComponent || choice.overComponent)) break;
@@ -812,6 +817,8 @@ export function buildCopperCarrierExport(
       tabPaths.push(choice.path);
       taken.push(ring[choice.index]!);
       picks.push({ index: choice.index, side: choice.side, path: choice.path });
+      // every tab on the sheet, they all share the four walls
+      chosen.push({ side: choice.side, path: choice.path });
     }
     if (!picks.length) return;
 
@@ -962,6 +969,8 @@ function pickTab(
   win: Win,
   tapeW: number,
   avoid: Vec2[],
+  /** Tabs already placed. Crowded walls cost more and tabs on top of placed ones are skipped if possible. */
+  placed: { side: Side; path: Vec2[] }[] = [],
 ): {
   index: number;
   side: Side;
@@ -1006,9 +1015,17 @@ function pickTab(
       }
     });
   }
-  candidates.sort((a, b) => a.reach - b.reach || a.index - b.index);
+  // charge for crowded walls in tape widths, enough to shift a tab to another wall
+  const crowd = (side: Side): number => placed.filter((q) => q.side === side).length;
+  candidates.sort(
+    (a, b) =>
+      a.reach + crowd(a.side) * tapeW * CROWD_TOLL - (b.reach + crowd(b.side) * tapeW * CROWD_TOLL) ||
+      a.index - b.index,
+  );
 
   let fallback: { index: number; side: Side; path: Vec2[]; over?: boolean } | null = null;
+  /** Clear of copper and parts but on a placed tab. Better than going over a part. */
+  let crowded: { index: number; side: Side; path: Vec2[] } | null = null;
   for (const c of candidates) {
     const a = ring[c.index]!;
     const across = perpTo(c.side);
@@ -1037,11 +1054,30 @@ function pickTab(
       return false;
     });
     if (!blocked) {
+      // avoid stacking on a placed tab, snipping one would cut the other
+      const onAnother = placed.some((q) => {
+        for (let k = 1; k < path.length; k++) {
+          for (let j = 1; j < q.path.length; j++) {
+            if (segSegDist(path[k - 1]!, path[k]!, q.path[j - 1]!, q.path[j]!) < tapeW) return true;
+          }
+        }
+        return false;
+      });
+      if (onAnother) {
+        if (!crowded) crowded = { index: c.index, side: c.side, path };
+        continue;
+      }
       return {
         index: c.index, side: c.side, path,
         clear: true, onComponent: forcedOntoComponent, overComponent: false,
       };
     }
+  }
+  if (crowded) {
+    return {
+      index: crowded.index, side: crowded.side, path: crowded.path,
+      clear: true, onComponent: forcedOntoComponent, overComponent: false,
+    };
   }
   return fallback
     ? {
