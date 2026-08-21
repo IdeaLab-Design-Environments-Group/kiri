@@ -741,6 +741,7 @@ export function planRoutes(
         toFlat(SWITCH_PITCH_MM),
         toFlat(slide_switch.pads[0]!.h),
         toFlat(slide_switch.pads[0]!.w),
+        toFlat(SWITCH_ROW_MM),
       ),
     ),
   ];
@@ -760,8 +761,13 @@ export const RESISTOR_MM =
 /** Switch pad pitch in mm, from pcb.py slide_switch (C&K AYZ0102AGRLC). Break falls between pads 2 and 3. */
 export const SWITCH_PITCH_MM = slide_switch.pads[1]!.cx - slide_switch.pads[0]!.cx;
 
-/** Copper a switch removes in mm: the distance between its two pad rows */
-export const SWITCH_GAP_MM = slide_switch.pads[0]!.cy - slide_switch.pads[1]!.cy;
+/** Distance between the switch's two pad rows in mm. The break adds a neck so the idle throw is clear. */
+export const SWITCH_ROW_MM = slide_switch.pads[0]!.cy - slide_switch.pads[1]!.cy;
+
+/** How far the outgoing tape stops short of the pad row in mm, so the idle throw clears it by about 1mm */
+export const SWITCH_NECK_MM = 1.4;
+
+export const SWITCH_GAP_MM = SWITCH_ROW_MM + SWITCH_NECK_MM;
 
 /**
  * Cut the run each resistor sits on, or the copper underneath shorts it out. Either rail works.
@@ -821,20 +827,28 @@ export function breakRuns(
  * Land copper under a switch: a stub to the common and an L to one throw. The other throw stays off
  * the copper, which opens the circuit. Stubs are pad width so they do not short across terminals.
  */
-function switchLand(span: PartSpan, pitch: number, padW: number, padL: number): Trace2D[] {
+function switchLand(
+  span: PartSpan,
+  pitch: number,
+  padW: number,
+  padL: number,
+  rowSep: number,
+): Trace2D[] {
   const { a, b } = span;
   const d = sub(b, a);
   const L = len(d);
   if (L < 1e-12) return [];
   const u = { x: d.x / L, y: d.y / L };
   const p = { x: -u.y, y: u.x };
-  // Common at the near cut end, throws at the far one. One throw gets a land, the bare one opens the circuit.
+  // Common at the near cut end, throws a row along. One throw gets a land, the bare one opens the circuit.
   const over = padL / 2;
-  const live = { x: b.x + p.x * (pitch + over), y: b.y + p.y * (pitch + over) };
-  // land runs half a pad past its terminal so the whole pad has copper under it
+  const row = { x: a.x + u.x * rowSep, y: a.y + u.y * rowSep };
+  const live = { x: row.x + p.x * (pitch + over), y: row.y + p.y * (pitch + over) };
+  // land centred on the terminal, half a pad each way, so the whole pad has copper under it
+  const commonStart = { x: a.x - u.x * over, y: a.y - u.y * over };
   const commonEnd = { x: a.x + u.x * over, y: a.y + u.y * over };
   return [
-    { net: span.net, pts: [a, commonEnd], width: padW },
+    { net: span.net, pts: [commonStart, commonEnd], width: padW },
     { net: span.net, pts: [b, live], width: padW },
   ];
 }

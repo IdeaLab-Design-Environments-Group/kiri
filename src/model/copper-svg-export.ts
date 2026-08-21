@@ -54,6 +54,8 @@ const SWITCH = {
   pitch: slide_switch.pads[1]!.cx - slide_switch.pads[0]!.cx,
   /** Housing offset from the pad row, the pads' offset from the part origin. */
   offset: slide_switch.pads[0]!.cy,
+  /** Edge-to-edge gap between the two pad rows. The break is this plus a neck. */
+  rowSep: slide_switch.pads[0]!.cy - slide_switch.pads[1]!.cy,
 };
 
 /** Resistor colours: black body, grey leads. */
@@ -607,13 +609,15 @@ export function switchShape(a: Vec2, b: Vec2, tape: number, cross = tape): Resis
   // common on the near edge, throws a pitch either side on the far edge. Only one gets a land
   const p0 = SWITCH.fp.pads[0]!;
   const common = a;
-  const live = { x: b.x + px * SWITCH.pitch, y: b.y + py * SWITCH.pitch };
-  const idle = { x: b.x - px * SWITCH.pitch, y: b.y - py * SWITCH.pitch };
+  // throws sit rowSep from the common, the far cut end is a neck further back
+  const row = { x: a.x + ux * SWITCH.rowSep, y: a.y + uy * SWITCH.rowSep };
+  const live = { x: row.x + px * SWITCH.pitch, y: row.y + py * SWITCH.pitch };
+  const idle = { x: row.x - px * SWITCH.pitch, y: row.y - py * SWITCH.pitch };
   // The housing spans both rows, centred between them.
-  const cx = (a.x + b.x) / 2, cy = (a.y + b.y) / 2;
+  const cx = (a.x + row.x) / 2, cy = (a.y + row.y) / 2;
   const bodyL = 2 * SWITCH.pitch + p0.w;   // across the rail: both throws and their pads
   // along the rail, edge to edge between the pad rows so each terminal half overhangs
-  const bodyW = L;
+  const bodyW = SWITCH.rowSep;
   // A pad at its own size: `w` across the part's long axis, `h` along the rail.
   const pad = (c: Vec2): { a: Vec2; b: Vec2; width: number } => {
     const half = p0.h / 2;
