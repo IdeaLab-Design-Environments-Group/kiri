@@ -138,13 +138,19 @@ export function buildCopperSvgExport(
   // cut width in mm, T already scales the outlines
   const tapeMm = tapeW * scale;
 
+  // SPDT idle-throw windows, on the same path as their strip so evenodd makes them holes
+  const windows = switches
+    .map((w) => switchShape(T(w.a), T(w.b), tapeMm, partMm)?.notch)
+    .filter((n): n is Vec2[] => !!n && n.length >= 3);
+
   const layer = (net: "pwr" | "gnd"): { body: string; count: number } => {
     const runs = traces.filter((t) => t.net === net && t.pts.length >= 2);
     const paths: string[] = [];
     for (const t of runs) {
-      const ring = stripOutline(t, tapeW, pads);
+      const ring = stripOutline(t, tapeW, pads).map(T);
       if (ring.length < 3) continue;
-      paths.push(`<path d="${ringPath(ring.map(T))}" />`);
+      const mine = windows.filter((n) => pointInRing(centreOf(n), ring));
+      paths.push(`<path d="${[ringPath(ring), ...mine.map(ringPath)].join(" ")}" />`);
     }
     return { body: paths.join("\n    "), count: paths.length };
   };
@@ -156,8 +162,8 @@ export function buildCopperSvgExport(
     ...switches.flatMap((r) => switchMarks(r, tapeMm, T, partMm)),
   ];
   const body =
-    `  <g id="pwr" fill="${PWR_FILL}" stroke="none" fill-rule="nonzero">\n    ${pwr.body}\n  </g>\n` +
-    `  <g id="gnd" fill="${GND_FILL}" stroke="none" fill-rule="nonzero">\n    ${gnd.body}\n  </g>` +
+    `  <g id="pwr" fill="${PWR_FILL}" stroke="none" fill-rule="evenodd">\n    ${pwr.body}\n  </g>\n` +
+    `  <g id="gnd" fill="${GND_FILL}" stroke="none" fill-rule="evenodd">\n    ${gnd.body}\n  </g>` +
     // parts layer, never cut
     (parts.length ? `\n  <g id="parts">\n    ${parts.join("\n    ")}\n  </g>` : "");
 
@@ -352,6 +358,13 @@ function crossingsAlong(a: Vec2, b: Vec2, solids: Vec2[][]): number[] {
 }
 
 /** Winding-number containment, so self-crossing runs count their overlap lobes as copper. */
+/** Mean of a ring's corners, enough to find which strip a small window is in. */
+function centreOf(ring: Vec2[]): Vec2 {
+  let x = 0, y = 0;
+  for (const p of ring) { x += p.x; y += p.y; }
+  return { x: x / ring.length, y: y / ring.length };
+}
+
 function pointInRing(p: Vec2, ring: Vec2[]): boolean {
   let wind = 0;
   for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
@@ -538,6 +551,8 @@ export interface ResistorShape {
   body: { x: number; y: number; w: number; h: number; angle: number; cx: number; cy: number };
   /** Mounting holes, if any. Drawn only, cutting holes is the user's call. */
   holes?: { c: Vec2; r: number }[];
+  /** Copper window under an SPDT idle pin, as a closed ring in sheet coords. Doesn't sever the run. */
+  notch?: Vec2[];
 }
 
 /** Resistor leads and body for a break, in sheet coords. Leads overlap each end by LEAD_OVER. */
@@ -598,17 +613,33 @@ export function switchShape(a: Vec2, b: Vec2, tape: number, cross = tape): Resis
       width: spec.w,
     };
   };
-  // The housing, a pad row's offset to one side, centred on the middle pad.
-  const cx = a.x + px * SWITCH.offset;
-  const cy = a.y + py * SWITCH.offset;
+  // terminals at part pitch along its axis, centred on the break (cut-end chord is short)
+  const m = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+  const at = (n: number): Vec2 => ({
+    x: m.x + ux * (n - 0.5) * SWITCH.pitch,
+    y: m.y + uy * (n - 0.5) * SWITCH.pitch,
+  });
+  const common = at(1);
+  // The housing, a pad row's offset to one side, centred on the common.
+  const cx = common.x + px * SWITCH.offset;
+  const cy = common.y + py * SWITCH.offset;
   // long enough for all three pads, deep enough to cover the holes
   const p0 = SWITCH.fp.pads[0]!;
   const bodyL = 2 * SWITCH.pitch + p0.w;
   // twice the pad offset, so the near edge meets the pad row and the holes sit in the middle
   const bodyW = 2 * SWITCH.offset;
+  // idle throw is a pitch past the common, its copper is cut away
+  const idle = at(2);
+  const clear = 0.3;                     // bare pattern round the pad, so the window can be weeded
+  const nl = (p0.w + 2 * clear) / 2, nw = (p0.h + 2 * clear) / 2;
+  const corner = (dl: number, dw: number): Vec2 => ({
+    x: idle.x + ux * dl + px * dw,
+    y: idle.y + uy * dl + py * dw,
+  });
   return {
-    // part pitch, since the chord across the bent break is shorter (2.25mm vs 2.489mm on house)
-    leads: [pad(a, -SWITCH.pitch, p0), pad(a, 0, p0), pad(a, SWITCH.pitch, p0)],
+    // terminal 1 on the incoming rail, common on the outgoing, idle over the window, at part pitch
+    leads: [pad(at(0), 0, p0), pad(common, 0, p0), pad(idle, 0, p0)],
+    notch: [corner(-nl, -nw), corner(nl, -nw), corner(nl, nw), corner(-nl, nw)],
     body: {
       x: cx - bodyL / 2, y: cy - bodyW / 2, w: bodyL, h: bodyW,
       angle: (Math.atan2(dy, dx) * 180) / Math.PI, cx, cy,
@@ -879,7 +910,11 @@ export function buildCopperCarrierExport(
   const tight = stitchLoops(drawn.filter((d) => !d.closed).map((d) => d.pts), 1e-6);
   const closing = stitchLoops(tight.open, tape * 0.1);
   const stitched = { loops: [...tight.loops, ...closing.loops], open: closing.open };
-  const loops = [...preClosed, ...stitched.loops];
+  // idle-throw windows added as closed loops, clipping would delete them. evenodd makes them holes
+  const windows = switches
+    .map((w) => switchShape(T(w.a), T(w.b), tape, partMm)?.notch)
+    .filter((n): n is Vec2[] => !!n && n.length >= 3);
+  const loops = [...preClosed, ...stitched.loops, ...windows];
   const cutLayer =
     `  <g id="carrier" fill="${CARRIER_FILL}" stroke="none" fill-rule="evenodd">\n    ` +
     `<path d="${loops.map(ringPath).join(" ")}" />` +

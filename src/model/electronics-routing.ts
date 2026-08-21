@@ -722,7 +722,13 @@ export function planRoutes(
   }
 
   const withRes = breakForResistors(best, circuit.resistors ?? [], tapeW);
-  const withSw = breakRuns(withRes.traces, circuit.switches ?? [], (SWITCH_PITCH_MM * tapeW) / TAPE_MM);
+  // switch reaches a half-pitch behind the cut and three in front, plus half a pad, see SWITCH_GAP_MM
+  const toFlat = (mm: number): number => (mm * tapeW) / TAPE_MM;
+  const swPad = slide_switch.pads[0]!.w / 2;
+  const withSw = breakRuns(withRes.traces, circuit.switches ?? [], toFlat(SWITCH_GAP_MM), {
+    before: toFlat(SWITCH_PITCH_MM / 2 + swPad),
+    after: toFlat((3 * SWITCH_PITCH_MM) / 2 + swPad),
+  });
   return {
     traces: withSw.traces,
     pads,
@@ -738,6 +744,10 @@ export const RESISTOR_MM =
 
 /** Switch pad pitch in mm, from pcb.py slide_switch (C&K AYZ0102AGRLC). Break falls between pads 2 and 3. */
 export const SWITCH_PITCH_MM = slide_switch.pads[1]!.cx - slide_switch.pads[0]!.cx;
+
+/** Copper a switch removes in mm: pitch minus a pad and a margin, so terminal 1 and common sit on copper */
+export const SWITCH_GAP_MM =
+  SWITCH_PITCH_MM - slide_switch.pads[0]!.w - 2 * 0.2;
 
 /**
  * Cut the run each resistor sits on, or the copper underneath shorts it out. Either rail works.
@@ -757,6 +767,8 @@ export function breakRuns(
   traces: Trace2D[],
   parts: { x: number; y: number }[],
   gap: number,
+  /** Copper the part needs either side of the break centre. A switch's terminals run past its gap. */
+  reach: { before: number; after: number } = { before: gap, after: gap },
 ): { traces: Trace2D[]; placed: PartSpan[] } {
   const placed: PartSpan[] = [];
   if (!parts.length) return { traces, placed };
@@ -776,13 +788,15 @@ export function breakRuns(
       }
     });
     if (bestRun < 0) continue; // no copper here, nothing to break
-    // slide the part inboard if dropped near an end, or the break eats the run's end and nothing is placed
-    const moved = fitWithin(out[bestRun]!, bestSeg, bestT, body);
+    // slide inboard if dropped near an end, turning the part round if only the other way fits
+    const forward = fitWithin(out[bestRun]!, bestSeg, bestT, reach.before, reach.after);
+    const moved = forward ?? fitWithin(out[bestRun]!, bestSeg, bestT, reach.after, reach.before);
     const split = moved
       ? splitRun(out, bestRun, moved.seg, moved.t, body)
       : { traces: out, span: null };
     out = split.traces;
-    if (split.span) placed.push(split.span);
+    // turned round, the span is reported end for end
+    if (split.span) placed.push(forward ? split.span : { a: split.span.b, b: split.span.a });
   }
   return { traces: out, placed };
 }
@@ -792,7 +806,8 @@ function fitWithin(
   run: Trace2D,
   seg: number,
   t: number,
-  body: number,
+  before: number,
+  after: number,
 ): { seg: number; t: number } | null {
   const segs: number[] = [];
   let total = 0;
@@ -801,12 +816,12 @@ function fitWithin(
     segs.push(l);
     total += l;
   }
-  // run needs two bodies: a half cut out each side and a half left each side to grip
-  if (total <= 2 * body) return null;
+  // Enough copper either side of the break's centre to seat the part.
+  if (total <= before + after) return null;
   let at = 0;
   for (let i = 0; i < seg - 1; i++) at += segs[i]!;
   at += (segs[seg - 1] ?? 0) * t;
-  const want = Math.min(Math.max(at, body), total - body);
+  const want = Math.min(Math.max(at, before), total - after);
   // Back to a segment and a fraction along it.
   let acc = 0;
   for (let i = 0; i < segs.length; i++) {
