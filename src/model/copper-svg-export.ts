@@ -604,22 +604,16 @@ export function switchShape(a: Vec2, b: Vec2, tape: number, cross = tape): Resis
   if (L < 1e-9) return null;
   const ux = dx / L, uy = dy / L;
   const px = -uy, py = ux;               // across the run, towards the body
-  // across the break: common mid-gap, live throw a pitch one way, idle over bare pattern the other
-  const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
-  const across = (n: number): Vec2 => ({
-    x: mid.x + px * n * SWITCH.pitch,
-    y: mid.y + py * n * SWITCH.pitch,
-  });
-  const common = across(0);
-  const live = across(1);   // the throw the outgoing run reaches
-  const idle = across(-1);  // the throw over bare pattern
-  // housing offset from the row, on the pads' offset side
-  const cx = common.x + ux * SWITCH.offset;
-  const cy = common.y + uy * SWITCH.offset;
+  // common on the near edge, throws a pitch either side on the far edge. Only one gets a land
   const p0 = SWITCH.fp.pads[0]!;
-  const bodyL = 2 * SWITCH.pitch + p0.w;
-  const bodyW = 2 * SWITCH.offset;
-  // pad at its own size, across the row
+  const common = a;
+  const live = { x: b.x + px * SWITCH.pitch, y: b.y + py * SWITCH.pitch };
+  const idle = { x: b.x - px * SWITCH.pitch, y: b.y - py * SWITCH.pitch };
+  // The housing spans both rows, centred between them.
+  const cx = (a.x + b.x) / 2, cy = (a.y + b.y) / 2;
+  const bodyL = 2 * SWITCH.pitch + p0.w;   // across the rail: both throws and their pads
+  const bodyW = L + p0.h;                  // along it: edge to edge, plus a pad
+  // A pad at its own size: `w` across the part's long axis, `h` along the rail.
   const pad = (c: Vec2): { a: Vec2; b: Vec2; width: number } => {
     const half = p0.h / 2;
     return {

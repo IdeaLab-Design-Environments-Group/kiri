@@ -760,8 +760,8 @@ export const RESISTOR_MM =
 /** Switch pad pitch in mm, from pcb.py slide_switch (C&K AYZ0102AGRLC). Break falls between pads 2 and 3. */
 export const SWITCH_PITCH_MM = slide_switch.pads[1]!.cx - slide_switch.pads[0]!.cx;
 
-/** Copper a switch removes in mm: two pad widths plus a margin, so the live land clears the common */
-export const SWITCH_GAP_MM = 2 * slide_switch.pads[0]!.h + 0.6;
+/** Copper a switch removes in mm: the distance between its two pad rows */
+export const SWITCH_GAP_MM = slide_switch.pads[0]!.cy - slide_switch.pads[1]!.cy;
 
 /**
  * Cut the run each resistor sits on, or the copper underneath shorts it out. Either rail works.
@@ -828,17 +828,14 @@ function switchLand(span: PartSpan, pitch: number, padW: number, padL: number): 
   if (L < 1e-12) return [];
   const u = { x: d.x / L, y: d.y / L };
   const p = { x: -u.y, y: u.x };
-  const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }; // the common, in the middle of the break
-  const live = { x: mid.x + p.x * pitch, y: mid.y + p.y * pitch };
-  // land runs half a pad past its terminal so the whole pad has copper under it
+  // Common at the near cut end, throws at the far one. One throw gets a land, the bare one opens the circuit.
   const over = padL / 2;
-  const commonEnd = { x: mid.x + u.x * over, y: mid.y + u.y * over };
-  const liveEnd = { x: live.x + p.x * over, y: live.y + p.y * over };
-  // L-shaped land so it does not cut the corner past the common
-  const corner = { x: b.x + p.x * pitch, y: b.y + p.y * pitch };
+  const live = { x: b.x + p.x * (pitch + over), y: b.y + p.y * (pitch + over) };
+  // land runs half a pad past its terminal so the whole pad has copper under it
+  const commonEnd = { x: a.x + u.x * over, y: a.y + u.y * over };
   return [
     { net: span.net, pts: [a, commonEnd], width: padW },
-    { net: span.net, pts: [b, corner, liveEnd], width: padW },
+    { net: span.net, pts: [b, live], width: padW },
   ];
 }
 

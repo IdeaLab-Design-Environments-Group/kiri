@@ -49,14 +49,16 @@ let r_1206 =
   }
 
 let slide_switch =
-  (* slide_switch: pads .039x.047 at x = ±.098 and 0, y = .1, holes .034 at x = ±.118/2 *)
+  (* class slide_switch: pads .039 x .047 at x = -.098, 0, .098 and y = .1,
+  holes .034 across at x = ±.118/2, y = 0.
+  Unlike pcb.py the common sits on the edge opposite the throws, so a rail can pass through. *)
   {
     name = "slide_switch";
-    source = "pcb.py class slide_switch - C&K AYZ0102AGRLC";
+    source = "pcb.py class slide_switch - C&K AYZ0102AGRLC (common moved to the far edge)";
     pads =
       [
         { cx = -0.098; cy = 0.1; w = 0.039; h = 0.047; label = "1" };
-        { cx = 0.0; cy = 0.1; w = 0.039; h = 0.047; label = "2" };
+        { cx = 0.0; cy = -0.1; w = 0.039; h = 0.047; label = "2 common" };
         { cx = 0.098; cy = 0.1; w = 0.039; h = 0.047; label = "3" };
       ];
     holes = [ { hx = -0.118 /. 2.0; hy = 0.0; hr = 0.034 /. 2.0 }; { hx = 0.118 /. 2.0; hy = 0.0; hr = 0.034 /. 2.0 } ];
