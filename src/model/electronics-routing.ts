@@ -775,12 +775,48 @@ export function breakRuns(
         if (d < bestD) { bestD = d; bestRun = ti; bestSeg = i; bestT = u; }
       }
     });
-    if (bestRun < 0) continue; // no PWR copper here, nothing to break
-    const split = splitRun(out, bestRun, bestSeg, bestT, body);
+    if (bestRun < 0) continue; // no copper here, nothing to break
+    // slide the part inboard if dropped near an end, or the break eats the run's end and nothing is placed
+    const moved = fitWithin(out[bestRun]!, bestSeg, bestT, body);
+    const split = moved
+      ? splitRun(out, bestRun, moved.seg, moved.t, body)
+      : { traces: out, span: null };
     out = split.traces;
     if (split.span) placed.push(split.span);
   }
   return { traces: out, placed };
+}
+
+/** Move a break inboard until a half-body fits each side, measured along the run. Null if too short. */
+function fitWithin(
+  run: Trace2D,
+  seg: number,
+  t: number,
+  body: number,
+): { seg: number; t: number } | null {
+  const segs: number[] = [];
+  let total = 0;
+  for (let i = 1; i < run.pts.length; i++) {
+    const l = len(sub(run.pts[i]!, run.pts[i - 1]!));
+    segs.push(l);
+    total += l;
+  }
+  // run needs two bodies: a half cut out each side and a half left each side to grip
+  if (total <= 2 * body) return null;
+  let at = 0;
+  for (let i = 0; i < seg - 1; i++) at += segs[i]!;
+  at += (segs[seg - 1] ?? 0) * t;
+  const want = Math.min(Math.max(at, body), total - body);
+  // Back to a segment and a fraction along it.
+  let acc = 0;
+  for (let i = 0; i < segs.length; i++) {
+    if (want <= acc + segs[i]! || i === segs.length - 1) {
+      const f = segs[i]! > 0 ? Math.min(Math.max((want - acc) / segs[i]!, 0), 1) : 0;
+      return { seg: i + 1, t: f };
+    }
+    acc += segs[i]!;
+  }
+  return null;
 }
 
 /** Split run ri at a point, leaving body of bare pattern between the halves */

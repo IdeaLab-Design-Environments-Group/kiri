@@ -604,7 +604,8 @@ export function switchShape(a: Vec2, b: Vec2, tape: number, cross = tape): Resis
   // long enough for all three pads, deep enough to cover the holes
   const p0 = SWITCH.fp.pads[0]!;
   const bodyL = 2 * SWITCH.pitch + p0.w;
-  const bodyW = SWITCH.offset;
+  // twice the pad offset, so the near edge meets the pad row and the holes sit in the middle
+  const bodyW = 2 * SWITCH.offset;
   return {
     leads: [pad(a, -L, p0), pad(a, 0, p0), pad(b, 0, p0)],
     body: {
@@ -621,15 +622,16 @@ export function switchShape(a: Vec2, b: Vec2, tape: number, cross = tape): Resis
 
 function partMarks(sh: ResistorShape, bodyFill: string): string[] {
   const { leads, body } = sh;
+  // housing first, then pads on top so the copper stays visible
   return [
+    `<rect x="${fmt(body.x)}" y="${fmt(body.y)}" width="${fmt(body.w)}" ` +
+      `height="${fmt(body.h)}" rx="${fmt(body.h * 0.18)}" fill="${bodyFill}" ` +
+      `transform="rotate(${fmt(body.angle)} ${fmt(body.cx)} ${fmt(body.cy)})" />`,
     ...leads.map(
       (l) =>
         `<line x1="${fmt(l.a.x)}" y1="${fmt(l.a.y)}" x2="${fmt(l.b.x)}" y2="${fmt(l.b.y)}" ` +
         `stroke="${RES_LEAD}" stroke-width="${fmt(l.width)}" stroke-linecap="butt" />`,
     ),
-    `<rect x="${fmt(body.x)}" y="${fmt(body.y)}" width="${fmt(body.w)}" ` +
-      `height="${fmt(body.h)}" rx="${fmt(body.h * 0.18)}" fill="${bodyFill}" ` +
-      `transform="rotate(${fmt(body.angle)} ${fmt(body.cx)} ${fmt(body.cy)})" />`,
     ...(sh.holes ?? []).map(
       (h) =>
         `<circle cx="${fmt(h.c.x)}" cy="${fmt(h.c.y)}" r="${fmt(h.r)}" fill="none" ` +
