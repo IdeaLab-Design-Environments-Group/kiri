@@ -109,8 +109,24 @@ let rectangle w h : poly list =
   [ [ (-.w /. 2., h /. 2.); (w /. 2., h /. 2.); (w /. 2., -.h /. 2.);
       (-.w /. 2., -.h /. 2.); (-.w /. 2., h /. 2.) ] ]
 
+(** Arc tessellation tolerance: max sagitta 5µm, well below cutter and screen resolution.
+Step θ_max = 2·acos(1 − tol/r), with at least 16 chords per turn so corners don't read as chamfers. *)
+
+let chord_tolerance = 0.005 /. 25.4
+
+(** Chords to sweep [sweep] rad at radius [r] within chord_tolerance, at least [floor] *)
+let arc_steps ~floor:min_steps r sweep =
+  if r <= 0. then min_steps
+  else
+    let ratio = chord_tolerance /. r in
+    if ratio >= 2. then min_steps (* tolerance swallows the whole circle *)
+    else
+      let theta_max = 2. *. acos (1. -. ratio) in
+      Stdlib.max min_steps (int_of_float (Float.ceil (sweep /. theta_max)))
+
+(** Circle tessellated per quarter, so there is a vertex on each axis and the bounding box is exact *)
 let circle r : poly list =
-  let n = 180 in
+  let n = 4 * arc_steps ~floor:4 r (Float.pi /. 2.) in
   let pts =
     List.init n (fun i ->
         let theta = Float.pi *. 2. /. float_of_int n *. float_of_int i in
@@ -118,10 +134,21 @@ let circle r : poly list =
   in
   [ pts @ [ List.hd pts ] ]
 
+(** KiCad trapezoid: rectangle with opposite sides shortened by [rect_delta], corners per KiCad's
+TransformTrapezoidToPolygon. No vendored pad has a delta, so the sign is unverified here. *)
+let trapezoid w h dx dy : poly list =
+  let hw = w /. 2. and hh = h /. 2. and ddx = dx /. 2. and ddy = dy /. 2. in
+  (* start top-left, negated to y-up, to match rectangle's winding *)
+  let pts =
+    [ (-.hw +. ddy, hh +. ddx); (hw -. ddy, hh -. ddx);
+      (hw +. ddy, -.hh +. ddx); (-.hw -. ddy, -.hh -. ddx) ]
+  in
+  [ pts @ [ List.hd pts ] ]
+
 (** Rounded rectangle, corner radius [rratio] of the shorter side. [1.] gives an oval *)
 let round_rect w h rratio : poly list =
-  let per_corner = 10 in
   let radius = Float.min w h *. rratio /. 2. in
+  let per_corner = arc_steps ~floor:4 radius (Float.pi /. 2.) + 1 in
   let corner (cx, cy) f =
     List.init per_corner (fun i ->
         let angle = Float.pi /. 2. *. float_of_int i /. float_of_int (per_corner - 1) in
@@ -149,8 +176,13 @@ let rotate_shape (shape : poly list) (deg : float) : poly list =
 
 (** {1 Emission} *)
 
-(** Shortest text that round-trips the double, so the generated file stays diff-stable *)
+(** Grid every emitted length snaps to (1e-6 inch), far below the 5µm tessellation error.
+A divisor because dividing by 1e6 gives the same double as the decimal literal. *)
+let coordinate_grid = 1e6
+
+(** Shortest text that round-trips the value snapped to coordinate_grid, so output stays diff-stable *)
 let fmt (v : float) : string =
+  let v = Float.round (v *. coordinate_grid) /. coordinate_grid in
   let v = if v = 0. then 0. else v in
   let rec try_prec p =
     if p > 17 then Printf.sprintf "%.17g" v
@@ -236,6 +268,13 @@ let of_string (src : string) : footprint =
               | "roundrect" ->
                   let ratio = match named items "roundrect_rratio" with r :: _ -> num r | [] -> 0. in
                   round_rect w h ratio
+              | "trapezoid" ->
+                  let dx, dy =
+                    match named items "rect_delta" with
+                    | x :: y :: _ -> (num x *. scale, num y *. scale)
+                    | _ -> (0., 0.)
+                  in
+                  trapezoid w h dx dy
               | "circle" -> circle (w /. 2.)
               | "oval" -> round_rect w h 1.
               | "custom" -> (

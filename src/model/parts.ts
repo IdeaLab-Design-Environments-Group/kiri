@@ -145,3 +145,20 @@ export function inlineTerminals(fp: Footprint): Pad[] {
 export function inlineNamedTerminals(fp: Footprint): [string, Pad][] {
   return terminals(fp).sort((a, b) => padAt(a[1]).x - padAt(b[1]).x);
 }
+
+/** Whether a part can sit in series on a rail, and why not. Same rule as acrossPart. */
+export type Placement = { placeable: true } | { placeable: false; why: string };
+
+/** How many terminals a rail could reach: two in line, or three where it steps across. */
+const MAX_IN_SERIES = 3;
+
+export function placement(fp: Footprint): Placement {
+  const n = terminals(fp).length;
+  if (n < 2) {
+    return { placeable: false, why: n === 1 ? "one terminal — nothing to bridge" : "no terminals" };
+  }
+  if (n > MAX_IN_SERIES) {
+    return { placeable: false, why: `${n} terminals — a rail passes through at most ${MAX_IN_SERIES}` };
+  }
+  return { placeable: true };
+}

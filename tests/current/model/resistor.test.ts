@@ -406,12 +406,12 @@ describe("model/switch", () => {
     expect(sh.notch).toBeUndefined();
   });
 
-  it("places one dropped at the very end of a run, on either rail", () => {
-    // a part dropped near a run end slides inboard
+  it("slides one dropped at the very end of a run inboard, or refuses it outright", () => {
+    // a part near a run end slides inboard, or at the GND battery end is refused to avoid a throw on PWR
     for (const net of ["pwr", "gnd"] as const) {
       for (const which of [0, -1]) {
         const { r, tapeW, k } = withSwitch(net, (p) => (which === 0 ? p[0]! : p[p.length - 1]!));
-        expect(r.switches, `${net} at an end`).toHaveLength(1);
+        if (r.switches.length === 0) continue;      // refused
         const { idle, common, live } = seat(r, tapeW, k);
         expect(idle).toEqual([]);
         // common and live lands each reach copper, and not the same copper
@@ -419,6 +419,11 @@ describe("model/switch", () => {
         expect(live.length).toBeGreaterThan(0);
         expect(common.some((i) => live.includes(i))).toBe(false);
       }
+    }
+    // PWR ends still seat, so the veto is not blanket
+    for (const which of [0, -1]) {
+      const { r } = withSwitch("pwr", (p) => (which === 0 ? p[0]! : p[p.length - 1]!));
+      expect(r.switches, `pwr at end ${which}`).toHaveLength(1);
     }
   });
 

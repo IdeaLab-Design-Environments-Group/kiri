@@ -16,22 +16,31 @@ export interface Box {
   h: number;
 }
 
-/** Pads on a copper layer are terminals, the rest are holes */
-export function isTerminal(pad: Pad): boolean {
+/** Whether a pad is on a copper layer, one of the terminal requirements */
+export function carriesCopper(pad: Pad): boolean {
   return pad.layers.some((l) => l === "F.Cu" || l === "B.Cu");
+}
+
+/**
+ * Whether a pad is a terminal: on copper and named. Plated mounting pegs are on copper but unnamed,
+ * and _N names are parser repeats.
+ */
+export function isTerminal(name: string, pad: Pad): boolean {
+  return carriesCopper(pad) && name !== "" && !/^_\d+$/.test(name);
 }
 
 /** Terminals in pad-number order as [name, pad] */
 export function terminals(fp: Footprint): [string, Pad][] {
   return Object.entries(fp)
-    .filter(([, p]) => isTerminal(p))
+    .filter(([name, p]) => isTerminal(name, p))
     .sort((a, b) => a[1].index - b[1].index);
 }
 
-/** Mechanical holes, cut but never wired */
+/** Mechanical holes, plated or not: anything not wired */
 export function holes(fp: Footprint): Pad[] {
-  return Object.values(fp)
-    .filter((p) => !isTerminal(p) && p.drill !== undefined)
+  return Object.entries(fp)
+    .filter(([name, p]) => !isTerminal(name, p) && p.drill !== undefined)
+    .map(([, p]) => p)
     .sort((a, b) => a.index - b.index);
 }
 

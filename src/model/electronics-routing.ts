@@ -50,6 +50,8 @@ export interface RoutedCircuit {
 export interface PartPlacement extends PartSpan {
   /** Component.id it was placed from */
   component: string;
+  /** Index into circuit.parts, translated from the per-group index */
+  source: number;
 }
 
 /** Gap a part bridges. a and b are the cut ends of the run where its contacts land. */
@@ -60,6 +62,8 @@ export interface PartSpan {
   net: "pwr" | "gnd";
   /** Which side of the rail the live throw takes. Set at placement by idleSide and used everywhere. */
   flip?: boolean;
+  /** Index of the placed part in breakRuns' input. Spans are not index-aligned, too-short runs drop parts. */
+  source: number;
 }
 
 /** @deprecated alias of PartSpan */
@@ -741,6 +745,9 @@ export function planRoutes(
   }
 
   const withRes = breakForResistors(best, circuit.resistors ?? [], tapeW);
+  // turning a resistor round swaps which terminal lands on which cut end, matters for polarised parts
+  const resistorFlips = circuit.resistors ?? [];
+  withRes.placed = withRes.placed.map((s) => (resistorFlips[s.source]?.flip ? turnRound(s) : s));
   // terminals run across the rail, so the part needs only its half-gap plus a pad each side
   const toFlat = (mm: number): number => (mm * tapeW) / TAPE_MM;
   const swPad = SPDT.pad;
@@ -750,8 +757,10 @@ export function planRoutes(
     after: swReach,
   });
   // pick switch facing before laying lands, so its own lands do not vote
+  const switchFlips = circuit.switches ?? [];
   for (const span of withSw.placed) {
-    span.flip = idleSide(
+    // author's choice if set, otherwise the side with free copper
+    span.flip = switchFlips[span.source]?.flip ?? idleSide(
       span,
       withSw.traces,
       toFlat(SWITCH_PITCH_MM),
@@ -759,6 +768,11 @@ export function planRoutes(
       toFlat(SWITCH_ROW_MM),
     );
   }
+  // drop seats that short the two nets through the part
+  withSw.placed = withSw.placed.filter((span) =>
+    clearOfOtherNet(span, withSw.traces, tapeW, toFlat(SWITCH_PITCH_MM),
+      { w: toFlat(swPad.w), h: toFlat(swPad.h) }, toFlat(SWITCH_ROW_MM)),
+  );
   const swLands = withSw.placed.flatMap((span) =>
     switchLand(
       span,
@@ -773,12 +787,13 @@ export function planRoutes(
   const placedParts: PartPlacement[] = [];
   const partLands: Trace2D[] = [];
   let partTraces = withSw.traces;
-  for (const [id, drops] of byComponent(circuit.parts ?? [])) {
+  for (const [id, group] of byComponent(circuit.parts ?? [])) {
     const fp = COMPONENTS.find((c) => c.id === id)?.footprint;
     // part missing from the library is left unplaced and reported
     if (!fp) continue;
     const fit = partFit(fp);
     if (!(fit.gap > 0)) continue; // nothing to break a rail for
+    const drops = group.map((g) => g.part);
     const broke = breakRuns(partTraces, drops, toFlat(fit.gap), {
       before: toFlat(fit.before),
       after: toFlat(fit.after),
@@ -789,7 +804,8 @@ export function planRoutes(
       // against current copper, own lands excluded, other parts' lands included
       const laid = [...partTraces, ...swLands, ...partLands];
       for (const span of broke.placed) {
-        span.flip = idleSide(
+        // The author's choice where there is one, as with the switch above.
+        span.flip = drops[span.source]?.flip ?? idleSide(
           span,
           laid,
           toFlat(across.pitch),
@@ -797,6 +813,10 @@ export function planRoutes(
           toFlat(across.rowSep),
         );
       }
+      broke.placed = broke.placed.filter((span) =>
+        clearOfOtherNet(span, laid, tapeW, toFlat(across.pitch),
+          { w: toFlat(across.pad.w), h: toFlat(across.pad.h) }, toFlat(across.rowSep)),
+      );
       for (const span of broke.placed) {
         partLands.push(
           ...switchLand(
@@ -809,7 +829,11 @@ export function planRoutes(
         );
       }
     }
-    for (const span of broke.placed) placedParts.push({ ...span, component: id });
+    for (const span of broke.placed) {
+      // in-line parts have no idle terminal, so a turn just swaps the two ends
+      const turned = !across && drops[span.source]?.flip ? turnRound(span) : span;
+      placedParts.push({ ...turned, component: id, source: group[span.source]!.at });
+    }
   }
 
   return {
@@ -822,15 +846,20 @@ export function planRoutes(
   };
 }
 
-/** Placed parts by component id, in drop order */
-function byComponent(parts: PlacedPart[]): [string, PlacedPart[]][] {
-  const by = new Map<string, PlacedPart[]>();
-  for (const p of parts) {
-    const group = by.get(p.component);
-    if (group) group.push(p);
-    else by.set(p.component, [p]);
-  }
+/** Placed parts by component id in drop order. Each keeps at, its index in circuit.parts. */
+function byComponent(parts: PlacedPart[]): [string, { part: PlacedPart; at: number }[]][] {
+  const by = new Map<string, { part: PlacedPart; at: number }[]>();
+  parts.forEach((part, at) => {
+    const group = by.get(part.component);
+    if (group) group.push({ part, at });
+    else by.set(part.component, [{ part, at }]);
+  });
   return [...by];
+}
+
+/** Same part end for end */
+function turnRound<T extends PartSpan>(span: T): T {
+  return { ...span, a: span.b, b: span.a };
 }
 
 /** Bare span between the pads of a 1206 resistor in mm, from its KiCad footprint (parts.ts) */
@@ -917,7 +946,7 @@ export function breakRuns(
   if (!parts.length) return { traces, placed };
   const body = gap;
   let out = traces;
-  for (const r of parts) {
+  for (const [at, r] of parts.entries()) {
     let bestRun = -1, bestSeg = -1, bestT = 0, bestD = Infinity;
     out.forEach((t, ti) => {
       for (let i = 1; i < t.pts.length; i++) {
@@ -942,7 +971,8 @@ export function breakRuns(
     out = split.traces;
     // turned round, the span is reported end for end
     if (split.span) {
-      placed.push(forward ? split.span : { a: split.span.b, b: split.span.a, net: split.span.net });
+      const span = split.span;
+      placed.push(forward ? { ...span, source: at } : { a: span.b, b: span.a, net: span.net, source: at });
     }
   }
   return { traces: out, placed };
@@ -980,6 +1010,46 @@ function idleSide(span: PartSpan, traces: Trace2D[], pitch: number, over: number
     return nearest;
   };
   return clearance(true) > clearance(false) + 1e-9;
+}
+
+/**
+ * Does a three-terminal part seated here keep every terminal off the other net's copper?
+ * A veto: if not, the part is not placed and is reported as not fitting.
+ */
+function clearOfOtherNet(
+  span: PartSpan, traces: Trace2D[], tapeW: number,
+  pitch: number, pad: { w: number; h: number }, rowSep: number,
+): boolean {
+  const d = sub(span.b, span.a);
+  const L = len(d);
+  if (L < 1e-12) return false;
+  const u = { x: d.x / L, y: d.y / L };
+  const p = acrossRun(u, span.flip);
+  const row = { x: span.a.x + u.x * rowSep, y: span.a.y + u.y * rowSep };
+  const centres = [
+    span.a,                                                                        // common
+    { x: row.x + p.x * pitch, y: row.y + p.y * pitch },                            // live throw
+    { x: row.x - p.x * pitch, y: row.y - p.y * pitch },                            // idle throw
+  ];
+  const other = traces.filter((t) => t.net !== span.net);
+  for (const c of centres) {
+    // check all four pad corners
+    for (const sx of [-1, 1]) {
+      for (const sy of [-1, 1]) {
+        const q = {
+          x: c.x + (p.x * sx * pad.w + u.x * sy * pad.h) / 2,
+          y: c.y + (p.y * sx * pad.w + u.y * sy * pad.h) / 2,
+        };
+        for (const t of other) {
+          const half = (t.width ?? tapeW) / 2;
+          for (let i = 1; i < t.pts.length; i++) {
+            if (distToSeg(q, t.pts[i - 1]!, t.pts[i]!) < half) return false;
+          }
+        }
+      }
+    }
+  }
+  return true;
 }
 
 /** Distance from a point to a segment */
@@ -1057,7 +1127,7 @@ function splitRun(
   seg: number,
   t: number,
   body: number,
-): { traces: Trace2D[]; span: ResistorSpan | null } {
+): { traces: Trace2D[]; span: Omit<ResistorSpan, "source"> | null } {
   const run = traces[ri]!;
   const a = run.pts[seg - 1]!, b = run.pts[seg]!;
   const at = { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t };

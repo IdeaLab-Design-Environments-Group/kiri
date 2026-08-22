@@ -6,7 +6,9 @@ import {
   RESISTOR_MM,
   SWITCH_GAP_MM,
   SWITCH_NECK_MM,
+  SWITCH_PITCH_MM,
   SWITCH_ROW_MM,
+  TAPE_MM,
   breakRuns,
   partFit,
   planRoutes,
@@ -74,6 +76,9 @@ function rect(w: number, h: number, x: number, y: number, index: number, hole = 
   };
 }
 
+/** Decimal places of a mm a library dimension is good to (1e-6 inch grid, 2.54e-5mm) */
+const GRID_DP = 4;
+
 describe("model/part-routing", () => {
   it("reads the 1206 resistor's own fit off its footprint — the same numbers `RESISTOR` has", () => {
     // generic path must give the identical float as the old special case
@@ -98,16 +103,16 @@ describe("model/part-routing", () => {
   });
 
   it("reads every other library part without being told anything about it", () => {
-    // each part's fit comes from its own pads
+    // each part's fit comes from its own pads, FabLib reflow 1206 parts are on 3mm centres
     for (const [fp, gap] of [
-      [LED_1206, 2], // 1206 pads: 4mm centres, 2mm wide
-      [C_1206, 2],
-      [R_2010, 3.4], // 2010: 5mm centres, 1.6mm pads
-      [SW_PUSH, 5.5], // PTS636: 8mm centres, 2.5mm wide
+      [LED_1206, 2], //   3.4mm centres, 1.4mm pads
+      [C_1206, 1.8], //   3.0mm centres, 1.2mm pads
+      [R_2010, 3.4], //   5.0mm centres, 1.6mm pads
+      [SW_PUSH, 5.5], //  8.0mm centres, 2.5mm pads
     ] as [Footprint, number][]) {
       const fit = partFit(fp);
       expect(fit.rows).toBe(1);
-      expect(fit.gap).toBeCloseTo(gap, 6);
+      expect(fit.gap).toBeCloseTo(gap, GRID_DP);
     }
     // distinct parts get distinct fits
     expect(partFit(R_2010).gap).toBeGreaterThan(partFit(R_1206).gap);
@@ -270,4 +275,61 @@ describe("model/part-routing", () => {
     // No battery: nothing is routed at all, and the field still comes back.
     expect(planRoutes(faces, gaps, { leds: [], battery: null }).parts).toEqual([]);
   });
+  it("refuses a seat that would short the two nets through the part", { timeout: 20_000 }, () => {
+    // a switch throw landing on the other rail shorts PWR to GND, so the placement is refused
+    const fold = JSON.parse(readFileSync(`${EXAMPLES}church.fkld`, "utf8"));
+    const faces = flatFaces(fold);
+    const gaps = gapGraph(fold, faces).gaps;
+    const seen = new Set<string>();
+    const leds = [];
+    for (const g of gaps) {
+      const l = ledOf(g.faceA, g.faceB);
+      const key = `${l.a}_${l.b}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      leds.push(l);
+      if (leds.length >= 3) break;
+    }
+    const base: Circuit = { leds, battery: { face: 0 } };
+    const tapeW = tapeWidthFor(faces);
+    const pwr = planRoutes(faces, gaps, base).traces
+      .filter((t) => t.net === "pwr")
+      .sort((a, b) => b.pts.length - a.pts.length)[0]!;
+
+    let placed = 0;
+    for (let i = 0; i <= 8; i++) {
+      const at = pwr.pts[Math.round((i / 8) * (pwr.pts.length - 1))]!;
+      const r = planRoutes(faces, gaps, { ...base, parts: [{ component: "SW_SPDT", x: at.x, y: at.y }] });
+      if (r.parts.length === 0) continue;      // refused, which is the allowed outcome
+      placed++;
+      const span = r.parts[0]!;
+      const d = { x: span.b.x - span.a.x, y: span.b.y - span.a.y };
+      const L = Math.hypot(d.x, d.y);
+      const u = { x: d.x / L, y: d.y / L };
+      const p = span.flip ? { x: u.y, y: -u.x } : { x: -u.y, y: u.x };
+      const pitch = (SWITCH_PITCH_MM * tapeW) / TAPE_MM;
+      const rowSep = (SWITCH_ROW_MM * tapeW) / TAPE_MM;
+      const row = { x: span.a.x + u.x * rowSep, y: span.a.y + u.y * rowSep };
+      const terminalsAt = [
+        span.a,
+        { x: row.x + p.x * pitch, y: row.y + p.y * pitch },
+        { x: row.x - p.x * pitch, y: row.y - p.y * pitch },
+      ];
+      for (const c of terminalsAt) {
+        for (const t of r.traces.filter((x) => x.net !== span.net)) {
+          for (let k = 1; k < t.pts.length; k++) {
+            const a = t.pts[k - 1]!, b = t.pts[k]!;
+            const l2 = (b.x - a.x) ** 2 + (b.y - a.y) ** 2;
+            const s = l2 < 1e-18 ? 0
+              : Math.max(0, Math.min(1, ((c.x - a.x) * (b.x - a.x) + (c.y - a.y) * (b.y - a.y)) / l2));
+            const dist = Math.hypot(c.x - (a.x + s * (b.x - a.x)), c.y - (a.y + s * (b.y - a.y)));
+            expect(dist, `a terminal sits on the ${t.net} rail`).toBeGreaterThanOrEqual((t.width ?? tapeW) / 2);
+          }
+        }
+      }
+    }
+    // the veto must still allow most seats
+    expect(placed, "the veto refused every placement").toBeGreaterThan(3);
+  });
+
 });

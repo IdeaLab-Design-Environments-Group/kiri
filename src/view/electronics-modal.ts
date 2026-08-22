@@ -31,15 +31,17 @@ import {
 } from "../model/copper-svg-export.js";
 import { PCB_COLOURS, designators, partSvg } from "../model/part-render.js";
 import { printScale } from "../model/print-scale.js";
-import { LED } from "../model/parts.js";
+import { LED, placement } from "../model/parts.js";
 import type { Footprint } from "../model/footprint.js";
-import { BAT_COIN_20, COMPONENTS, R_1206, SW_SPDT } from "../model/footprints.generated.js";
+import { type Component, BAT_COIN_20, COMPONENTS, R_1206, SW_SPDT } from "../model/footprints.generated.js";
 import {
   type RoutedCircuit,
   type Terminals,
   EMPTY_ROUTE,
+  TAPE_MM,
   tapeWidthFor,
   batteryTerminals,
+  partFit,
   planRoutes,
 } from "../model/electronics-routing.js";
 import { TILE_INSET_FRAC } from "../model/tile-subdiv.js";
@@ -54,12 +56,101 @@ const MARGIN = 8; // mm, must match the SVG export
  */
 type Tool = "led" | "battery" | "resistor" | "switch" | (string & {});
 
+/** Last tap's pick: kind names the Circuit list, index points into it */
+type Selection = { kind: "led" | PartKind; index: number };
+
+/** Kinds placed in series on a rail, LEDs straddle a hinge */
+type PartKind = "part" | "resistor" | "switch";
+
+/** A selection known to be one of those. */
+type PartSelection = { kind: PartKind; index: number };
+
+/** Circuit field for each rail part kind, LEDs are handled separately */
+const PART_FIELD = { part: "parts", resistor: "resistors", switch: "switches" } as const;
+
+/** Rail part from any of the three lists */
+type PlacedOnRail = { x: number; y: number; flip?: boolean };
+
+/** Minimum pick target for a placed part, in sheet mm */
+const PART_PICK_FLOOR_MM = 2;
+
 /** Parts the fixed tools already place, left out of the palette */
 const FIXED_PLACEMENT = new Set<Footprint>([LED.footprint, BAT_COIN_20]);
 
-/** Palette: every library part placed in series on a rail, derived from COMPONENTS */
-const PART_COMPONENTS = COMPONENTS.filter((c) => !FIXED_PLACEMENT.has(c.footprint));
-const PART_BY_ID = new Map(PART_COMPONENTS.map((c) => [c.id, c] as const));
+/** Palette shelves by name pattern, first match wins, unmatched parts go under Other */
+const PART_GROUPS: { label: string; match: RegExp }[] = [
+  { label: "LEDs", match: /^LED/ },
+  { label: "Resistors", match: /^R_/ },
+  { label: "Capacitors", match: /^CP?_/ },
+  { label: "Diodes & transistors", match: /^(Diode|SOD|SOT|TO[-_]|Q_|Bridge)/ },
+  { label: "Switches & buttons", match: /^(Switch|SW_|Button|Jumper|Potentiometer)/ },
+  { label: "Headers & sockets", match: /^(PinHeader|PinSocket|Header)/ },
+  { label: "Connectors & terminals", match: /^(Conn|TerminalBlock)/ },
+  { label: "Power", match: /^(Battery|BAT_)/ },
+  { label: "Other", match: /^/ },
+];
+
+/** Library parts split into placeable and blocked with a reason, using placement's rule */
+const OFFERED: Component[] = [];
+const BLOCKED: { component: Component; why: string }[] = [];
+const PART_BY_ID = new Map<string, Component>();
+/** Shelf for each offered part, set on admit */
+const GROUP_OF = new Map<string, string>();
+
+/** Sort parts onto shelves or the blocked list, idempotent by id, sorted after */
+function admit(parts: readonly Component[]): void {
+  const known = new Set([...PART_BY_ID.keys(), ...BLOCKED.map((b) => b.component.id)]);
+  for (const c of parts) {
+    if (FIXED_PLACEMENT.has(c.footprint) || known.has(c.id)) continue;
+    known.add(c.id);
+    const p = placement(c.footprint);
+    if (!p.placeable) {
+      BLOCKED.push({ component: c, why: p.why });
+      continue;
+    }
+    OFFERED.push(c);
+    PART_BY_ID.set(c.id, c);
+    GROUP_OF.set(c.id, PART_GROUPS.find((g) => g.match.test(c.id))!.label);
+  }
+  OFFERED.sort((a, b) => a.id.localeCompare(b.id));
+  BLOCKED.sort((a, b) => a.component.id.localeCompare(b.component.id));
+}
+
+admit(COMPONENTS);
+
+/** Fetch the lazy half of the library once so search finds unplaceable parts, failure is not fatal */
+let restRequest: Promise<void> | null = null;
+function loadRestOfLibrary(): Promise<void> {
+  restRequest ??= import("../model/footprints.rest.generated.js")
+    .then((m) => admit(m.REST_COMPONENTS))
+    .catch(() => {});
+  return restRequest;
+}
+
+/** Max blocked parts listed for a search, the rest are counted */
+const BLOCKED_SHOWN = 12;
+
+/** Picker label: id first since notes repeat across parts, then the note */
+function partLabel(c: Component): string {
+  return c.note ? `${c.id} · ${c.note}` : c.id;
+}
+
+/** Count beside the picker: parts on offer and parts that cannot be placed */
+function paletteCount(searching: boolean, shown: number, blocked: number): string {
+  if (!searching) {
+    const rest = BLOCKED.length;
+    const all = `${OFFERED.length} of ${OFFERED.length + rest} parts go in series on a rail`;
+    return rest === 0 ? all : `${all} — search to see the other ${rest}`;
+  }
+  const found = `${shown} match`;
+  return blocked === 0 ? found : `${found} · ${blocked} in the library but not placeable`;
+}
+
+/** True if every term of the query is in the part's id or note */
+function matches(c: Component, terms: string[]): boolean {
+  const hay = `${c.id} ${c.note}`.toLowerCase();
+  return terms.every((t) => hay.includes(t));
+}
 
 /** Copper view: separate strips, or a carrier frame holding every trace on thin tabs */
 type ViewMode = "strips" | "carrier";
@@ -83,6 +174,12 @@ export class ElectronicsModal {
   private readonly mirrorButtons = new Map<keyof Mirror, HTMLButtonElement>();
   /** Library picker, one control for the whole library */
   private readonly partSelect: HTMLSelectElement;
+  /** Picker search, the list is long and names are datasheet part numbers */
+  private readonly partSearch: HTMLInputElement;
+  /** How much of the library the picker shows, and how much it never can */
+  private readonly partCount: HTMLElement;
+  /** Resolves once the lazy half of the library is in the picker */
+  private libraryReady: Promise<void> = Promise.resolve();
 
   private tool: Tool = "led";
   private viewMode: ViewMode = "strips";
@@ -92,8 +189,8 @@ export class ElectronicsModal {
   private sheetMm: number | undefined;
   /** Tile gap fraction from the sim Gap slider, must track it so placement matches the print */
   private tileGap = TILE_INSET_FRAC;
-  /** Index in circuit.leds of the last tapped LED, or -1 */
-  private selected = -1;
+  /** Last tap's pick, an LED or a rail part, or null */
+  private selected: Selection | null = null;
   private fold: FoldFile | null = null;
   private faces: FlatFace[] = [];
   private tiles: TilePoly[] = [];
@@ -136,9 +233,9 @@ export class ElectronicsModal {
             </span>
             <span class="el-group el-parts">
               <label class="el-part-label" for="el-part">Part</label>
-              <select id="el-part" class="el-part" title="Pick a library part, then click either rail to place it. The copper is broken there, so the tape does not short the part out">${
-                PART_COMPONENTS.map((c) => `<option value="${c.id}">${c.note}</option>`).join("")
-              }</select>
+              <input type="search" id="el-part-search" class="el-part-search" placeholder="Search the library" aria-label="Search the component library" autocomplete="off">
+              <select id="el-part" class="el-part" title="Pick a library part, then click either rail to place it. The copper is broken there, so the tape does not short the part out"></select>
+              <span class="el-part-count" aria-live="polite"></span>
             </span>
             <span class="el-group">
               <button type="button" class="el-clear" title="Remove all LEDs, the battery and routes">Clear</button>
@@ -183,11 +280,16 @@ export class ElectronicsModal {
     this.svg = this.overlay.querySelector(".el-svg")!;
     this.statusEl = this.overlay.querySelector(".el-status")!;
     this.partSelect = this.overlay.querySelector(".el-part")!;
+    this.partSearch = this.overlay.querySelector(".el-part-search")!;
+    this.partCount = this.overlay.querySelector(".el-part-count")!;
+    this.fillPalette();
     // set value explicitly so it names a real part from the start
-    this.partSelect.value = PART_COMPONENTS[0]?.id ?? "";
+    this.partSelect.value = OFFERED[0]?.id ?? "";
     // picking a part arms its tool, a plain click re-arms it too
-    this.partSelect.addEventListener("change", () => this.selectTool(this.partSelect.value));
-    this.partSelect.addEventListener("click", () => this.selectTool(this.partSelect.value));
+    this.partSelect.addEventListener("change", () => this.armPicked());
+    this.partSelect.addEventListener("click", () => this.armPicked());
+    // typing filters only, it never arms a tool
+    for (const ev of ["input", "search"]) this.partSearch.addEventListener(ev, () => this.fillPalette());
 
     for (const btn of this.overlay.querySelectorAll<HTMLButtonElement>(".el-tool")) {
       const tool = btn.dataset.tool as Tool;
@@ -255,6 +357,7 @@ export class ElectronicsModal {
     this.fold = fold;
     this.rebuildGeometry();
     this.circuit = { leds: [], battery: null };
+    this.selected = null;
     this.computeBounds();
     this.fitView();
     this.syncButtons();
@@ -294,6 +397,8 @@ export class ElectronicsModal {
     this.syncButtons();
     this.render();
     this.overlay.hidden = false;
+    // load the rest of the library on open and refill the picker, held so tests can await it
+    this.libraryReady = loadRestOfLibrary().then(() => this.fillPalette());
     this.emit(); // ask the controller for a fresh plan now that we're visible
   }
 
@@ -321,6 +426,64 @@ export class ElectronicsModal {
     this.syncButtons();
   }
 
+  /** Arm the picked part, ignoring disabled rows for parts that cannot be placed */
+  private armPicked(): void {
+    const id = this.partSelect.value;
+    if (PART_BY_ID.has(id)) this.selectTool(id);
+  }
+
+  /**
+   * Rebuild the picker from the search box. Unplaceable parts are listed greyed out only while searching.
+   * The armed part always stays listed so the view matches what the next click places.
+   */
+  private fillPalette(): void {
+    const terms = this.partSearch.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const armed = PART_BY_ID.get(this.tool);
+    const shown = OFFERED.filter((c) => c === armed || matches(c, terms));
+    const blocked = terms.length ? BLOCKED.filter((b) => matches(b.component, terms)) : [];
+
+    this.partSelect.innerHTML = "";
+    for (const { label } of PART_GROUPS) {
+      const on = shown.filter((c) => GROUP_OF.get(c.id) === label);
+      if (on.length === 0) continue;
+      const group = this.addGroup(label);
+      for (const c of on) {
+        const opt = document.createElement("option");
+        opt.value = c.id;
+        opt.textContent = partLabel(c);
+        group.appendChild(opt);
+      }
+    }
+    if (shown.length === 0) this.addGroup("No part matches").disabled = true;
+    if (blocked.length > 0) {
+      const group = this.addGroup("In the library, but not in series on a rail");
+      group.disabled = true;
+      for (const b of blocked.slice(0, BLOCKED_SHOWN)) {
+        const opt = document.createElement("option");
+        opt.disabled = true;
+        opt.textContent = `${b.component.id} — ${b.why}`;
+        group.appendChild(opt);
+      }
+      if (blocked.length > BLOCKED_SHOWN) {
+        const more = document.createElement("option");
+        more.disabled = true;
+        more.textContent = `…and ${blocked.length - BLOCKED_SHOWN} more`;
+        group.appendChild(more);
+      }
+    }
+    // a rebuilt select loses its selection, so set it again
+    if (armed) this.partSelect.value = armed.id;
+    this.partCount.textContent = paletteCount(terms.length > 0, shown.length, blocked.length);
+  }
+
+  /** Append a shelf to the picker and return it */
+  private addGroup(label: string): HTMLOptGroupElement {
+    const group = document.createElement("optgroup");
+    group.setAttribute("label", label);
+    this.partSelect.appendChild(group);
+    return group;
+  }
+
   /** Library part the current tool places, or null */
   private activePart(): { id: string; footprint: Footprint } | null {
     return PART_BY_ID.get(this.tool) ?? null;
@@ -328,6 +491,7 @@ export class ElectronicsModal {
 
   private clear(): void {
     this.circuit = { leds: [], battery: null };
+    this.selected = null;
     this.syncButtons();
     this.emit();
   }
@@ -349,20 +513,24 @@ export class ElectronicsModal {
   private onCanvasClick(e: MouseEvent): void {
     const flat = this.clientToFlat(e);
     if (!flat) return;
+    // tap on a placed part picks it up whatever tool is armed, so it can be turned. Delete removes it
+    const onPart = this.partAt(flat);
+    if (onPart) {
+      this.selected = onPart;
+      this.render();
+      return;
+    }
     const part = this.activePart();
     if (part) {
       // store as a point and snap at plan time, like a resistor, since runs move
       const near = this.nearestOnRail(flat);
       if (!near || near.dist > this.pickRadius()) return;
       const placed = this.circuit.parts ?? [];
-      // clicking any placed part removes it, whatever tool is armed
-      const hit = placed.findIndex((p) => Math.hypot(p.x - flat.x, p.y - flat.y) <= this.pickRadius() / 2);
       this.circuit = {
         ...this.circuit,
-        parts: hit >= 0
-          ? placed.filter((_, i) => i !== hit)
-          : [...placed, { component: part.id, x: near.point.x, y: near.point.y }],
+        parts: [...placed, { component: part.id, x: near.point.x, y: near.point.y }],
       };
+      this.selected = { kind: "part", index: placed.length };
       this.emit();
       return;
     }
@@ -372,14 +540,8 @@ export class ElectronicsModal {
       if (!near || near.dist > this.pickRadius()) return;
       const key = this.tool === "switch" ? "switches" : "resistors";
       const existing = (this.tool === "switch" ? this.circuit.switches : this.circuit.resistors) ?? [];
-      // clicking an existing one removes it, like the battery
-      const hit = existing.findIndex((r) => Math.hypot(r.x - flat.x, r.y - flat.y) <= this.pickRadius() / 2);
-      this.circuit = {
-        ...this.circuit,
-        [key]: hit >= 0
-          ? existing.filter((_, i) => i !== hit)
-          : [...existing, { x: near.point.x, y: near.point.y }],
-      };
+      this.circuit = { ...this.circuit, [key]: [...existing, { x: near.point.x, y: near.point.y }] };
+      this.selected = { kind: this.tool === "switch" ? "switch" : "resistor", index: existing.length };
       this.emit();
       return;
     }
@@ -395,7 +557,7 @@ export class ElectronicsModal {
       // LEDs straddle a gap: snap the click to the nearest hinge between two tiles.
       const hit = nearestGap(this.gaps, flat);
       if (!hit || hit.dist > this.pickRadius()) {
-        this.selected = -1; // a tap on bare cloth clears the selection
+        this.selected = null; // a tap on bare cloth clears the selection
         this.render();
         return;
       }
@@ -403,12 +565,12 @@ export class ElectronicsModal {
       const at = this.circuit.leds.findIndex((l) => l.a === led.a && l.b === led.b);
       if (at >= 0) {
         // tapping an existing LED selects it so it can be rotated or removed
-        this.selected = at;
+        this.selected = { kind: "led", index: at };
         this.render();
         return;
       }
       this.circuit = { ...this.circuit, leds: [...this.circuit.leds, led] };
-      this.selected = this.circuit.leds.length - 1;
+      this.selected = { kind: "led", index: this.circuit.leds.length - 1 };
     }
     this.emit();
   }
@@ -416,6 +578,13 @@ export class ElectronicsModal {
   /** Router positions for placed library parts, defaults to empty for older plans */
   private routedParts(): { component: string; a: Vec2; b: Vec2; flip?: boolean }[] {
     return this.routed.parts ?? [];
+  }
+
+  /** Parts placed on rails across all three lists */
+  private placedCount(): number {
+    return (this.circuit.parts ?? []).length
+      + (this.circuit.resistors ?? []).length
+      + (this.circuit.switches ?? []).length;
   }
 
   /** Nearest point on any run, where a resistor would break the copper, either rail works in series */
@@ -433,6 +602,54 @@ export class ElectronicsModal {
       }
     }
     return best;
+  }
+
+  /** Part under a tap at p, nearest first, or null. Pick target is the part's own size on the sheet */
+  private partAt(p: Vec2): Selection | null {
+    let best: Selection | null = null;
+    let bestD = Infinity;
+    const consider = (kind: Selection["kind"], i: number, at: PlacedOnRail, fp: Footprint | null): void => {
+      const d = Math.hypot(at.x - p.x, at.y - p.y);
+      if (d > this.partPickRadius(fp) || d >= bestD) return;
+      bestD = d;
+      best = { kind, index: i };
+    };
+    (this.circuit.parts ?? []).forEach((q, i) =>
+      consider("part", i, q, PART_BY_ID.get(q.component)?.footprint ?? null));
+    (this.circuit.resistors ?? []).forEach((q, i) => consider("resistor", i, q, R_1206));
+    (this.circuit.switches ?? []).forEach((q, i) => consider("switch", i, q, SW_SPDT));
+    return best;
+  }
+
+  /** Pick radius: half the part's extent along the rail in flat units, floored at PART_PICK_FLOOR_MM */
+  private partPickRadius(fp: Footprint | null): number {
+    const toFlat = (mm: number): number => (mm * this.tapeW()) / TAPE_MM;
+    const fit = fp ? partFit(fp) : null;
+    const along = fit ? Math.max(fit.gap, fit.before + fit.after) : 0;
+    return Math.max(toFlat(PART_PICK_FLOOR_MM), toFlat(along) / 2);
+  }
+
+  /** Selection if it is a part on a rail, else null */
+  private partSelection(): PartSelection | null {
+    const sel = this.selected;
+    return sel && sel.kind !== "led" ? { kind: sel.kind, index: sel.index } : null;
+  }
+
+  /** Circuit list and field a selection indexes into */
+  private listFor(kind: PartKind): {
+    field: (typeof PART_FIELD)[keyof typeof PART_FIELD];
+    items: PlacedOnRail[];
+  } {
+    const field = PART_FIELD[kind];
+    return { field, items: (this.circuit[field] ?? []) as PlacedOnRail[] };
+  }
+
+  /** Routed span of the selected part, for ringing the copper it broke */
+  private routedSpanFor(sel: PartSelection): { a: Vec2; b: Vec2 } | null {
+    const from = sel.kind === "part"
+      ? this.routedParts()
+      : sel.kind === "resistor" ? this.routed.resistors : this.routed.switches;
+    return (from as { a: Vec2; b: Vec2; source?: number }[]).find((s) => s.source === sel.index) ?? null;
   }
 
   /** Click distance to a hinge (flat mm) that drops an LED */
@@ -463,24 +680,61 @@ export class ElectronicsModal {
 
   /** Swap which pad is + on the selected LED and pin it, so the router cannot flip it back */
   private rotateSelected(): void {
-    const led = this.circuit.leds[this.selected];
-    if (!led) {
-      this.statusEl.textContent = "Select an LED first, then press R to turn it round";
+    const sel = this.selected;
+    const part = this.partSelection();
+    if (part) {
+      this.turnPartRound(part);
+      return;
+    }
+    const led = sel ? this.circuit.leds[sel.index] : undefined;
+    if (!led || !sel) {
+      this.statusEl.textContent = "Select a component first, then press R to turn it round";
       return;
     }
     // R cycles: router's choice, turned round, back to router's choice. A pinned LED can force a
     // PWR/GND crossing, so the decision must be returnable.
     const next: boolean | undefined =
-      led.flip === undefined ? !this.plannedFlip(this.selected) : undefined;
+      led.flip === undefined ? !this.plannedFlip(sel.index) : undefined;
     this.circuit = {
       ...this.circuit,
       leds: this.circuit.leds.map((l, i) => {
-        if (i !== this.selected) return l;
+        if (i !== sel.index) return l;
         const { flip: _drop, ...rest } = l;
         return next === undefined ? rest : { ...rest, flip: next };
       }),
     };
     this.emit();
+  }
+
+  /**
+   * Turn the selected part round: switch idle side, or terminal order for inline parts.
+   * Cycles router's choice, flipped, back to router's choice, like an LED.
+   */
+  private turnPartRound(sel: PartSelection): void {
+    const { field, items } = this.listFor(sel.kind);
+    const item = items[sel.index];
+    if (!item) {
+      this.statusEl.textContent = "Select a component first, then press R to turn it round";
+      return;
+    }
+    const next: boolean | undefined = item.flip === undefined ? !this.plannedPartFlip(sel) : undefined;
+    this.circuit = {
+      ...this.circuit,
+      [field]: items.map((q, i) => {
+        if (i !== sel.index) return q;
+        const { flip: _drop, ...rest } = q;
+        return next === undefined ? rest : { ...rest, flip: next };
+      }),
+    };
+    this.emit();
+  }
+
+  /** Router's current flip for this part, so the first turn flips what is on screen */
+  private plannedPartFlip(sel: PartSelection): boolean {
+    const from = sel.kind === "part"
+      ? this.routedParts()
+      : sel.kind === "resistor" ? this.routed.resistors : this.routed.switches;
+    return (from as { flip?: boolean; source?: number }[]).find((s) => s.source === sel.index)?.flip ?? false;
   }
 
   /** Router's current flip for this LED, so the first rotate starts from what is shown */
@@ -493,12 +747,18 @@ export class ElectronicsModal {
   }
 
   private removeSelected(): void {
-    if (!this.circuit.leds[this.selected]) return;
-    this.circuit = {
-      ...this.circuit,
-      leds: this.circuit.leds.filter((_, i) => i !== this.selected),
-    };
-    this.selected = -1;
+    const sel = this.selected;
+    if (!sel) return;
+    const part = this.partSelection();
+    if (!part) {
+      if (!this.circuit.leds[sel.index]) return;
+      this.circuit = { ...this.circuit, leds: this.circuit.leds.filter((_, i) => i !== sel.index) };
+    } else {
+      const { field, items } = this.listFor(part.kind);
+      if (!items[sel.index]) return;
+      this.circuit = { ...this.circuit, [field]: items.filter((_, i) => i !== sel.index) };
+    }
+    this.selected = null;
     this.emit();
   }
 
@@ -726,6 +986,16 @@ export class ElectronicsModal {
       });
       parts.push(`</g>`);
     }
+    // ring the selected part on its routed copper, same as an LED
+    const selPart = this.partSelection();
+    const selSpan = selPart ? this.routedSpanFor(selPart) : null;
+    if (selSpan) {
+      const a = this.tp(selSpan.a), b = this.tp(selSpan.b);
+      const c = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+      // ring sits outside the part: its span or an LED marker, whichever is bigger
+      const r = Math.max(Math.hypot(b.x - a.x, b.y - a.y) * 0.75, this.markerR() * 1.5);
+      parts.push(`<circle cx="${fmt(c.x)}" cy="${fmt(c.y)}" r="${fmt(r)}" class="el-part-selected" />`);
+    }
     this.drawnZoomStep = this.zoomStep();
     // LED: PWR pad toward face a, GND toward face b, an LED whose gap is gone is drawn as an orphan
     this.circuit.leds.forEach((led, i) => {
@@ -753,7 +1023,7 @@ export class ElectronicsModal {
       const pwr = this.tp(pwrPt);
       const gnd = this.tp(gndPt);
       const o = orphan ? " el-led-orphan" : "";
-      if (i === this.selected) {
+      if (this.selected?.kind === "led" && this.selected.index === i) {
         const mid2 = { x: (pwr.x + gnd.x) / 2, y: (pwr.y + gnd.y) / 2 };
         parts.push(
           `<circle cx="${fmt(mid2.x)}" cy="${fmt(mid2.y)}" r="${fmt(r * 1.5)}" class="el-led-selected" />`,
@@ -969,12 +1239,25 @@ export class ElectronicsModal {
         msg += ` · ${missing} ${what}${missing === 1 ? "" : "s"} did not fit — that run is too short for the part`;
       }
     }
-    if (this.circuit.leds[this.selected]) {
-      const fixed = this.circuit.leds[this.selected]!.flip !== undefined;
-      msg += ` · LED ${this.selected + 1} selected — R to turn it round, Delete to remove`;
-      msg += fixed ? " (orientation fixed — R again to let the router choose)" : " (router chooses)";
-    } else if (n > 0) {
-      msg += " · click an LED to select it";
+    const sel = this.selected;
+    const selPart = this.partSelection();
+    const picked = sel
+      ? selPart
+        ? this.listFor(selPart.kind).items[selPart.index]
+        : this.circuit.leds[sel.index]
+      : undefined;
+    if (sel && picked) {
+      const what = sel.kind === "led"
+        ? "LED"
+        : sel.kind === "part"
+          ? PART_BY_ID.get((this.circuit.parts ?? [])[sel.index]!.component)?.note ?? "Part"
+          : sel.kind === "resistor" ? "Resistor" : "Switch";
+      msg += ` · ${what} ${sel.index + 1} selected — R to turn it round, Delete to remove`;
+      msg += picked.flip !== undefined
+        ? " (orientation fixed — R again to let the router choose)"
+        : " (router chooses)";
+    } else if (n > 0 || this.placedCount() > 0) {
+      msg += " · click a component to select it";
     }
     this.statusEl.textContent = msg;
   }
@@ -985,12 +1268,17 @@ function cloneCircuit(c: Circuit): Circuit {
     // keep flip in the clone, it is the author's orientation choice
     leds: c.leds.map((l) => (l.flip === undefined ? { a: l.a, b: l.b } : { a: l.a, b: l.b, flip: l.flip })),
     battery: c.battery ? { face: c.battery.face } : null,
-    // keep resistors in the clone or they are lost on reaching the store
-    resistors: (c.resistors ?? []).map((r) => ({ x: r.x, y: r.y })),
-    switches: (c.switches ?? []).map((r) => ({ x: r.x, y: r.y })),
+    // keep resistors and switches and their flip, or they are lost once the circuit hits the store
+    resistors: (c.resistors ?? []).map(withFlip),
+    switches: (c.switches ?? []).map(withFlip),
     // keep parts in the clone or they are lost on reaching the store
-    parts: (c.parts ?? []).map((p) => ({ component: p.component, x: p.x, y: p.y })),
+    parts: (c.parts ?? []).map((p) => ({ component: p.component, ...withFlip(p) })),
   };
+}
+
+/** Copy a placed part, keeping flip only when set. Absent flip means the router chooses */
+function withFlip<T extends PlacedOnRail>(p: T): PlacedOnRail {
+  return p.flip === undefined ? { x: p.x, y: p.y } : { x: p.x, y: p.y, flip: p.flip };
 }
 
 /** Smallest pad dimension of a part in sheet mm, which decides if a name fits */

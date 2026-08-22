@@ -53,7 +53,8 @@ function ledsOn(gaps: ReturnType<typeof load>["gaps"], max: number): Led[] {
 }
 
 describe("model/electronics-routing", () => {
-  it("never runs copper over an LED chip, on any bundled pattern", () => {
+  // routes every bundled pattern, ~4.5s of work; 20s survives load but catches a 4x slowdown
+  it("never runs copper over an LED chip, on any bundled pattern", { timeout: 20_000 }, () => {
     // tape over the chip shorts it, checked on real patterns since toy grids pass by construction
     for (const name of ["house.fkld", "church.fkld", "puffin.fkld", "akde-hex.fkld"]) {
       const { faces, gaps } = load(name);

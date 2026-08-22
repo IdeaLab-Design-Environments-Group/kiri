@@ -288,8 +288,9 @@ describe("partSvg on the library's real placements", () => {
         const size = padSize(padNamed(fp, l.name!));
         // The drawn pad is the footprint's own pad, to the millimetre.
         const dims = [span(d), span({ x: -d.y, y: d.x })].sort((p, q) => p - q);
-        expect(dims[0]).toBeCloseTo(Math.min(size.w, size.h), 6);
-        expect(dims[1]).toBeCloseTo(Math.max(size.w, size.h), 6);
+        // four places: library coordinates are on a 1e-6 inch grid
+        expect(dims[0]).toBeCloseTo(Math.min(size.w, size.h), 4);
+        expect(dims[1]).toBeCloseTo(Math.max(size.w, size.h), 4);
       }
     }
   });

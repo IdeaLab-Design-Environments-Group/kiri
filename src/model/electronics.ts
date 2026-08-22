@@ -35,7 +35,15 @@ export interface PlacedPart {
   component: string;
   x: number;
   y: number;
+  /** Author's orientation, see PartFlip */
+  flip?: boolean;
 }
+
+/**
+ * Author's part orientation. Unset lets the router decide, set is respected.
+ * For an in-line part it swaps which terminal lands on which cut end.
+ */
+export type PartFlip = boolean;
 
 /**
  * Series resistor on PWR. The copper under it must be broken or the tape shorts it out.
@@ -44,6 +52,8 @@ export interface PlacedPart {
 export interface Resistor {
   x: number;
   y: number;
+  /** Author's orientation, see PartFlip */
+  flip?: boolean;
 }
 
 /**
@@ -53,6 +63,8 @@ export interface Resistor {
 export interface Switch {
   x: number;
   y: number;
+  /** Author's orientation, see PartFlip */
+  flip?: boolean;
 }
 
 export const EMPTY_CIRCUIT: Circuit = { leds: [], battery: null, resistors: [], switches: [] };
