@@ -378,7 +378,7 @@ export class ElectronicsModal {
       return;
     }
     const out = buildCopperSvgExport(
-      this.fold, this.routed.traces, this.tapeW(), "kiri", this.routed.pads, this.mirror, this.sheetMm, this.routed.resistors, this.partSize(), this.routed.switches,
+      this.fold, this.routed.traces, this.tapeW(), "kiri", this.routed.pads, this.mirror, this.sheetMm, this.routed.resistors, this.routed.switches,
     );
     this.download(out.filename, out.svg);
     const { pwr, gnd } = out.counts;
@@ -614,7 +614,7 @@ export class ElectronicsModal {
     }
     // cut notches out of the copper under an SPDT's idle throw so the canvas matches the circuit
     const windows = this.routed.switches
-      .map((w) => switchShape(this.tp(w.a), this.tp(w.b), this.tapeW() * this.scale(), this.partSize(), w.flip)?.notch)
+      .map((w) => switchShape(this.tp(w.a), this.tp(w.b), w.flip)?.notch)
       .filter((n): n is Vec2[] => !!n && n.length >= 3);
 
     // tape under the components so pads stay readable
@@ -637,7 +637,7 @@ export class ElectronicsModal {
     // resistors over their breaks: grey leads onto the copper, black body over the bare gap
     for (const r of this.routed.resistors) {
       // The same shape the cut files draw, so the canvas cannot drift from them.
-      const sh = resistorShape(this.tp(r.a), this.tp(r.b), this.tapeW() * this.scale(), this.partSize());
+      const sh = resistorShape(this.tp(r.a), this.tp(r.b));
       if (!sh) continue;
       const { leads, body } = sh;
       for (const l of leads) {
@@ -650,7 +650,7 @@ export class ElectronicsModal {
       );
     }
     for (const w of this.routed.switches) {
-      const sh = switchShape(this.tp(w.a), this.tp(w.b), this.tapeW() * this.scale(), this.partSize(), w.flip);
+      const sh = switchShape(this.tp(w.a), this.tp(w.b), w.flip);
       if (!sh) continue;
       // body first, then legs and holes on top, as in the cut files, so terminals stay visible
       const bd = sh.body;
@@ -734,7 +734,7 @@ export class ElectronicsModal {
     if (!this.fold) return [];
     const out = buildCopperCarrierExport(
       this.fold, this.routed.traces, this.tapeW(), "kiri", this.keepOff(), this.mirror, this.sheetMm,
-      this.routed.pads, this.routed.resistors, this.partSize(), this.routed.switches,
+      this.routed.pads, this.routed.resistors, this.routed.switches,
     );
     const ring = (r: { x0: number; y0: number; x1: number; y1: number }): string => {
       const c = [
@@ -778,7 +778,7 @@ export class ElectronicsModal {
     }
     const out = buildCopperCarrierExport(
       this.fold, this.routed.traces, this.tapeW(), "kiri", this.keepOff(), this.mirror, this.sheetMm,
-      this.routed.pads, this.routed.resistors, this.partSize(), this.routed.switches,
+      this.routed.pads, this.routed.resistors, this.routed.switches,
     );
     this.download(out.filename, out.svg);
     const w = Math.round(out.widthMm * 100) / 100;
@@ -823,10 +823,6 @@ export class ElectronicsModal {
     URL.revokeObjectURL(url);
   }
 
-  /** Drawn part width across its run, the span of an LED's pads */
-  private partSize(): number {
-    return this.ledPad() * 2;
-  }
 
   /** LED pad radius in sheet mm, the smaller side of the 1206 pad read by ocaml/kicad.ml */
   private ledPad(): number {

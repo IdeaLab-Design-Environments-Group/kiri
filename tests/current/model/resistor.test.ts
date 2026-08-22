@@ -19,7 +19,7 @@ import {
 } from "../../../src/model/copper-svg-export.js";
 import { printScale } from "../../../src/model/print-scale.js";
 import { holes, padAt } from "../../../src/model/footprint.js";
-import { SPDT } from "../../../src/model/parts.js";
+import { RESISTOR, SPDT } from "../../../src/model/parts.js";
 
 const EXAMPLES = new URL("../../../public/examples/", import.meta.url).pathname;
 
@@ -111,11 +111,13 @@ describe("model/resistor", () => {
   });
 
   it("lays its contacts across the tape, not along it", () => {
-    // the join is drawn as a band across the full tape width
-    const { faces, gaps, base, mid, tapeW, k } = fixture();
+    // the join is drawn as a band across the copper
+    const { faces, gaps, base, mid, k } = fixture();
     const r = planRoutes(faces, gaps, { ...base, resistors: [mid] });
-    const { a, b } = r.resistors[0]!;
-    const sh = resistorShape(a, b, tapeW)!;
+    // to sheet mm, the unit of canvas, cut files and footprint
+    const { a: fa, b: fb } = r.resistors[0]!;
+    const a = { x: fa.x * k, y: fa.y * k }, b = { x: fb.x * k, y: fb.y * k };
+    const sh = resistorShape(a, b)!;
     expect(sh.leads).toHaveLength(2);
     // body spans the whole break, or the part draws as three separate pieces
     const span = Math.hypot(b.x - a.x, b.y - a.y);
@@ -127,8 +129,9 @@ describe("model/resistor", () => {
       // Square to the run: the dot product of the two directions is nil.
       const dot = (across.x * run.x + across.y * run.y) / (Math.hypot(across.x, across.y) * runLen);
       expect(Math.abs(dot)).toBeLessThan(1e-9);
-      // And a tape's width across, so it covers the copper it sits on.
-      expect(Math.hypot(across.x, across.y) * k).toBeCloseTo(tapeW * k, 6);
+      // contact is the part's own pad size
+      expect(Math.hypot(across.x, across.y)).toBeCloseTo(RESISTOR.pad.h, 9);
+      expect(l.width).toBeCloseTo(RESISTOR.pad.w, 9);
     }
   });
 
@@ -243,8 +246,6 @@ describe("model/switch", () => {
     const sh = switchShape(
       { x: w0.a.x * k, y: w0.a.y * k },
       { x: w0.b.x * k, y: w0.b.y * k },
-      tapeW * k,
-      undefined,
       w0.flip,
     )!;
     const rings = r.traces.map((t, i) => ({

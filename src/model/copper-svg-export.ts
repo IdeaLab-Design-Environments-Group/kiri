@@ -4,7 +4,7 @@ import type { Vec2 } from "./electronics.js";
 import { type Trace2D, acrossRun, landingWidth } from "./electronics-routing.js";
 import { printScale } from "./print-scale.js";
 import { holes, MM_PER_INCH, padAt } from "./footprint.js";
-import { SPDT } from "./parts.js";
+import { RESISTOR, SPDT } from "./parts.js";
 
 const MARGIN = 8; // mm, must match the FKLD SVG export
 
@@ -127,8 +127,6 @@ export function buildCopperSvgExport(
   sheetMm?: number,
   /** Resistor positions over PWR run breaks. Parts layer only. */
   resistors: { a: Vec2; b: Vec2 }[] = [],
-  /** Part width across the run, so resistors match LEDs. Defaults to tape width. */
-  partMm?: number,
   /** Switch positions over breaks, drawn only */
   switches: { a: Vec2; b: Vec2; flip?: boolean }[] = [],
 ): CopperSvgExport {
@@ -138,7 +136,7 @@ export function buildCopperSvgExport(
 
   // SPDT idle-throw windows, on the same path as their strip so evenodd makes them holes
   const windows = switches
-    .map((w) => switchShape(T(w.a), T(w.b), tapeMm, partMm, w.flip)?.notch)
+    .map((w) => switchShape(T(w.a), T(w.b), w.flip)?.notch)
     .filter((n): n is Vec2[] => !!n && n.length >= 3);
 
   const layer = (net: "pwr" | "gnd"): { body: string; count: number } => {
@@ -156,8 +154,8 @@ export function buildCopperSvgExport(
   const pwr = layer("pwr");
   const gnd = layer("gnd");
   const parts = [
-    ...resistors.flatMap((r) => resistorMarks(r, tapeMm, T, partMm)),
-    ...switches.flatMap((r) => switchMarks(r, tapeMm, T, partMm)),
+    ...resistors.flatMap((r) => resistorMarks(r, T)),
+    ...switches.flatMap((r) => switchMarks(r, T)),
   ];
   const body =
     `  <g id="pwr" fill="${PWR_FILL}" stroke="none" fill-rule="evenodd">\n    ${pwr.body}\n  </g>\n` +
@@ -522,13 +520,12 @@ function annotationLayer(
   tapeW: number,
   scale: number,
   T: (p: Vec2) => Vec2,
-  partMm?: number,
 ): string {
   const parts: string[] = [];
 
   // only parts here, the carrier shape is already the copper
-  for (const r of resistors) parts.push(...resistorMarks(r, tapeW * scale, T, partMm));
-  for (const r of switches) parts.push(...switchMarks(r, tapeW * scale, T, partMm));
+  for (const r of resistors) parts.push(...resistorMarks(r, T));
+  for (const r of switches) parts.push(...switchMarks(r, T));
 
   if (!parts.length) return "";
   return `  <g id="annotation" stroke-linejoin="round">\n    ${parts.join("\n    ")}\n  </g>\n`;
@@ -547,21 +544,16 @@ export interface ResistorShape {
 }
 
 /** Resistor leads and body for a break, in sheet coords. Leads overlap each end by LEAD_OVER. */
-export function resistorShape(
-  a: Vec2,
-  b: Vec2,
-  tape: number,
-  /** Part width across the run. Defaults to tape width, the canvas passes its LED size. */
-  cross = tape,
-): ResistorShape | null {
+export function resistorShape(a: Vec2, b: Vec2): ResistorShape | null {
   const dx = b.x - a.x, dy = b.y - a.y;
   const L = Math.hypot(dx, dy);
   if (L < 1e-9) return null;
   const ux = dx / L, uy = dy / L;
   const px = -uy, py = ux;               // across the run
-  const over = tape * 0.5;               // how far each contact reaches back onto the tape
-  const half = cross * 0.5;              // and how far across it
-  const bodyW = cross * 0.85;            // the body, a little inside its contacts
+  // part drawn at its own size in sheet mm, independent of tape width
+  const over = RESISTOR.pad.w;           // contact length along the run, the pad's own
+  const half = RESISTOR.pad.h / 2;       // and how far across it
+  const bodyW = RESISTOR.pad.h * 0.85;   // the body, a little inside its contacts
   // body spans the break and laps onto each contact
   const bodyL = L + over * 0.5;
   const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
@@ -587,14 +579,7 @@ export function resistorShape(
  * Switch pads, body and holes for a break. Pads 2 and 3 sit on the cut ends, pad 1 a pitch behind 2.
  * Body sits offset clear of the pad row, where the housing is, so it doesn't cover the tape.
  */
-export function switchShape(
-  a: Vec2,
-  b: Vec2,
-  tape: number,
-  cross = tape,
-  flip?: boolean,
-): ResistorShape | null {
-  void tape; void cross;                 // a named part is its own size, not the tape's
+export function switchShape(a: Vec2, b: Vec2, flip?: boolean): ResistorShape | null {
   const dx = b.x - a.x, dy = b.y - a.y;
   const L = Math.hypot(dx, dy);
   if (L < 1e-9) return null;
@@ -661,23 +646,13 @@ function partMarks(sh: ResistorShape, bodyFill: string): string[] {
   ];
 }
 
-function switchMarks(
-  r: { a: Vec2; b: Vec2; flip?: boolean },
-  tape: number,
-  T: (p: Vec2) => Vec2,
-  cross?: number,
-): string[] {
-  const sh = switchShape(T(r.a), T(r.b), tape, cross, r.flip);
+function switchMarks(r: { a: Vec2; b: Vec2; flip?: boolean }, T: (p: Vec2) => Vec2): string[] {
+  const sh = switchShape(T(r.a), T(r.b), r.flip);
   return sh ? partMarks(sh, RES_BODY) : [];
 }
 
-function resistorMarks(
-  r: { a: Vec2; b: Vec2; flip?: boolean },
-  tape: number,
-  T: (p: Vec2) => Vec2,
-  cross?: number,
-): string[] {
-  const sh = resistorShape(T(r.a), T(r.b), tape, cross);
+function resistorMarks(r: { a: Vec2; b: Vec2; flip?: boolean }, T: (p: Vec2) => Vec2): string[] {
+  const sh = resistorShape(T(r.a), T(r.b));
   if (!sh) return [];
   const { leads, body } = sh;
   const bodyL = body.w, bodyW = body.h, ang = body.angle;
@@ -743,8 +718,6 @@ export function buildCopperCarrierExport(
   pads: { pwr: Vec2; gnd: Vec2 }[] = [],
   /** Resistor positions over PWR run breaks, drawn only */
   resistors: { a: Vec2; b: Vec2 }[] = [],
-  /** Part width across the run, so resistors match LEDs. Defaults to tape width. */
-  partMm?: number,
   /** Switch positions over breaks, drawn only */
   switches: { a: Vec2; b: Vec2; flip?: boolean }[] = [],
 ): CopperCarrierExport {
@@ -905,7 +878,7 @@ export function buildCopperCarrierExport(
   const stitched = { loops: [...tight.loops, ...closing.loops], open: closing.open };
   // idle-throw windows added as closed loops, clipping would delete them. evenodd makes them holes
   const windows = switches
-    .map((w) => switchShape(T(w.a), T(w.b), tape, partMm, w.flip)?.notch)
+    .map((w) => switchShape(T(w.a), T(w.b), w.flip)?.notch)
     .filter((n): n is Vec2[] => !!n && n.length >= 3);
   const loops = [...preClosed, ...stitched.loops, ...windows];
   const cutLayer =
@@ -919,7 +892,7 @@ export function buildCopperCarrierExport(
         `\n  </g>`
       : "");
   // annotation over the filled carrier so it isn't buried
-  const body = cutLayer + "\n" + annotationLayer(traces, pads, resistors, switches, tapeW, scale, T, partMm);
+  const body = cutLayer + "\n" + annotationLayer(traces, pads, resistors, switches, tapeW, scale, T);
 
   return {
     filename: `${baseName}-copper-carrier${mirrorSuffix(mirror)}.svg`,

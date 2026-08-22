@@ -859,7 +859,10 @@ export function acrossRun(u: Vec2, flip?: boolean): Vec2 {
   return flip ? { x: u.y, y: -u.x } : { x: -u.y, y: u.x };
 }
 
-/** Seat a three-terminal part so the idle throw is furthest from other copper. Ties stay unflipped. */
+/**
+ * Seat a three-terminal part so the idle throw is furthest from other copper. Ties stay unflipped.
+ * Cannot help where both sides are bad, sliding along the run would.
+ */
 function idleSide(span: PartSpan, traces: Trace2D[], pitch: number, over: number, rowSep: number): boolean {
   const d = sub(span.b, span.a);
   const L = len(d);
