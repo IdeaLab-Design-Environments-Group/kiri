@@ -3,7 +3,7 @@ import type { FoldFile } from "./fold-file.js";
 import type { Vec2 } from "./electronics.js";
 import { type Trace2D, landingWidth } from "./electronics-routing.js";
 import { printScale } from "./print-scale.js";
-import { R_1206, slide_switch } from "./footprints.generated.js";
+import { padNamed, padSpan, slide_switch_part } from "./footprints.generated.js";
 
 const MARGIN = 8; // mm, must match the FKLD SVG export
 
@@ -52,13 +52,17 @@ const GND_FILL = "#222222";
 
 /** Part copper from fab-modules pcb.py via ocaml/footprints.ml, in library sizes */
 const SWITCH = {
-  fp: slide_switch,
+  fp: slide_switch_part,
+  /** Pads by role */
+  throwA: padNamed(slide_switch_part, "throw_a"),
+  common: padNamed(slide_switch_part, "common"),
   /** Pad pitch, centre to centre. The copper break is exactly this. */
-  pitch: slide_switch.pads[1]!.cx - slide_switch.pads[0]!.cx,
+  pitch: padNamed(slide_switch_part, "common").at.x - padNamed(slide_switch_part, "throw_a").at.x,
   /** Housing offset from the pad row, the pads' offset from the part origin. */
-  offset: slide_switch.pads[0]!.cy,
+  offset: padNamed(slide_switch_part, "throw_a").at.y,
   /** Edge-to-edge gap between the two pad rows. The break is this plus a neck. */
-  rowSep: slide_switch.pads[0]!.cy - slide_switch.pads[1]!.cy,
+  rowSep:
+    padNamed(slide_switch_part, "throw_a").at.y - padNamed(slide_switch_part, "common").at.y,
 };
 
 /** Resistor colours: black body, grey leads. */
@@ -602,7 +606,7 @@ export function switchShape(a: Vec2, b: Vec2, tape: number, cross = tape): Resis
   const ux = dx / L, uy = dy / L;
   const px = -uy, py = ux;               // across the run, towards the body
   // common on the near edge, throws a pitch either side on the far edge. Only one gets a land
-  const p0 = SWITCH.fp.pads[0]!;
+  const p0 = padSpan(SWITCH.throwA);
   const common = a;
   // throws sit rowSep from the common, the far cut end is a neck further back
   const row = { x: a.x + ux * SWITCH.rowSep, y: a.y + uy * SWITCH.rowSep };
@@ -631,7 +635,7 @@ export function switchShape(a: Vec2, b: Vec2, tape: number, cross = tape): Resis
     },
     // The two mounting holes, on the body's own centre line.
     holes: SWITCH.fp.holes.map((h) => ({
-      c: { x: cx + ux * h.cx + px * h.cy, y: cy + uy * h.cx + py * h.cy },
+      c: { x: cx + ux * h.at.x + px * h.at.y, y: cy + uy * h.at.x + py * h.at.y },
       r: h.r,
     })),
   };

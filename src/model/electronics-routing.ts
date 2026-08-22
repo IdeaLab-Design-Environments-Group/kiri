@@ -13,7 +13,7 @@ import {
   pointInFace,
 } from "./electronics.js";
 import { DEFAULT_PRINT_SIZE } from "./stl-export.js";
-import { R_1206, slide_switch } from "./footprints.generated.js";
+import { R_1206_part, padNamed, padSpan, slide_switch_part } from "./footprints.generated.js";
 
 /** One strip of copper tape: centreline and net */
 export interface Trace2D {
@@ -728,7 +728,8 @@ export function planRoutes(
   const withRes = breakForResistors(best, circuit.resistors ?? [], tapeW);
   // terminals run across the rail, so the part needs only its half-gap plus a pad each side
   const toFlat = (mm: number): number => (mm * tapeW) / TAPE_MM;
-  const swReach = toFlat(SWITCH_GAP_MM / 2 + slide_switch.pads[0]!.w);
+  const swPad = padSpan(padNamed(slide_switch_part, "throw_a"));
+  const swReach = toFlat(SWITCH_GAP_MM / 2 + swPad.w);
   const withSw = breakRuns(withRes.traces, circuit.switches ?? [], toFlat(SWITCH_GAP_MM), {
     before: swReach,
     after: swReach,
@@ -739,8 +740,8 @@ export function planRoutes(
       switchLand(
         span,
         toFlat(SWITCH_PITCH_MM),
-        toFlat(slide_switch.pads[0]!.h),
-        toFlat(slide_switch.pads[0]!.w),
+        toFlat(swPad.h),
+        toFlat(swPad.w),
         toFlat(SWITCH_ROW_MM),
       ),
     ),
@@ -755,14 +756,18 @@ export function planRoutes(
 }
 
 /** Bare span between the pads of a 1206 resistor in mm, from fab-modules pcb.py R_1206 */
-export const RESISTOR_MM =
-  R_1206.pads[1]!.cx - R_1206.pads[0]!.cx - R_1206.pads[0]!.w;
+export const RESISTOR_MM = (() => {
+  const [one, two] = [padNamed(R_1206_part, "1"), padNamed(R_1206_part, "2")];
+  return two.at.x - one.at.x - padSpan(one).w;
+})();
 
 /** Switch pad pitch in mm, from pcb.py slide_switch (C&K AYZ0102AGRLC). Break falls between pads 2 and 3. */
-export const SWITCH_PITCH_MM = slide_switch.pads[1]!.cx - slide_switch.pads[0]!.cx;
+export const SWITCH_PITCH_MM =
+  padNamed(slide_switch_part, "common").at.x - padNamed(slide_switch_part, "throw_a").at.x;
 
 /** Distance between the switch's two pad rows in mm. The break adds a neck so the idle throw is clear. */
-export const SWITCH_ROW_MM = slide_switch.pads[0]!.cy - slide_switch.pads[1]!.cy;
+export const SWITCH_ROW_MM =
+  padNamed(slide_switch_part, "throw_a").at.y - padNamed(slide_switch_part, "common").at.y;
 
 /** How far the outgoing tape stops short of the pad row in mm, so the idle throw clears it by about 1mm */
 export const SWITCH_NECK_MM = 1.4;
