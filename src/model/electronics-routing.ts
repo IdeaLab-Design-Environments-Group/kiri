@@ -7,13 +7,16 @@ import {
   type Circuit,
   type FlatFace,
   type GapEdge,
+  type PlacedPart,
   type Vec2,
   dist2,
   gapForLed,
   pointInFace,
 } from "./electronics.js";
 import { DEFAULT_PRINT_SIZE } from "./stl-export.js";
-import { RESISTOR, SPDT } from "./parts.js";
+import { RESISTOR, SPDT, acrossPart, inlineTerminals } from "./parts.js";
+import { COMPONENTS } from "./footprints.generated.js";
+import { type Box, type Footprint, padAt, padSize } from "./footprint.js";
 
 /** One strip of copper tape: centreline and net */
 export interface Trace2D {
@@ -39,6 +42,14 @@ export interface RoutedCircuit {
   resistors: PartSpan[];
   /** Same for each switch: the break between its second and third pin */
   switches: PartSpan[];
+  /** Every other library part, with the component id it was placed from. Empty array if none. */
+  parts: PartPlacement[];
+}
+
+/** Where a placed library part landed */
+export interface PartPlacement extends PartSpan {
+  /** Component.id it was placed from */
+  component: string;
 }
 
 /** Gap a part bridges. a and b are the cut ends of the run where its contacts land. */
@@ -54,7 +65,9 @@ export interface PartSpan {
 /** @deprecated alias of PartSpan */
 export type ResistorSpan = PartSpan;
 
-export const EMPTY_ROUTE: RoutedCircuit = { traces: [], pads: [], unreachable: [], resistors: [], switches: [] };
+export const EMPTY_ROUTE: RoutedCircuit = {
+  traces: [], pads: [], unreachable: [], resistors: [], switches: [], parts: [],
+};
 
 /** Extra cost to pass a hinge with an LED on it. Finite so dead-end tiles stay reachable. */
 const OCCUPIED_TOLL = 500;
@@ -268,7 +281,7 @@ export function planRoutes(
   const battery: Battery | null = circuit.battery;
   if (!battery || !faces[battery.face]) {
     circuit.leds.forEach((_, i) => unreachable.push(i));
-    return { traces: [], pads, unreachable, resistors: [], switches: [] };
+    return { traces: [], pads, unreachable, resistors: [], switches: [], parts: [] };
   }
 
   const diag = patternDiag(faces);
@@ -293,7 +306,7 @@ export function planRoutes(
       legFaces: [gap.faceA, gap.faceB],
     });
   });
-  if (!targets.length) return { traces: [], pads, unreachable, resistors: [], switches: [] };
+  if (!targets.length) return { traces: [], pads, unreachable, resistors: [], switches: [], parts: [] };
 
   // Drop LEDs on islands the battery cannot reach. Crease crossing penalty scales with the diagonal.
   const corridor = buildCorridor(faces, gaps, patternDiag(faces) * FOLD_PENALTY_FRAC, tapeW);
@@ -305,7 +318,7 @@ export function planRoutes(
     targets.splice(i, 1);
   }
   unreachable.sort((a, b) => a - b);
-  if (!targets.length) return { traces: [], pads, unreachable, resistors: [], switches: [] };
+  if (!targets.length) return { traces: [], pads, unreachable, resistors: [], switches: [], parts: [] };
 
   // Tour: nearest neighbour from the battery, then 2-opt.
   // A 2-opt optimum has no self-crossings, and the rails only cross where the tour does.
@@ -746,25 +759,78 @@ export function planRoutes(
       toFlat(SWITCH_ROW_MM),
     );
   }
-  const swTraces = [
-    ...withSw.traces,
-    ...withSw.placed.flatMap((span) =>
-      switchLand(
-        span,
-        toFlat(SWITCH_PITCH_MM),
-        toFlat(swPad.h),
-        toFlat(swPad.w),
-        toFlat(SWITCH_ROW_MM),
-      ),
+  const swLands = withSw.placed.flatMap((span) =>
+    switchLand(
+      span,
+      toFlat(SWITCH_PITCH_MM),
+      toFlat(swPad.h),
+      toFlat(swPad.w),
+      toFlat(SWITCH_ROW_MM),
     ),
-  ];
+  );
+
+  // Other library parts, grouped by component and broken in drop order, each group after the last one's breaks.
+  const placedParts: PartPlacement[] = [];
+  const partLands: Trace2D[] = [];
+  let partTraces = withSw.traces;
+  for (const [id, drops] of byComponent(circuit.parts ?? [])) {
+    const fp = COMPONENTS.find((c) => c.id === id)?.footprint;
+    // part missing from the library is left unplaced and reported
+    if (!fp) continue;
+    const fit = partFit(fp);
+    if (!(fit.gap > 0)) continue; // nothing to break a rail for
+    const broke = breakRuns(partTraces, drops, toFlat(fit.gap), {
+      before: toFlat(fit.before),
+      after: toFlat(fit.after),
+    });
+    partTraces = broke.traces;
+    const across = fit.rows === 2 ? acrossPart(fp) : null;
+    if (across) {
+      // against current copper, own lands excluded, other parts' lands included
+      const laid = [...partTraces, ...swLands, ...partLands];
+      for (const span of broke.placed) {
+        span.flip = idleSide(
+          span,
+          laid,
+          toFlat(across.pitch),
+          toFlat(across.pad.w) / 2,
+          toFlat(across.rowSep),
+        );
+      }
+      for (const span of broke.placed) {
+        partLands.push(
+          ...switchLand(
+            span,
+            toFlat(across.pitch),
+            toFlat(across.pad.h),
+            toFlat(across.pad.w),
+            toFlat(across.rowSep),
+          ),
+        );
+      }
+    }
+    for (const span of broke.placed) placedParts.push({ ...span, component: id });
+  }
+
   return {
-    traces: swTraces,
+    traces: [...partTraces, ...swLands, ...partLands],
     pads,
     unreachable,
     resistors: withRes.placed,
     switches: withSw.placed,
+    parts: placedParts,
   };
+}
+
+/** Placed parts by component id, in drop order */
+function byComponent(parts: PlacedPart[]): [string, PlacedPart[]][] {
+  const by = new Map<string, PlacedPart[]>();
+  for (const p of parts) {
+    const group = by.get(p.component);
+    if (group) group.push(p);
+    else by.set(p.component, [p]);
+  }
+  return [...by];
 }
 
 /** Bare span between the pads of a 1206 resistor in mm, from its KiCad footprint (parts.ts) */
@@ -782,17 +848,49 @@ export const SWITCH_ROW_MM = SPDT.rowSep;
  */
 const SWITCH_KEEPOUT_MM = 1;
 
-/** How far past the tape edge the idle pad's column sits */
-const SWITCH_LATERAL_MM = Math.max(0, SWITCH_PITCH_MM - TAPE_MM / 2);
-
-export const SWITCH_NECK_MM = (() => {
-  const reach = SPDT.pad.h / 2 + SWITCH_KEEPOUT_MM;
+/** Neck for any part the rail steps across, from its pitch and pad. See SWITCH_NECK_MM. */
+function neckFor(part: { pitch: number; pad: Box }): number {
+  const reach = part.pad.h / 2 + SWITCH_KEEPOUT_MM;
+  // how far past the tape edge the idle pad's column sits
+  const lateral = Math.max(0, part.pitch - TAPE_MM / 2);
   // lateral clearance alone may suffice, then the neck only keeps the tape out of the housing
-  const along = reach * reach - SWITCH_LATERAL_MM * SWITCH_LATERAL_MM;
-  return along > 0 ? Math.sqrt(along) : SPDT.pad.h / 2;
-})();
+  const along = reach * reach - lateral * lateral;
+  return along > 0 ? Math.sqrt(along) : part.pad.h / 2;
+}
+
+export const SWITCH_NECK_MM = neckFor({ pitch: SWITCH_PITCH_MM, pad: SPDT.pad });
 
 export const SWITCH_GAP_MM = SWITCH_ROW_MM + SWITCH_NECK_MM;
+
+/**
+ * How a part meets the rail, read from its footprint. One row: rail runs along it, gap between the
+ * outer pads. Two rows: rail steps across, gap is row separation plus a neck.
+ */
+export interface PartFit {
+  rows: 1 | 2;
+  /** Copper removed, in mm */
+  gap: number;
+  /** Copper needed either side of the break centre, in mm */
+  before: number;
+  after: number;
+}
+
+export function partFit(fp: Footprint): PartFit {
+  const across = acrossPart(fp);
+  if (!across) {
+    const row = inlineTerminals(fp);
+    // fewer than two terminals, nothing to bridge
+    if (row.length < 2) return { rows: 1, gap: 0, before: 0, after: 0 };
+    const [first, last] = [row[0]!, row[row.length - 1]!];
+    // centre to centre minus half of each outer pad
+    const gap = Math.abs(padAt(last).x - padAt(first).x) - (padSize(first).w + padSize(last).w) / 2;
+    return { rows: 1, gap, before: gap, after: gap };
+  }
+  const gap = across.rowSep + neckFor(across);
+  // half-gap plus a pad either side, same as the switch pass
+  const reach = gap / 2 + across.pad.w;
+  return { rows: 2, gap, before: reach, after: reach };
+}
 
 /**
  * Cut the run each resistor sits on, or the copper underneath shorts it out. Either rail works.

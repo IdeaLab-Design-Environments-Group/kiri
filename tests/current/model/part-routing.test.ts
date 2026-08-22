@@ -1,0 +1,273 @@
+/** Any library part on a rail: fit read off its footprint, one row in line, two rows across */
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+import { flatFaces, gapGraph, ledOf, type Circuit, type Vec2 } from "../../../src/model/electronics.js";
+import {
+  RESISTOR_MM,
+  SWITCH_GAP_MM,
+  SWITCH_NECK_MM,
+  SWITCH_ROW_MM,
+  breakRuns,
+  partFit,
+  planRoutes,
+  tapeWidthFor,
+  totalLength,
+} from "../../../src/model/electronics-routing.js";
+import { printScale } from "../../../src/model/print-scale.js";
+import { MM_PER_INCH, type Footprint } from "../../../src/model/footprint.js";
+import { RESISTOR, SPDT } from "../../../src/model/parts.js";
+import {
+  C_1206,
+  LED_1206,
+  R_1206,
+  R_2010,
+  SW_PUSH,
+  SW_SPDT,
+} from "../../../src/model/footprints.generated.js";
+
+const EXAMPLES = new URL("../../../public/examples/", import.meta.url).pathname;
+
+/** house and the midpoint of its PWR run, as in resistor.test.ts */
+function fixture(leds = 1) {
+  const fold = JSON.parse(readFileSync(`${EXAMPLES}house.fkld`, "utf8"));
+  const faces = flatFaces(fold);
+  const gaps = gapGraph(fold, faces).gaps;
+  const seen = new Set<string>();
+  const chosen = [];
+  for (const g of gaps) {
+    const l = ledOf(g.faceA, g.faceB);
+    const key = `${l.a}_${l.b}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    chosen.push(l);
+    if (chosen.length >= leds) break;
+  }
+  const base: Circuit = { leds: chosen, battery: { face: 0 } };
+  const plain = planRoutes(faces, gaps, base);
+  const pwr = plain.traces.find((t) => t.net === "pwr")!;
+  const mid = pwr.pts[Math.floor(pwr.pts.length / 2)]!;
+  return { fold, faces, gaps, base, plain, mid, tapeW: tapeWidthFor(faces), k: printScale(fold) };
+}
+
+/** Midpoint of a net's longest run */
+function longestMid(traces: { net: string; pts: Vec2[] }[], net: "pwr" | "gnd" = "pwr"): Vec2 {
+  const runLength = (t: { pts: Vec2[] }): number => {
+    let s = 0;
+    for (let i = 1; i < t.pts.length; i++) {
+      s += Math.hypot(t.pts[i]!.x - t.pts[i - 1]!.x, t.pts[i]!.y - t.pts[i - 1]!.y);
+    }
+    return s;
+  };
+  const run = traces.filter((t) => t.net === net).sort((a, b) => runLength(b) - runLength(a))[0]!;
+  return { x: (run.pts[0]!.x + run.pts.at(-1)!.x) / 2, y: (run.pts[0]!.y + run.pts.at(-1)!.y) / 2 };
+}
+
+/** Rectangular `w` x `h` mm pad for made-up test footprints */
+function rect(w: number, h: number, x: number, y: number, index: number, hole = false) {
+  const [hw, hh] = [w / 2 / MM_PER_INCH, h / 2 / MM_PER_INCH];
+  return {
+    shape: `M ${-hw} ${hh} L ${hw} ${hh} L ${hw} ${-hh} L ${-hw} ${-hh} L ${-hw} ${hh}`,
+    pos: [x / MM_PER_INCH, y / MM_PER_INCH] as [number, number],
+    layers: hole ? ["outline", "Thru.Hole"] : ["F.Cu", "F.Paste", "F.Mask"],
+    index,
+    ...(hole ? { drill: { diameter: 0.03, start: "F.Cu", end: "B.Cu", plated: true } } : {}),
+  };
+}
+
+describe("model/part-routing", () => {
+  it("reads the 1206 resistor's own fit off its footprint — the same numbers `RESISTOR` has", () => {
+    // generic path must give the identical float as the old special case
+    const fit = partFit(R_1206);
+    expect(fit.rows).toBe(1);
+    expect(fit.gap).toBe(RESISTOR.gap);
+    expect(fit.gap).toBe(RESISTOR_MM);
+    // in-line part straddles its gap evenly, the breakRuns default
+    expect(fit.before).toBe(fit.gap);
+    expect(fit.after).toBe(fit.gap);
+  });
+
+  it("reads the SPDT switch as two rows, with the switch's own gap", () => {
+    // SPDT common is reflected to the far edge (parts.ts), so the fit has two rows
+    const fit = partFit(SW_SPDT);
+    expect(fit.rows).toBe(2);
+    expect(fit.gap).toBe(SWITCH_GAP_MM);
+    expect(fit.gap).toBe(SWITCH_ROW_MM + SWITCH_NECK_MM);
+    // switch terminals run past the break, so it reserves a pad beyond the half-gap
+    expect(fit.before).toBe(SWITCH_GAP_MM / 2 + SPDT.pad.w);
+    expect(fit.after).toBe(fit.before);
+  });
+
+  it("reads every other library part without being told anything about it", () => {
+    // each part's fit comes from its own pads
+    for (const [fp, gap] of [
+      [LED_1206, 2], // 1206 pads: 4mm centres, 2mm wide
+      [C_1206, 2],
+      [R_2010, 3.4], // 2010: 5mm centres, 1.6mm pads
+      [SW_PUSH, 5.5], // PTS636: 8mm centres, 2.5mm wide
+    ] as [Footprint, number][]) {
+      const fit = partFit(fp);
+      expect(fit.rows).toBe(1);
+      expect(fit.gap).toBeCloseTo(gap, 6);
+    }
+    // distinct parts get distinct fits
+    expect(partFit(R_2010).gap).toBeGreaterThan(partFit(R_1206).gap);
+  });
+
+  it("reads a part whose terminals really are in two rows", () => {
+    // no library part is two-row directly, so test a made-up footprint
+    const twoRow: Footprint = {
+      "1": rect(1, 2, 0, -3, 1),
+      "2": rect(1, 2, -2, 3, 2),
+      "3": rect(1, 2, 2, 3, 3),
+    };
+    const fit = partFit(twoRow);
+    expect(fit.rows).toBe(2);
+    // Six millimetres between the rows, plus the neck the pitch and pad ask for.
+    expect(fit.gap).toBeGreaterThan(6);
+    // one 1mm pad beyond the half-gap
+    expect(fit.before).toBeCloseTo(fit.gap / 2 + 1, 12);
+    expect(fit.after).toBe(fit.before);
+    // One row of the same pads is the in-line case instead: no rows to step across.
+    expect(partFit({ "1": rect(1, 2, -2, 0, 1), "2": rect(1, 2, 2, 0, 2) }).rows).toBe(1);
+  });
+
+  it("places a 1206 resistor from the library exactly as the resistor tool does", () => {
+    // library R_1206 and built-in resistor route to the same copper
+    const { faces, gaps, base, mid } = fixture();
+    const viaTool = planRoutes(faces, gaps, { ...base, resistors: [mid] });
+    const viaLibrary = planRoutes(faces, gaps, {
+      ...base,
+      parts: [{ component: "R_1206", x: mid.x, y: mid.y }],
+    });
+    expect(viaLibrary.traces).toEqual(viaTool.traces);
+    expect(viaLibrary.parts).toHaveLength(1);
+    expect(viaLibrary.parts[0]!.component).toBe("R_1206");
+    expect(viaLibrary.parts[0]!.a).toEqual(viaTool.resistors[0]!.a);
+    expect(viaLibrary.parts[0]!.b).toEqual(viaTool.resistors[0]!.b);
+    expect(viaLibrary.parts[0]!.net).toBe(viaTool.resistors[0]!.net);
+  });
+
+  it("places an SPDT from the library exactly as the switch tool does, lands and all", () => {
+    // two rows: lands under the common and the live throw, same idle side choice
+    const { faces, gaps, base, plain } = fixture(3);
+    const at = longestMid(plain.traces);
+    const viaTool = planRoutes(faces, gaps, { ...base, switches: [at] });
+    const viaLibrary = planRoutes(faces, gaps, {
+      ...base,
+      parts: [{ component: "SW_SPDT", x: at.x, y: at.y }],
+    });
+    expect(viaTool.switches).toHaveLength(1);
+    expect(viaLibrary.parts).toHaveLength(1);
+    expect(viaLibrary.traces).toEqual(viaTool.traces);
+    // Including the two land stubs, which are the runs carrying an explicit width.
+    expect(viaLibrary.traces.filter((t) => t.width !== undefined)).toHaveLength(2);
+    expect(viaLibrary.parts[0]!.flip).toBe(viaTool.switches[0]!.flip);
+    expect(viaLibrary.parts[0]!.a).toEqual(viaTool.switches[0]!.a);
+    expect(viaLibrary.parts[0]!.b).toEqual(viaTool.switches[0]!.b);
+  });
+
+  it("takes out each part's own length of copper, whatever the part", () => {
+    // gap is in mm, router in pattern units, checked per part via printScale
+    const { faces, gaps, base, plain, k } = fixture(3);
+    const at = longestMid(plain.traces);
+    for (const id of ["R_1206", "C_1206", "R_2010", "SW_PUSH"]) {
+      const r = planRoutes(faces, gaps, { ...base, parts: [{ component: id, x: at.x, y: at.y }] });
+      expect(r.parts, id).toHaveLength(1);
+      const removed = (totalLength(plain.traces) - totalLength(r.traces)) * k;
+      const fp = { R_1206, C_1206, R_2010, SW_PUSH }[id as "R_1206"]!;
+      expect(removed, id).toBeCloseTo(partFit(fp).gap, 6);
+      // And the run it sat on really is in two pieces now.
+      expect(r.traces.length, id).toBe(plain.traces.length + 1);
+    }
+  });
+
+  it("places two different components on one circuit, each to its own fit", () => {
+    const { faces, gaps, base, plain, k } = fixture(3);
+    const pwr = longestMid(plain.traces, "pwr");
+    const gnd = longestMid(plain.traces, "gnd");
+    const r = planRoutes(faces, gaps, {
+      ...base,
+      parts: [
+        { component: "R_1206", x: pwr.x, y: pwr.y },
+        { component: "R_2010", x: gnd.x, y: gnd.y },
+      ],
+    });
+    expect(r.parts.map((p) => p.component).sort()).toEqual(["R_1206", "R_2010"]);
+    const removed = (totalLength(plain.traces) - totalLength(r.traces)) * k;
+    expect(removed).toBeCloseTo(partFit(R_1206).gap + partFit(R_2010).gap, 6);
+  });
+
+  it("leaves out a part that will not fit, and one the library no longer has", () => {
+    // unseated parts and unknown ids are left out of `parts`
+    const { faces, gaps, base, mid } = fixture();
+    // house's one-LED runs are under 1mm, too short for a 20mm coin cell
+    const big = planRoutes(faces, gaps, {
+      ...base,
+      parts: [{ component: "BAT_COIN_20", x: mid.x, y: mid.y }],
+    });
+    expect(big.parts).toEqual([]);
+    const unknown = planRoutes(faces, gaps, {
+      ...base,
+      parts: [{ component: "NOT_IN_THE_LIBRARY", x: mid.x, y: mid.y }],
+    });
+    expect(unknown.parts).toEqual([]);
+    // Neither disturbed the copper.
+    const plain = planRoutes(faces, gaps, base);
+    expect(big.traces).toEqual(plain.traces);
+    expect(unknown.traces).toEqual(plain.traces);
+    // part four times the run length cannot seat
+    const run = { net: "pwr" as const, pts: [{ x: 0, y: 0 }, { x: 1, y: 0 }] };
+    expect(breakRuns([run], [{ x: 0.5, y: 0 }], 4).placed).toEqual([]);
+  });
+
+  it("routes a circuit with no parts exactly as it did before parts existed", () => {
+    // recorded run counts and copper per example, with no parts these must not move
+    const before: [string, number, number, number][] = [
+      ["akde-decagon-pyramid", 1, 2, 68.11195868628627],
+      ["akde-decagon-pyramid", 3, 3, 372.6076617278911],
+      ["akde-hex", 1, 2, 96.29369589946293],
+      ["akde-hex", 3, 3, 322.9897264838064],
+      ["akde-square-pyramid", 1, 2, 36.874058422683746],
+      ["akde-square-pyramid", 3, 4, 142.67336194263746],
+      ["bistable-star-tiling", 1, 0, 0],
+      ["bistable-star-tiling", 3, 0, 0],
+      ["church", 1, 2, 0.465791970607236],
+      ["church", 3, 4, 8.739131867153544],
+      ["house", 1, 2, 0.6968144071905864],
+      ["house", 3, 3, 3.9713582398958804],
+      ["kirigami-flap", 1, 2, 68.17575053727609],
+      ["kirigami-flap", 3, 2, 68.17575053727609],
+      ["puffin", 1, 2, 12.93370909112397],
+      ["puffin", 3, 3, 95.58639962767194],
+    ];
+    for (const [name, leds, runs, copper] of before) {
+      const fold = JSON.parse(readFileSync(`${EXAMPLES}${name}.fkld`, "utf8"));
+      const faces = flatFaces(fold);
+      const gaps = gapGraph(fold, faces).gaps;
+      const seen = new Set<string>();
+      const chosen = [];
+      for (const g of gaps) {
+        const l = ledOf(g.faceA, g.faceB);
+        const key = `${l.a}_${l.b}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        chosen.push(l);
+        if (chosen.length >= leds) break;
+      }
+      const r = planRoutes(faces, gaps, { leds: chosen, battery: { face: 0 } });
+      expect(r.traces.length, `${name}/${leds} runs`).toBe(runs);
+      expect(totalLength(r.traces), `${name}/${leds} copper`).toBeCloseTo(copper, 12);
+      // And the field is an array whether or not the circuit has any.
+      expect(r.parts).toEqual([]);
+    }
+  });
+
+  it("gives `parts` as an array however the circuit was saved", () => {
+    // `parts` is optional on input but always present on output
+    const { faces, gaps, base } = fixture();
+    expect(planRoutes(faces, gaps, base).parts).toEqual([]);
+    expect(planRoutes(faces, gaps, { ...base, parts: [] }).parts).toEqual([]);
+    // No battery: nothing is routed at all, and the field still comes back.
+    expect(planRoutes(faces, gaps, { leds: [], battery: null }).parts).toEqual([]);
+  });
+});
