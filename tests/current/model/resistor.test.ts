@@ -18,7 +18,7 @@ import {
   switchShape,
 } from "../../../src/model/copper-svg-export.js";
 import { printScale } from "../../../src/model/print-scale.js";
-import { slide_switch } from "../../../src/model/footprints.generated.js";
+import { padNamed, padSpan, slide_switch_part } from "../../../src/model/footprints.generated.js";
 
 const EXAMPLES = new URL("../../../public/examples/", import.meta.url).pathname;
 
@@ -300,7 +300,7 @@ describe("model/switch", () => {
       }
     }
     // From the pad's own edge, not from its centre.
-    const gap = nearest - slide_switch.pads[0]!.h / 2;
+    const gap = nearest - padSpan(padNamed(slide_switch_part, "throw_a")).h / 2;
     expect(gap, "gap from the idle pad's edge to the nearest copper").toBeGreaterThan(0.8);
   });
 
@@ -346,20 +346,20 @@ describe("model/switch", () => {
     const lands = r.traces.filter((t) => t.width !== undefined);
     expect(lands).toHaveLength(2);
     for (const l of lands) {
-      expect(l.width! * k).toBeCloseTo(slide_switch.pads[0]!.h, 4);
+      expect(l.width! * k).toBeCloseTo(padSpan(padNamed(slide_switch_part, "throw_a")).h, 4);
       expect(l.width!).toBeLessThan(tapeW);
     }
   });
 
   it("is the size the datasheet says", () => {
-    // pcb.py slide_switch (C&K AYZ0102AGRLC): .039 x .047in pads on .098in centres, .034in holes at +-.059in
+    // switch dimensions read from the component
     const { r, tapeW, k } = withSwitch();
     const { sh } = seat(r, tapeW, k);
 
     expect(sh.leads).toHaveLength(3);
     for (const l of sh.leads) {
-      expect(l.width).toBeCloseTo(slide_switch.pads[0]!.w, 4);
-      expect(Math.hypot(l.b.x - l.a.x, l.b.y - l.a.y)).toBeCloseTo(slide_switch.pads[0]!.h, 4);
+      expect(l.width).toBeCloseTo(padSpan(padNamed(slide_switch_part, "throw_a")).w, 4);
+      expect(Math.hypot(l.b.x - l.a.x, l.b.y - l.a.y)).toBeCloseTo(padSpan(padNamed(slide_switch_part, "throw_a")).h, 4);
     }
 
     // throws two pitches apart on one edge, common centred on the other
