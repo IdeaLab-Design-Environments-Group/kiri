@@ -3,7 +3,17 @@
  * The SPDT's common is reflected to the opposite edge so the rail runs straight through.
  */
 import { LED_1206, R_1206, SW_SPDT } from "./footprints.generated.js";
-import { padAt, padNamed, padSize, type Footprint, type Vec2 } from "./footprint.js";
+import {
+  holes,
+  padAt,
+  padNamed,
+  padSize,
+  terminals,
+  type Box,
+  type Footprint,
+  type Pad,
+  type Vec2,
+} from "./footprint.js";
 
 /** A two-terminal part in line with the rail: the tape runs in one pad and out the other. */
 export interface InlinePart {
@@ -52,3 +62,67 @@ export const SPDT = (() => {
     throwB: padAt(throwB),
   };
 })();
+
+/** Max distance across the part for two terminals to share a row, mm. Closest rows are 5.5mm apart. */
+const ROW_TOL_MM = 0.05;
+
+/** The part's terminals grouped into rows across it, near side first. */
+function terminalRows(fp: Footprint): { y: number; pads: Pad[] }[] {
+  const rows: { y: number; pads: Pad[] }[] = [];
+  for (const [, pad] of terminals(fp)) {
+    const y = padAt(pad).y;
+    const row = rows.find((r) => Math.abs(r.y - y) <= ROW_TOL_MM);
+    if (row) row.pads.push(pad);
+    else rows.push({ y, pads: [pad] });
+  }
+  return rows.sort((a, b) => a.y - b.y);
+}
+
+/** A part the rail steps ACROSS: in at one row, out at the other. The switch, generalised. */
+export interface AcrossPart {
+  /** Across the part, common row to throw row, in millimetres. */
+  rowSep: number;
+  /** Centre to centre along the throw row, the common's column to the throw the rail leaves by. */
+  pitch: number;
+  /** One terminal from padSize: w across the rail, h along it */
+  pad: Box;
+}
+
+/** Across-part geometry from the footprint, or null for in-line parts. Router and export share it. */
+export function acrossPart(fp: Footprint): AcrossPart | null {
+  const rows = terminalRows(fp);
+  if (rows.length === 1) {
+    const row = rows[0]!;
+    if (row.pads.length < 3 || Math.abs(row.y) <= ROW_TOL_MM || holes(fp).length === 0) return null;
+    const byX = [...row.pads].sort((a, b) => padAt(a).x - padAt(b).x);
+    const common = byX[Math.floor(byX.length / 2)]!;
+    const live = byX[byX.length - 1]!;
+    return {
+      // The reflection, and nothing else: same column, opposite side.
+      rowSep: padAt(live).y - -padAt(common).y,
+      pitch: Math.abs(padAt(live).x - padAt(common).x),
+      pad: padSize(live),
+    };
+  }
+  if (rows.length < 2) return null;
+  // two rows: rail arrives at the sparser row, leaves at the throw furthest from the common
+  const [near, far] = rows[0]!.pads.length <= rows[rows.length - 1]!.pads.length
+    ? [rows[0]!, rows[rows.length - 1]!]
+    : [rows[rows.length - 1]!, rows[0]!];
+  const common = [...near.pads].sort((a, b) => padAt(a).x - padAt(b).x)[Math.floor(near.pads.length / 2)]!;
+  const live = [...far.pads].sort(
+    (a, b) => Math.abs(padAt(a).x - padAt(common).x) - Math.abs(padAt(b).x - padAt(common).x),
+  )[far.pads.length - 1]!;
+  return {
+    rowSep: Math.abs(padAt(live).y - padAt(common).y),
+    pitch: Math.abs(padAt(live).x - padAt(common).x),
+    pad: padSize(live),
+  };
+}
+
+/** In-line terminals, outermost first */
+export function inlineTerminals(fp: Footprint): Pad[] {
+  return terminals(fp)
+    .map(([, p]) => p)
+    .sort((a, b) => padAt(a).x - padAt(b).x);
+}

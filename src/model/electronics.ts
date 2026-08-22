@@ -23,8 +23,18 @@ export interface Vec2 {
   battery: Battery | null;
   /** Series resistors. Optional so circuits saved before they existed still load. */
   resistors?: Resistor[];
-  /** Switches, a 1x03 header in series on a rail */
+  /** Switches, an SPDT slide switch in series on a rail */
   switches?: Switch[];
+  /** Other library parts in series on a rail, by library id. Resistors and switches keep their own fields. */
+  parts?: PlacedPart[];
+}
+
+/** Library part dropped on a rail, stored as a point and snapped to the nearest run of its net */
+export interface PlacedPart {
+  /** Component.id from footprints.generated.ts, e.g. "C_1206" */
+  component: string;
+  x: number;
+  y: number;
 }
 
 /**
