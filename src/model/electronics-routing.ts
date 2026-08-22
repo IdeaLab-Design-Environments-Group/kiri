@@ -13,7 +13,7 @@ import {
   pointInFace,
 } from "./electronics.js";
 import { DEFAULT_PRINT_SIZE } from "./stl-export.js";
-import { R_1206_part, padNamed, padSpan, slide_switch_part } from "./footprints.generated.js";
+import { RESISTOR, SPDT } from "./parts.js";
 
 /** One strip of copper tape: centreline and net */
 export interface Trace2D {
@@ -47,6 +47,8 @@ export interface PartSpan {
   b: Vec2;
   /** Rail it was placed on, so land copper joins the right net */
   net: "pwr" | "gnd";
+  /** Which side of the rail the live throw takes. Set at placement by idleSide and used everywhere. */
+  flip?: boolean;
 }
 
 /** @deprecated alias of PartSpan */
@@ -728,12 +730,22 @@ export function planRoutes(
   const withRes = breakForResistors(best, circuit.resistors ?? [], tapeW);
   // terminals run across the rail, so the part needs only its half-gap plus a pad each side
   const toFlat = (mm: number): number => (mm * tapeW) / TAPE_MM;
-  const swPad = padSpan(padNamed(slide_switch_part, "throw_a"));
+  const swPad = SPDT.pad;
   const swReach = toFlat(SWITCH_GAP_MM / 2 + swPad.w);
   const withSw = breakRuns(withRes.traces, circuit.switches ?? [], toFlat(SWITCH_GAP_MM), {
     before: swReach,
     after: swReach,
   });
+  // pick switch facing before laying lands, so its own lands do not vote
+  for (const span of withSw.placed) {
+    span.flip = idleSide(
+      span,
+      withSw.traces,
+      toFlat(SWITCH_PITCH_MM),
+      toFlat(swPad.w) / 2,
+      toFlat(SWITCH_ROW_MM),
+    );
+  }
   const swTraces = [
     ...withSw.traces,
     ...withSw.placed.flatMap((span) =>
@@ -755,22 +767,30 @@ export function planRoutes(
   };
 }
 
-/** Bare span between the pads of a 1206 resistor in mm, from fab-modules pcb.py R_1206 */
-export const RESISTOR_MM = (() => {
-  const [one, two] = [padNamed(R_1206_part, "1"), padNamed(R_1206_part, "2")];
-  return two.at.x - one.at.x - padSpan(one).w;
-})();
+/** Bare span between the pads of a 1206 resistor in mm, from its KiCad footprint (parts.ts) */
+export const RESISTOR_MM = RESISTOR.gap;
 
-/** Switch pad pitch in mm, from pcb.py slide_switch (C&K AYZ0102AGRLC). Break falls between pads 2 and 3. */
-export const SWITCH_PITCH_MM =
-  padNamed(slide_switch_part, "common").at.x - padNamed(slide_switch_part, "throw_a").at.x;
+/** Switch pad pitch in mm from the C&K AYZ0102AGRLC footprint. Break is one pitch, between pads 2 and 3. */
+export const SWITCH_PITCH_MM = SPDT.pitch;
 
 /** Distance between the switch's two pad rows in mm. The break adds a neck so the idle throw is clear. */
-export const SWITCH_ROW_MM =
-  padNamed(slide_switch_part, "throw_a").at.y - padNamed(slide_switch_part, "common").at.y;
+export const SWITCH_ROW_MM = SPDT.rowSep;
 
-/** How far the outgoing tape stops short of the pad row in mm, so the idle throw clears it by about 1mm */
-export const SWITCH_NECK_MM = 1.4;
+/**
+ * Keep-out around the idle throw in mm. The neck is solved from it: lateral clearance and pull-back
+ * are legs of a right angle whose hypotenuse must clear the pad by this much.
+ */
+const SWITCH_KEEPOUT_MM = 1;
+
+/** How far past the tape edge the idle pad's column sits */
+const SWITCH_LATERAL_MM = Math.max(0, SWITCH_PITCH_MM - TAPE_MM / 2);
+
+export const SWITCH_NECK_MM = (() => {
+  const reach = SPDT.pad.h / 2 + SWITCH_KEEPOUT_MM;
+  // lateral clearance alone may suffice, then the neck only keeps the tape out of the housing
+  const along = reach * reach - SWITCH_LATERAL_MM * SWITCH_LATERAL_MM;
+  return along > 0 ? Math.sqrt(along) : SPDT.pad.h / 2;
+})();
 
 export const SWITCH_GAP_MM = SWITCH_ROW_MM + SWITCH_NECK_MM;
 
@@ -834,6 +854,42 @@ export function breakRuns(
  * Land copper under a switch: a stub to the common and an L to one throw. The other throw stays off
  * the copper, which opens the circuit. Stubs are pad width so they do not short across terminals.
  */
+/** Across the run, toward the live throw side. PartSpan.flip swaps it. */
+export function acrossRun(u: Vec2, flip?: boolean): Vec2 {
+  return flip ? { x: u.y, y: -u.x } : { x: -u.y, y: u.x };
+}
+
+/** Seat a three-terminal part so the idle throw is furthest from other copper. Ties stay unflipped. */
+function idleSide(span: PartSpan, traces: Trace2D[], pitch: number, over: number, rowSep: number): boolean {
+  const d = sub(span.b, span.a);
+  const L = len(d);
+  if (L < 1e-12) return false;
+  const u = { x: d.x / L, y: d.y / L };
+  const row = { x: span.a.x + u.x * rowSep, y: span.a.y + u.y * rowSep };
+  const clearance = (flip: boolean): number => {
+    // The idle throw is opposite the live one.
+    const p = acrossRun(u, !flip);
+    const c = { x: row.x + p.x * (pitch + over), y: row.y + p.y * (pitch + over) };
+    let nearest = Infinity;
+    for (const t of traces) {
+      for (let i = 1; i < t.pts.length; i++) {
+        nearest = Math.min(nearest, distToSeg(c, t.pts[i - 1]!, t.pts[i]!));
+      }
+    }
+    return nearest;
+  };
+  return clearance(true) > clearance(false) + 1e-9;
+}
+
+/** Distance from a point to a segment */
+function distToSeg(r: Vec2, a: Vec2, b: Vec2): number {
+  const dx = b.x - a.x, dy = b.y - a.y;
+  const l2 = dx * dx + dy * dy;
+  if (l2 < 1e-18) return len(sub(r, a));
+  const t = Math.max(0, Math.min(1, ((r.x - a.x) * dx + (r.y - a.y) * dy) / l2));
+  return Math.hypot(r.x - (a.x + t * dx), r.y - (a.y + t * dy));
+}
+
 function switchLand(
   span: PartSpan,
   pitch: number,
@@ -846,7 +902,7 @@ function switchLand(
   const L = len(d);
   if (L < 1e-12) return [];
   const u = { x: d.x / L, y: d.y / L };
-  const p = { x: -u.y, y: u.x };
+  const p = acrossRun(u, span.flip);
   // Common at the near cut end, throws a row along. One throw gets a land, the bare one opens the circuit.
   const over = padL / 2;
   const row = { x: a.x + u.x * rowSep, y: a.y + u.y * rowSep };

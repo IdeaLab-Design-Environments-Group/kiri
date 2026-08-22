@@ -1,9 +1,10 @@
 /** Copper tape cut file: runs as filled outlines grouped per net, framed like buildFkldSvgExport. */
 import type { FoldFile } from "./fold-file.js";
 import type { Vec2 } from "./electronics.js";
-import { type Trace2D, landingWidth } from "./electronics-routing.js";
+import { type Trace2D, acrossRun, landingWidth } from "./electronics-routing.js";
 import { printScale } from "./print-scale.js";
-import { padNamed, padSpan, slide_switch_part } from "./footprints.generated.js";
+import { holes, MM_PER_INCH, padAt } from "./footprint.js";
+import { SPDT } from "./parts.js";
 
 const MARGIN = 8; // mm, must match the FKLD SVG export
 
@@ -50,20 +51,8 @@ const CARRIER_FILL = "#b87333";
 const PWR_FILL = "#ff0000";
 const GND_FILL = "#222222";
 
-/** Part copper from fab-modules pcb.py via ocaml/footprints.ml, in library sizes */
-const SWITCH = {
-  fp: slide_switch_part,
-  /** Pads by role */
-  throwA: padNamed(slide_switch_part, "throw_a"),
-  common: padNamed(slide_switch_part, "common"),
-  /** Pad pitch, centre to centre. The copper break is exactly this. */
-  pitch: padNamed(slide_switch_part, "common").at.x - padNamed(slide_switch_part, "throw_a").at.x,
-  /** Housing offset from the pad row, the pads' offset from the part origin. */
-  offset: padNamed(slide_switch_part, "throw_a").at.y,
-  /** Edge-to-edge gap between the two pad rows. The break is this plus a neck. */
-  rowSep:
-    padNamed(slide_switch_part, "throw_a").at.y - padNamed(slide_switch_part, "common").at.y,
-};
+/** Part copper from manufacturer KiCad footprints via ocaml/kicad.ml. Moved common: see parts.ts. */
+const SWITCH = SPDT;
 
 /** Resistor colours: black body, grey leads. */
 const RES_BODY = "#111111";
@@ -141,7 +130,7 @@ export function buildCopperSvgExport(
   /** Part width across the run, so resistors match LEDs. Defaults to tape width. */
   partMm?: number,
   /** Switch positions over breaks, drawn only */
-  switches: { a: Vec2; b: Vec2 }[] = [],
+  switches: { a: Vec2; b: Vec2; flip?: boolean }[] = [],
 ): CopperSvgExport {
   const { w, h, T, scale } = sheetFrame(fold, mirror, sheetMm);
   // cut width in mm, T already scales the outlines
@@ -149,7 +138,7 @@ export function buildCopperSvgExport(
 
   // SPDT idle-throw windows, on the same path as their strip so evenodd makes them holes
   const windows = switches
-    .map((w) => switchShape(T(w.a), T(w.b), tapeMm, partMm)?.notch)
+    .map((w) => switchShape(T(w.a), T(w.b), tapeMm, partMm, w.flip)?.notch)
     .filter((n): n is Vec2[] => !!n && n.length >= 3);
 
   const layer = (net: "pwr" | "gnd"): { body: string; count: number } => {
@@ -529,7 +518,7 @@ function annotationLayer(
   traces: Trace2D[],
   pads: { pwr: Vec2; gnd: Vec2 }[],
   resistors: { a: Vec2; b: Vec2 }[],
-  switches: { a: Vec2; b: Vec2 }[],
+  switches: { a: Vec2; b: Vec2; flip?: boolean }[],
   tapeW: number,
   scale: number,
   T: (p: Vec2) => Vec2,
@@ -598,15 +587,23 @@ export function resistorShape(
  * Switch pads, body and holes for a break. Pads 2 and 3 sit on the cut ends, pad 1 a pitch behind 2.
  * Body sits offset clear of the pad row, where the housing is, so it doesn't cover the tape.
  */
-export function switchShape(a: Vec2, b: Vec2, tape: number, cross = tape): ResistorShape | null {
+export function switchShape(
+  a: Vec2,
+  b: Vec2,
+  tape: number,
+  cross = tape,
+  flip?: boolean,
+): ResistorShape | null {
   void tape; void cross;                 // a named part is its own size, not the tape's
   const dx = b.x - a.x, dy = b.y - a.y;
   const L = Math.hypot(dx, dy);
   if (L < 1e-9) return null;
   const ux = dx / L, uy = dy / L;
-  const px = -uy, py = ux;               // across the run, towards the body
+  // across the run toward the live throw, on the side the router chose
+  const across = acrossRun({ x: ux, y: uy }, flip);
+  const px = across.x, py = across.y;
   // common on the near edge, throws a pitch either side on the far edge. Only one gets a land
-  const p0 = padSpan(SWITCH.throwA);
+  const p0 = SWITCH.pad;
   const common = a;
   // throws sit rowSep from the common, the far cut end is a neck further back
   const row = { x: a.x + ux * SWITCH.rowSep, y: a.y + uy * SWITCH.rowSep };
@@ -634,10 +631,13 @@ export function switchShape(a: Vec2, b: Vec2, tape: number, cross = tape): Resis
       angle: (Math.atan2(py, px) * 180) / Math.PI, cx, cy,
     },
     // The two mounting holes, on the body's own centre line.
-    holes: SWITCH.fp.holes.map((h) => ({
-      c: { x: cx + ux * h.at.x + px * h.at.y, y: cy + uy * h.at.x + py * h.at.y },
-      r: h.r,
-    })),
+    holes: holes(SWITCH.footprint).map((h) => {
+      const at = padAt(h);
+      return {
+        c: { x: cx + ux * at.x + px * at.y, y: cy + uy * at.x + py * at.y },
+        r: (h.drill!.diameter * MM_PER_INCH) / 2,
+      };
+    }),
   };
 }
 
@@ -662,17 +662,17 @@ function partMarks(sh: ResistorShape, bodyFill: string): string[] {
 }
 
 function switchMarks(
-  r: { a: Vec2; b: Vec2 },
+  r: { a: Vec2; b: Vec2; flip?: boolean },
   tape: number,
   T: (p: Vec2) => Vec2,
   cross?: number,
 ): string[] {
-  const sh = switchShape(T(r.a), T(r.b), tape, cross);
+  const sh = switchShape(T(r.a), T(r.b), tape, cross, r.flip);
   return sh ? partMarks(sh, RES_BODY) : [];
 }
 
 function resistorMarks(
-  r: { a: Vec2; b: Vec2 },
+  r: { a: Vec2; b: Vec2; flip?: boolean },
   tape: number,
   T: (p: Vec2) => Vec2,
   cross?: number,
@@ -746,7 +746,7 @@ export function buildCopperCarrierExport(
   /** Part width across the run, so resistors match LEDs. Defaults to tape width. */
   partMm?: number,
   /** Switch positions over breaks, drawn only */
-  switches: { a: Vec2; b: Vec2 }[] = [],
+  switches: { a: Vec2; b: Vec2; flip?: boolean }[] = [],
 ): CopperCarrierExport {
   const { w, h, window: win, T, scale } = sheetFrame(fold, mirror, sheetMm);
   // work in sheet mm, so convert the tape width first
@@ -905,7 +905,7 @@ export function buildCopperCarrierExport(
   const stitched = { loops: [...tight.loops, ...closing.loops], open: closing.open };
   // idle-throw windows added as closed loops, clipping would delete them. evenodd makes them holes
   const windows = switches
-    .map((w) => switchShape(T(w.a), T(w.b), tape, partMm)?.notch)
+    .map((w) => switchShape(T(w.a), T(w.b), tape, partMm, w.flip)?.notch)
     .filter((n): n is Vec2[] => !!n && n.length >= 3);
   const loops = [...preClosed, ...stitched.loops, ...windows];
   const cutLayer =

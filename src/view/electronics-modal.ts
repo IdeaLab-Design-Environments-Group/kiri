@@ -28,7 +28,7 @@ import {
   switchShape,
 } from "../model/copper-svg-export.js";
 import { printScale } from "../model/print-scale.js";
-import { LED_1206_part, padNamed, padSpan } from "../model/footprints.generated.js";
+import { LED } from "../model/parts.js";
 import {
   type RoutedCircuit,
   type Terminals,
@@ -614,7 +614,7 @@ export class ElectronicsModal {
     }
     // cut notches out of the copper under an SPDT's idle throw so the canvas matches the circuit
     const windows = this.routed.switches
-      .map((w) => switchShape(this.tp(w.a), this.tp(w.b), this.tapeW() * this.scale(), this.partSize())?.notch)
+      .map((w) => switchShape(this.tp(w.a), this.tp(w.b), this.tapeW() * this.scale(), this.partSize(), w.flip)?.notch)
       .filter((n): n is Vec2[] => !!n && n.length >= 3);
 
     // tape under the components so pads stay readable
@@ -650,7 +650,7 @@ export class ElectronicsModal {
       );
     }
     for (const w of this.routed.switches) {
-      const sh = switchShape(this.tp(w.a), this.tp(w.b), this.tapeW() * this.scale(), this.partSize());
+      const sh = switchShape(this.tp(w.a), this.tp(w.b), this.tapeW() * this.scale(), this.partSize(), w.flip);
       if (!sh) continue;
       // body first, then legs and holes on top, as in the cut files, so terminals stay visible
       const bd = sh.body;
@@ -828,10 +828,9 @@ export class ElectronicsModal {
     return this.ledPad() * 2;
   }
 
-  /** LED pad radius in sheet mm, from the 1206 footprint (pcb.py via ocaml/footprints.ml, 1.63 x 1.73mm) */
+  /** LED pad radius in sheet mm, from the 1206 KiCad footprint via ocaml/footprints.ml (1.63 x 1.73mm) */
   private ledPad(): number {
-    const anode = padSpan(padNamed(LED_1206_part, "A"));
-    return Math.min(anode.w, anode.h) / 2;
+    return Math.min(LED.pad.w, LED.pad.h) / 2;
   }
 
   /** Marker radius, scaled from the LED pad */
