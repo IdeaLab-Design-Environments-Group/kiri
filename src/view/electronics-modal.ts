@@ -828,7 +828,7 @@ export class ElectronicsModal {
     return this.ledPad() * 2;
   }
 
-  /** LED pad radius in sheet mm, from the 1206 KiCad footprint via ocaml/footprints.ml (1.63 x 1.73mm) */
+  /** LED pad radius in sheet mm, the smaller side of the 1206 pad read by ocaml/kicad.ml */
   private ledPad(): number {
     return Math.min(LED.pad.w, LED.pad.h) / 2;
   }
