@@ -29,15 +29,15 @@ import {
   stripOutline,
   switchShape,
 } from "../model/copper-svg-export.js";
+import { PCB_COLOURS, designators, partSvg } from "../model/part-render.js";
 import { printScale } from "../model/print-scale.js";
 import { LED } from "../model/parts.js";
 import type { Footprint } from "../model/footprint.js";
-import { BAT_COIN_20, COMPONENTS } from "../model/footprints.generated.js";
+import { BAT_COIN_20, COMPONENTS, R_1206, SW_SPDT } from "../model/footprints.generated.js";
 import {
   type RoutedCircuit,
   type Terminals,
   EMPTY_ROUTE,
-  partFit,
   tapeWidthFor,
   batteryTerminals,
   planRoutes,
@@ -63,6 +63,15 @@ const PART_BY_ID = new Map(PART_COMPONENTS.map((c) => [c.id, c] as const));
 
 /** Copper view: separate strips, or a carrier frame holding every trace on thin tabs */
 type ViewMode = "strips" | "carrier";
+
+/** View fraction a pad must reach before its pin name shows, later than designators */
+const PAD_LABEL_VIEW_FRACTION = 0.035;
+
+/** Assumed canvas width in px when the element cannot report one (headless DOM) */
+const CANVAS_PX = 900;
+
+/** Screen px per rendered mm for partSvg's text floor; 18 is where glyphs become legible */
+const PX_PER_RENDERED_MM = 18;
 
 export class ElectronicsModal {
   private readonly overlay: HTMLElement;
@@ -97,6 +106,8 @@ export class ElectronicsModal {
   // pan/zoom: contentBox() is the pattern box in sheet mm, view the visible window into it
   private view = { x: 0, y: 0, w: 1, h: 1 };
   private pan: { x: number; y: number; moved: number } | null = null;
+  /** Zoom step the parts were last painted at (see zoomStep) */
+  private drawnZoomStep = NaN;
 
   private editHandler: (circuit: Circuit) => void = () => {};
 
@@ -159,8 +170,8 @@ export class ElectronicsModal {
               <span class="el-key el-key-pwr">▬ PWR</span>
               <span class="el-key el-key-gnd">▬ GND</span>
               <span class="el-key el-key-batt">▮ Battery</span>
-              <span class="el-key el-key-res">▬ Part, in line with the rail</span>
-              <span class="el-key el-key-res">▤ Part, across it</span>
+              <span class="el-key el-key-pad" style="color:${PCB_COLOURS.mask}">▮ Part pad, as it is cut</span>
+              <span class="el-key el-key-des" style="color:${PCB_COLOURS.componentLabel}">R1 Part label</span>
             </p>
             <span class="sim-status el-status"></span>
           </div>
@@ -606,6 +617,8 @@ export class ElectronicsModal {
     // Keep the `about` point fixed under the cursor.
     this.view = { x: c.x - (c.x - v.x) * scale, y: c.y - (c.y - v.y) * scale, w: nw, h: nh };
     this.applyViewBox();
+    // repaint part text only when the zoom step changes
+    if (this.zoomStep() !== this.drawnZoomStep) this.draw();
   }
 
   private onWheel(e: WheelEvent): void {
@@ -652,6 +665,11 @@ export class ElectronicsModal {
 
   private render(): void {
     this.replan();
+    this.draw();
+  }
+
+  /** Repaint from the current plan without re-routing */
+  private draw(): void {
     this.applyViewBox(); // keep the current pan/zoom window across re-renders
 
     const parts: string[] = [];
@@ -694,20 +712,21 @@ export class ElectronicsModal {
         `<path d="${[sub(outer), ...mine.map(sub)].join(" ")}" class="${cls}" fill-rule="evenodd" />`,
       );
     }
-    // resistors over their breaks: grey leads onto the copper, black body over the bare gap
-    for (const r of this.routed.resistors) {
-      // The same shape the cut files draw, so the canvas cannot drift from them.
-      parts.push(...shapeMarkup(resistorShape(this.tp(r.a), this.tp(r.b)), false));
+    // parts drawn by the same partSvg as the cut files, real pads and designators
+    const drawn = this.drawnParts();
+    if (drawn.length) {
+      const tags = designators(drawn);
+      // one group so CSS can halo the text
+      parts.push(`<g class="el-part-marks">`);
+      drawn.forEach((d, i) => {
+        parts.push(...partSvg(d.footprint, d.shape, tags[i]!, {
+          labels: this.padLabelsFit(d.shape),
+          scale: this.renderScale(),
+        }));
+      });
+      parts.push(`</g>`);
     }
-    for (const w of this.routed.switches) {
-      parts.push(...shapeMarkup(switchShape(this.tp(w.a), this.tp(w.b), w.flip), true));
-    }
-    // other library parts, drawn from their footprints by the generic shape
-    for (const p of this.routedParts()) {
-      const fp = PART_BY_ID.get(p.component)?.footprint;
-      if (!fp) continue;
-      parts.push(...shapeMarkup(this.partShapeOf(p), partFit(fp).rows === 2));
-    }
+    this.drawnZoomStep = this.zoomStep();
     // LED: PWR pad toward face a, GND toward face b, an LED whose gap is gone is drawn as an orphan
     this.circuit.leds.forEach((led, i) => {
       const gap = gapForLed(this.gaps, led);
@@ -773,6 +792,43 @@ export class ElectronicsModal {
   private partShapeOf(p: { component: string; a: Vec2; b: Vec2; flip?: boolean }): ResistorShape | null {
     const fp = PART_BY_ID.get(p.component)?.footprint;
     return fp ? partShape(fp, this.tp(p.a), this.tp(p.b), p.flip) : null;
+  }
+
+  /** All canvas parts with footprints, in cut-file order so designators match the files */
+  private drawnParts(): { component: string; footprint: Footprint; shape: ResistorShape }[] {
+    const out: { component: string; footprint: Footprint; shape: ResistorShape }[] = [];
+    const add = (component: string, footprint: Footprint, shape: ResistorShape | null): void => {
+      if (shape) out.push({ component, footprint, shape });
+    };
+    for (const r of this.routed.resistors) {
+      // The same shape the cut files draw, so the canvas cannot drift from them.
+      add("R_1206", R_1206, resistorShape(this.tp(r.a), this.tp(r.b)));
+    }
+    for (const w of this.routed.switches) {
+      add("SW_SPDT", SW_SPDT, switchShape(this.tp(w.a), this.tp(w.b), w.flip));
+    }
+    // other library parts, drawn from their footprints by the generic shape
+    for (const p of this.routedParts()) {
+      const fp = PART_BY_ID.get(p.component)?.footprint;
+      if (fp) add(p.component, fp, this.partShapeOf(p));
+    }
+    return out;
+  }
+
+  /** True when the part's pads are large enough on screen to hold pin names */
+  private padLabelsFit(sh: ResistorShape): boolean {
+    return padMinOf(sh) >= this.view.w * PAD_LABEL_VIEW_FRACTION;
+  }
+
+  /** Rendered units per sheet mm, so partSvg can drop text too small to read */
+  private renderScale(): number {
+    const px = (this.svg as { clientWidth?: number }).clientWidth || CANVAS_PX;
+    return px / Math.max(this.view.w, 1e-9) / PX_PER_RENDERED_MM;
+  }
+
+  /** Zoom quantised into 1.25x steps, label decisions change only between steps */
+  private zoomStep(): number {
+    return Math.round(Math.log(Math.max(this.view.w, 1e-9)) / Math.log(1.25));
   }
 
   /** Carrier frame and tabs from the export itself, preview world coords are the export's sheet coords */
@@ -937,18 +993,13 @@ function cloneCircuit(c: Circuit): Circuit {
   };
 }
 
-/** Contacts, body and holes of one part, bodyFirst when terminals sit inside the housing */
-function shapeMarkup(sh: ResistorShape | null, bodyFirst: boolean): string[] {
-  if (!sh) return [];
-  const bd = sh.body;
-  const body = `<rect x="${fmt(bd.x)}" y="${fmt(bd.y)}" width="${fmt(bd.w)}" height="${fmt(bd.h)}" rx="${fmt(bd.h * 0.18)}" class="el-res-body" transform="rotate(${fmt(bd.angle)} ${fmt(bd.cx)} ${fmt(bd.cy)})" />`;
-  const leads = sh.leads.map(
-    (l) => `<line x1="${fmt(l.a.x)}" y1="${fmt(l.a.y)}" x2="${fmt(l.b.x)}" y2="${fmt(l.b.y)}" class="el-res-lead" stroke-width="${fmt(l.width)}" />`,
-  );
-  const holes = (sh.holes ?? []).map(
-    (h) => `<circle cx="${fmt(h.c.x)}" cy="${fmt(h.c.y)}" r="${fmt(h.r)}" class="el-res-hole" stroke-width="${fmt(h.r * 0.5)}" />`,
-  );
-  return bodyFirst ? [body, ...leads, ...holes] : [...leads, body, ...holes];
+/** Smallest pad dimension of a part in sheet mm, which decides if a name fits */
+function padMinOf(sh: ResistorShape): number {
+  let m = Infinity;
+  for (const l of sh.leads) {
+    m = Math.min(m, l.width, Math.hypot(l.b.x - l.a.x, l.b.y - l.a.y));
+  }
+  return Number.isFinite(m) ? m : 0;
 }
 
 const isZero = (p: Vec2): boolean => p.x === 0 && p.y === 0;

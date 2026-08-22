@@ -45,6 +45,13 @@ function fixture(leds = 1) {
   return { fold, faces, gaps, base, plain, mid, tapeW: tapeWidthFor(faces), k: printScale(fold) };
 }
 
+/** Fill and stroke colours used in an SVG chunk, lowercased */
+function paintIn(svg: string): Set<string> {
+  return new Set(
+    [...svg.matchAll(/(?:fill|stroke)="(#[0-9a-fA-F]{3,8})"/g)].map((m) => m[1]!.toLowerCase()),
+  );
+}
+
 describe("model/resistor", () => {
   it("breaks the copper it sits on, instead of narrowing it", () => {
     // both ends of a resistor are on +, so the copper must break
@@ -136,14 +143,15 @@ describe("model/resistor", () => {
   });
 
   it("is drawn on both cut files, and cut on neither", () => {
-    // The part is not copper. A cut along it would slice the tape it is bridging.
+    // no colour used to paint the part may appear in the copper cut layer
     const { fold, faces, gaps, base, mid, tapeW } = fixture();
     const r = planRoutes(faces, gaps, { ...base, resistors: [mid] });
 
     const strips = buildCopperSvgExport(fold, r.traces, tapeW, "k", r.pads, undefined, undefined, r.resistors);
     expect(strips.svg).toContain('id="parts"');
-    expect(strips.svg).toContain("#c3cad6"); // the leads, onto the copper
-    expect(strips.svg).toContain("#111111"); // the body, over the gap
+    // The parts layer is emitted last, so it runs to the end of the file.
+    const partPaint = paintIn(strips.svg.slice(strips.svg.indexOf('<g id="parts"')));
+    expect(partPaint.size, "the part must actually be drawn").toBeGreaterThan(0);
 
     const carrier = buildCopperCarrierExport(
       fold, r.traces, tapeW, "k", [], undefined, undefined, r.pads, r.resistors,
@@ -151,8 +159,12 @@ describe("model/resistor", () => {
     // carrier group only, the parts annotation is drawn on top of it
     const from = carrier.svg.indexOf('<g id="carrier"');
     const cut = carrier.svg.slice(from, carrier.svg.indexOf("</g>", from));
-    expect(cut).not.toContain("#c3cad6");
-    expect(cut).not.toContain("#111111");
+    for (const colour of partPaint) {
+      expect(cut, `${colour} is a part colour and must not appear in the cut`).not.toContain(colour);
+    }
+    // And drawn on the carrier too, not merely absent from its cuts.
+    const drawnOnCarrier = paintIn(carrier.svg.slice(carrier.svg.indexOf("</g>", from)));
+    for (const colour of partPaint) expect(drawnOnCarrier.has(colour)).toBe(true);
   });
 
   it("leaves the circuit alone when there are none", () => {

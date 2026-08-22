@@ -4,8 +4,9 @@ import type { Vec2 } from "./electronics.js";
 import { type Trace2D, acrossRun, landingWidth } from "./electronics-routing.js";
 import { printScale } from "./print-scale.js";
 import { type Box, type Footprint, holes, MM_PER_INCH, padAt, padSize } from "./footprint.js";
-import { type AcrossPart, acrossPart, inlineTerminals } from "./parts.js";
+import { type AcrossPart, acrossPart, inlineNamedTerminals } from "./parts.js";
 import { COMPONENTS, R_1206, SW_SPDT } from "./footprints.generated.js";
+import { designators, partSvg } from "./part-render.js";
 
 const MARGIN = 8; // mm, must match the FKLD SVG export
 
@@ -56,9 +57,6 @@ const GND_FILL = "#222222";
 /** Footprints by component id, the id the circuit stores. */
 const BY_ID = new Map(COMPONENTS.map((c) => [c.id, c.footprint]));
 
-/** Resistor colours: black body, grey leads. */
-const RES_BODY = "#111111";
-const RES_LEAD = "#c3cad6";   // bright enough to read against the black housing it sits on
 
 export interface CopperSvgExport {
   filename: string;
@@ -158,11 +156,8 @@ export function buildCopperSvgExport(
 
   const pwr = layer("pwr");
   const gnd = layer("gnd");
-  const marks = [
-    ...resistors.flatMap((r) => resistorMarks(r, T)),
-    ...switches.flatMap((r) => switchMarks(r, T)),
-    ...parts.flatMap((r) => partMarksOf(r, T)),
-  ];
+  // carrier builds the same list, so designators match across files
+  const marks = partsLayer(drawnParts(resistors, switches, parts), T);
   const body =
     `  <g id="pwr" fill="${PWR_FILL}" stroke="none" fill-rule="evenodd">\n    ${pwr.body}\n  </g>\n` +
     `  <g id="gnd" fill="${GND_FILL}" stroke="none" fill-rule="evenodd">\n    ${gnd.body}\n  </g>` +
@@ -531,9 +526,7 @@ function annotationLayer(
   const marks: string[] = [];
 
   // only parts here, the carrier shape is already the copper
-  for (const r of resistors) marks.push(...resistorMarks(r, T));
-  for (const r of switches) marks.push(...switchMarks(r, T));
-  for (const r of parts) marks.push(...partMarksOf(r, T));
+  marks.push(...partsLayer(drawnParts(resistors, switches, parts), T));
 
   if (!marks.length) return "";
   return `  <g id="annotation" stroke-linejoin="round">\n    ${marks.join("\n    ")}\n  </g>\n`;
@@ -541,8 +534,8 @@ function annotationLayer(
 
 /** Resistor drawing: grey leads over the full span onto the copper, black body over the gap. */
 export interface ResistorShape {
-  /** Two contacts across the tape at each cut end, one per lead. */
-  leads: { a: Vec2; b: Vec2; width: number }[];
+  /** One contact per terminal: a segment with width. `name` is the footprint terminal name for lookup. */
+  leads: { a: Vec2; b: Vec2; width: number; name?: string }[];
   /** Body, square across the run. */
   body: { x: number; y: number; w: number; h: number; angle: number; cx: number; cy: number };
   /** Mounting holes, if any. Drawn only, cutting holes is the user's call. */
@@ -556,7 +549,7 @@ export interface ResistorShape {
  * The form comes from acrossPart, which the router also uses. Sizes from the footprint.
  */
 export function partShape(fp: Footprint, a: Vec2, b: Vec2, flip?: boolean): ResistorShape | null {
-  const ts = inlineTerminals(fp);
+  const ts = inlineNamedTerminals(fp);
   if (ts.length < 2) return null;
   const dx = b.x - a.x, dy = b.y - a.y;
   const L = Math.hypot(dx, dy);
@@ -565,12 +558,13 @@ export function partShape(fp: Footprint, a: Vec2, b: Vec2, flip?: boolean): Resi
   const across = acrossPart(fp);
   return across
     ? rowShape(fp, across, a, ux, uy, flip)
-    : inlineShape(padSize(ts[0]!), a, b, ux, uy, dx, dy);
+    : inlineShape(padSize(ts[0]![1]), [ts[0]![0], ts[ts.length - 1]![0]], a, b, ux, uy, dx, dy);
 }
 
 /** In-line form: rail along the terminals, part over the break. Leads reach a pad past each cut end. */
 function inlineShape(
-  pad: Box, a: Vec2, b: Vec2, ux: number, uy: number, dx: number, dy: number,
+  pad: Box, names: [string, string],
+  a: Vec2, b: Vec2, ux: number, uy: number, dx: number, dy: number,
 ): ResistorShape {
   const L = Math.hypot(dx, dy);
   const px = -uy, py = ux;               // across the run
@@ -590,7 +584,7 @@ function inlineShape(
     };
   };
   return {
-    leads: [contact(a, -1), contact(b, +1)],
+    leads: [{ ...contact(a, -1), name: names[0] }, { ...contact(b, +1), name: names[1] }],
     body: {
       x: mid.x - bodyL / 2, y: mid.y - bodyW / 2, w: bodyL, h: bodyW,
       angle: (Math.atan2(dy, dx) * 180) / Math.PI, cx: mid.x, cy: mid.y,
@@ -609,6 +603,7 @@ function rowShape(
   const across = acrossRun({ x: ux, y: uy }, flip);
   const px = across.x, py = across.y;
   // common on the near edge, throws a pitch either side on the far edge. Only one gets a land
+  const names = g.names;
   const p0 = g.pad;
   const common = a;
   // throws sit rowSep from the common, the far cut end is a neck further back
@@ -639,7 +634,11 @@ function rowShape(
     };
   });
   return {
-    leads: [pad(idle), pad(common), pad(live)],
+    leads: [
+      { ...pad(idle), name: names.idle },
+      { ...pad(common), name: names.common },
+      { ...pad(live), name: names.live },
+    ],
     body: {
       x: cx - bodyL / 2, y: cy - bodyW / 2, w: bodyL, h: bodyW,
       angle: (Math.atan2(py, px) * 180) / Math.PI, cx, cy,
@@ -658,24 +657,9 @@ export function switchShape(a: Vec2, b: Vec2, flip?: boolean): ResistorShape | n
   return partShape(SW_SPDT, a, b, flip);
 }
 
-function partMarks(sh: ResistorShape, bodyFill: string): string[] {
-  const { leads, body } = sh;
-  // housing first, then pads on top so the copper stays visible
-  return [
-    `<rect x="${fmt(body.x)}" y="${fmt(body.y)}" width="${fmt(body.w)}" ` +
-      `height="${fmt(body.h)}" rx="${fmt(body.h * 0.18)}" fill="${bodyFill}" ` +
-      `transform="rotate(${fmt(body.angle)} ${fmt(body.cx)} ${fmt(body.cy)})" />`,
-    ...leads.map(
-      (l) =>
-        `<line x1="${fmt(l.a.x)}" y1="${fmt(l.a.y)}" x2="${fmt(l.b.x)}" y2="${fmt(l.b.y)}" ` +
-        `stroke="${RES_LEAD}" stroke-width="${fmt(l.width)}" stroke-linecap="butt" />`,
-    ),
-    ...(sh.holes ?? []).map(
-      (h) =>
-        `<circle cx="${fmt(h.c.x)}" cy="${fmt(h.c.y)}" r="${fmt(h.r)}" fill="none" ` +
-        `stroke="${RES_LEAD}" stroke-width="${fmt(h.r * 0.5)}" />`,
-    ),
-  ];
+/** One placed part drawn like a PCB tool, via partSvg. This file only owns placement. */
+function partMarks(fp: Footprint, sh: ResistorShape, designator: string): string[] {
+  return partSvg(fp, sh, designator);
 }
 
 /** A library part on a break: component id and the two cut ends. Id so it doesn't go stale on regen. */
@@ -692,33 +676,40 @@ function partShapeOf(r: PlacedPartMark, T: (p: Vec2) => Vec2): ResistorShape | n
   return fp ? partShape(fp, T(r.a), T(r.b), r.flip) : null;
 }
 
-function partMarksOf(r: PlacedPartMark, T: (p: Vec2) => Vec2): string[] {
-  const sh = partShapeOf(r, T);
-  return sh ? partMarks(sh, RES_BODY) : [];
+/** A part to draw: footprint, component id, and the break. */
+interface DrawnPart {
+  component: string;
+  fp: Footprint;
+  a: Vec2;
+  b: Vec2;
+  flip?: boolean;
 }
 
-function switchMarks(r: { a: Vec2; b: Vec2; flip?: boolean }, T: (p: Vec2) => Vec2): string[] {
-  const sh = switchShape(T(r.a), T(r.b), r.flip);
-  return sh ? partMarks(sh, RES_BODY) : [];
-}
-
-function resistorMarks(r: { a: Vec2; b: Vec2; flip?: boolean }, T: (p: Vec2) => Vec2): string[] {
-  const sh = resistorShape(T(r.a), T(r.b));
-  if (!sh) return [];
-  const { leads, body } = sh;
-  const bodyL = body.w, bodyW = body.h, ang = body.angle;
-  const mid = { x: body.cx, y: body.cy };
+/** All parts a cut file draws, in fixed order so designators match. Unknown parts dropped here. */
+function drawnParts(
+  resistors: { a: Vec2; b: Vec2 }[],
+  switches: { a: Vec2; b: Vec2; flip?: boolean }[],
+  parts: PlacedPartMark[],
+): DrawnPart[] {
   return [
-    ...leads.map(
-      (l) =>
-        `<line x1="${fmt(l.a.x)}" y1="${fmt(l.a.y)}" x2="${fmt(l.b.x)}" y2="${fmt(l.b.y)}" ` +
-        `stroke="${RES_LEAD}" stroke-width="${fmt(l.width)}" stroke-linecap="butt" />`,
-    ),
-    // The body, square across the run.
-    `<rect x="${fmt(mid.x - bodyL / 2)}" y="${fmt(mid.y - bodyW / 2)}" width="${fmt(bodyL)}" ` +
-      `height="${fmt(bodyW)}" rx="${fmt(bodyW * 0.18)}" fill="${RES_BODY}" ` +
-      `transform="rotate(${fmt(ang)} ${fmt(mid.x)} ${fmt(mid.y)})" />`,
+    ...resistors.map((r) => ({ component: "R_1206", fp: R_1206, a: r.a, b: r.b })),
+    ...switches.map((s) => ({ component: "SW_SPDT", fp: SW_SPDT, a: s.a, b: s.b, flip: s.flip })),
+    ...parts.flatMap((p) => {
+      const fp = BY_ID.get(p.component);
+      return fp ? [{ component: p.component, fp, a: p.a, b: p.b, flip: p.flip }] : [];
+    }),
   ];
+}
+
+/** Parts layer. Designators go only to parts that get a shape, so numbering doesn't skip. */
+function partsLayer(drawn: DrawnPart[], T: (p: Vec2) => Vec2): string[] {
+  const placed: { d: DrawnPart; sh: ResistorShape }[] = [];
+  for (const d of drawn) {
+    const sh = partShape(d.fp, T(d.a), T(d.b), d.flip);
+    if (sh) placed.push({ d, sh });
+  }
+  const names = designators(placed.map((p) => p.d));
+  return placed.flatMap((p, i) => partMarks(p.d.fp, p.sh, names[i] ?? ""));
 }
 
 /** Filename suffix naming the mirror axis, since mirrored and straight files look alike on disk. */

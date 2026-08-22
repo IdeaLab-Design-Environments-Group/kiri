@@ -10,6 +10,7 @@ import {
   stripOutline,
 } from "../../../src/model/copper-svg-export.js";
 import { buildFkldSvgExport } from "../../../src/model/fkld-svg-export.js";
+import { PCB_COLOURS } from "../../../src/model/part-render.js";
 import { flatFaces, gapGraph, ledOf, type Circuit, type Led, type Vec2 } from "../../../src/model/electronics.js";
 import {
   batteryTerminals,
@@ -653,24 +654,44 @@ describe("model/copper-svg-export", () => {
       const ann = svg.slice(svg.indexOf('<g id="annotation"'));
       expect(ann).not.toContain("#ff0000");   // no PWR run redrawn
       expect(ann).not.toContain("#222222");   // nor GND
-      // What is left is the part: where it goes, and which way round.
-      expect(ann).toContain("#111111");       // its body
-      expect(ann).toContain("#c3cad6");       // its leads
+      // what's left is the part footprint: copper pads under mask openings
+      expect(ann).toContain(PCB_COLOURS.copper);
+      expect(ann).toContain(PCB_COLOURS.mask);
+      expect(ann).toContain(PCB_COLOURS.componentLabel);   // and which one it is
     });
 
     it("keeps the annotation out of the cut, so it can be switched off", () => {
       // every carrier path is cut, so annotations live in their own group
       const svg = built().svg;
       const cut = cutLayer(svg);
-      expect(cut).not.toContain("#111111");
-      expect(cut).not.toContain("#c3cad6");
+      expect(cut).not.toContain(PCB_COLOURS.copper);
+      expect(cut).not.toContain(PCB_COLOURS.mask);
+      expect(cut).not.toContain(PCB_COLOURS.padLabel);
+      expect(cut).not.toContain(PCB_COLOURS.componentLabel);
       expect(cut).not.toContain("<circle");
+      expect(cut).not.toContain("<text");
     });
 
     it("is left out entirely when there is nothing to annotate", () => {
       const { fold, tapeW } = planned("house.fkld");
       expect(buildCopperCarrierExport(fold, [], tapeW).svg).not.toContain('id="annotation"');
     });
+
+    /** Every x the annotation draws at, any element type, text included */
+    const annotationXs = (svg: string): number[] => {
+      const ann = svg.slice(svg.indexOf('<g id="annotation"'));
+      const xs: number[] = [];
+      for (const m of ann.matchAll(/\b(?:x|cx|x1|x2)="(-?[\d.]+)"/g)) xs.push(Number(m[1]));
+      for (const m of ann.matchAll(/\bpoints="([^"]+)"/g)) {
+        const n = m[1]!.trim().split(/[\s,]+/).map(Number);
+        for (let i = 0; i < n.length; i += 2) xs.push(n[i]!);
+      }
+      for (const m of ann.matchAll(/\bd="([^"]+)"/g)) {
+        const n = m[1]!.replace(/[A-Za-z]/g, " ").trim().split(/[\s,]+/).map(Number);
+        for (let i = 0; i < n.length; i += 2) xs.push(n[i]!);
+      }
+      return xs.filter(Number.isFinite);
+    };
 
     it("mirrors with the cut it annotates", () => {
       // parts share the transform, so mirroring can't mark a part off its copper
@@ -683,15 +704,81 @@ describe("model/copper-svg-export", () => {
       const flipped = buildCopperCarrierExport(
         fold, traces, tapeW, "k", [], { x: true, y: false }, undefined, pads, res,
       );
-      // a lead's midpoint, since mirroring swaps the band's ends
-      const cx = (svg: string): number => {
-        const m = svg
-          .slice(svg.indexOf('<g id="annotation"'))
-          .match(/<line[^>]*?x1="([\d.-]+)"[^>]*?x2="([\d.-]+)"/)!;
-        return (Number(m[1]) + Number(m[2])) / 2;
-      };
+      // compare x extents, mirroring reverses a pad's corner order
       const { w } = sheetFrame(fold);
-      expect(cx(flipped.svg)).toBeCloseTo(w - cx(plain.svg), 2);
+      const span = (svg: string): { lo: number; hi: number } => {
+        const xs = annotationXs(svg);
+        expect(xs.length).toBeGreaterThan(0);
+        return { lo: Math.min(...xs), hi: Math.max(...xs) };
+      };
+      const a = span(plain.svg), b = span(flipped.svg);
+      expect(b.lo).toBeCloseTo(w - a.hi, 2);
+      expect(b.hi).toBeCloseTo(w - a.lo, 2);
+    });
+
+    /** Every designator the file prints, in the order it prints them. */
+    const labels = (svg: string): string[] =>
+      [...svg.matchAll(/>([A-Z]+\d+)</g)].map((m) => m[1]!);
+
+    /** Each designator against the point it's printed at */
+    const labelled = (svg: string): Record<string, string> => {
+      const out: Record<string, string> = {};
+      for (const m of svg.matchAll(/<text x="(-?[\d.]+)" y="(-?[\d.]+)"[^>]*>([A-Z]+\d+)<\/text>/g)) {
+        out[m[3]!] = `${m[1]},${m[2]}`;
+      }
+      return out;
+    };
+
+    it("gives a part the same designator on the strips file and on the carrier", () => {
+      // strips go onto the carrier window, so designators must match across both files
+      const { fold, traces, tapeW, keepOff, pads } = planned("house.fkld", 3);
+      const pwr = traces.find((t) => t.net === "pwr")!;
+      const res = [
+        { a: pwr.pts[Math.floor(pwr.pts.length / 2)]!, b: pwr.pts[1]! },
+        { a: pwr.pts[0]!, b: pwr.pts[Math.min(2, pwr.pts.length - 1)]! },
+      ];
+      const sw = [{ a: pwr.pts[1]!, b: pwr.pts[Math.min(3, pwr.pts.length - 1)]! }];
+
+      const strips = buildCopperSvgExport(
+        fold, traces, tapeW, "k", pads, undefined, undefined, res, sw,
+      );
+      const carrier = buildCopperCarrierExport(
+        fold, traces, tapeW, "k", keepOff, undefined, undefined, pads, res, sw,
+      );
+      // compare by position via the shared sheetFrame, names alone would pass if swapped
+      const onStrips = labelled(strips.svg);
+      expect(Object.keys(onStrips).length).toBeGreaterThan(1);
+      expect(labelled(carrier.svg)).toEqual(onStrips);
+    });
+
+    it("numbers each family from one, in the order the parts were placed", () => {
+      const { fold, traces, tapeW, pads } = planned("house.fkld", 3);
+      const pwr = traces.find((t) => t.net === "pwr")!;
+      const res = [
+        { a: pwr.pts[Math.floor(pwr.pts.length / 2)]!, b: pwr.pts[1]! },
+        { a: pwr.pts[0]!, b: pwr.pts[Math.min(2, pwr.pts.length - 1)]! },
+      ];
+      const sw = [{ a: pwr.pts[1]!, b: pwr.pts[Math.min(3, pwr.pts.length - 1)]! }];
+      const svg = buildCopperSvgExport(
+        fold, traces, tapeW, "k", pads, undefined, undefined, res, sw,
+      ).svg;
+      // resistors number R1, R2, the switch starts its own family at SW1
+      expect(new Set(labels(svg))).toEqual(new Set(["R1", "R2", "SW1"]));
+    });
+
+    it("drops a part it cannot draw without spending its number", () => {
+      // unknown components aren't drawn and take no designator
+      const { fold, traces, tapeW, pads } = planned("house.fkld", 3);
+      const pwr = traces.find((t) => t.net === "pwr")!;
+      const at = pwr.pts[Math.floor(pwr.pts.length / 2)]!;
+      const parts = [
+        { component: "NOT_A_PART", a: at, b: pwr.pts[1]! },
+        { component: "R_2010", a: at, b: { x: at.x + 6, y: at.y } },
+      ];
+      const svg = buildCopperSvgExport(
+        fold, traces, tapeW, "k", pads, undefined, undefined, [], [], parts,
+      ).svg;
+      expect(labels(svg)).toEqual(["R1"]);
     });
   });
 

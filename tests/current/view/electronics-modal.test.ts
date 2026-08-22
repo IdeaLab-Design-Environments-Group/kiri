@@ -5,6 +5,8 @@ import { flatFaces } from "../../../src/model/electronics.js";
 import { batteryTerminals, patternDiag, tapeWidthFor } from "../../../src/model/electronics-routing.js";
 import { printScale } from "../../../src/model/print-scale.js";
 import { COMPONENTS } from "../../../src/model/footprints.generated.js";
+import { PCB_COLOURS } from "../../../src/model/part-render.js";
+import { terminals } from "../../../src/model/footprint.js";
 import { installDom } from "./mock-dom.js";
 
 /** 2x2 grid of unit quads, hinges between neighbours */
@@ -406,8 +408,8 @@ describe("view/electronics-modal", () => {
       expect(edits.length).toBeGreaterThan(base);
       expect(circuit.resistors).toHaveLength(1);
       // On screen, not merely in the circuit: nothing else re-renders the modal.
-      expect(modal.svg.innerHTML).toContain("el-res-body");
-      expect(modal.svg.innerHTML).toContain("el-res-lead");
+      expect(modal.svg.innerHTML).toContain("el-part-marks");
+      expect(modal.svg.innerHTML).toContain(PCB_COLOURS.copper);
     });
 
     it("is drawn the same size as an LED beside it", () => {
@@ -427,10 +429,11 @@ describe("view/electronics-modal", () => {
       expect(ledPad, "no LED pad drawn").toBeTruthy();
       const across = 2 * Number(ledPad![1]);
 
-      // The resistor's contacts are drawn across the run at exactly that span.
-      const lead = /<line x1="([\d.-]+)" y1="([\d.-]+)" x2="([\d.-]+)" y2="([\d.-]+)" class="el-res-lead"/.exec(html);
-      expect(lead, "no resistor contact drawn").toBeTruthy();
-      const span = Math.hypot(Number(lead![3]) - Number(lead![1]), Number(lead![4]) - Number(lead![2]));
+      // contacts sit across the run at that span, read from the shape handed to the renderer
+      const drawn = modal.drawnParts();
+      expect(drawn, "no resistor drawn").toHaveLength(1);
+      const lead = drawn[0].shape.leads[0];
+      const span = Math.hypot(lead.b.x - lead.a.x, lead.b.y - lead.a.y);
       expect(span).toBeCloseTo(across, 3);
     });
 
@@ -471,7 +474,7 @@ describe("view/electronics-modal", () => {
       expect(modal.circuit.resistors).toHaveLength(1);
       tapFlat(modal, modal.circuit.resistors[0]);
       expect(modal.circuit.resistors).toHaveLength(0);
-      expect(modal.svg.innerHTML).not.toContain("el-res-body");
+      expect(modal.svg.innerHTML).not.toContain("el-part-marks");
     });
   });
 
@@ -531,8 +534,8 @@ describe("view/electronics-modal", () => {
       expect(modal.circuit.parts[0].y).toBeCloseTo(snap.point.y, 9);
       expect(modal.circuit.parts[0].x, "stored the raw click, not the snap").not.toBeCloseTo(off.x, 9);
       // on screen too, nothing else re-renders the modal
-      expect(modal.svg.innerHTML).toContain("el-res-body");
-      expect(modal.svg.innerHTML).toContain("el-res-lead");
+      expect(modal.svg.innerHTML).toContain("el-part-marks");
+      expect(modal.svg.innerHTML).toContain(PCB_COLOURS.mask);
     });
 
     it("carries the placed parts through to the controller", () => {
@@ -556,7 +559,7 @@ describe("view/electronics-modal", () => {
 
       tapFlat(modal, modal.circuit.parts[0]);
       expect(modal.circuit.parts).toHaveLength(0);
-      expect(modal.svg.innerHTML).not.toContain("el-res-body");
+      expect(modal.svg.innerHTML).not.toContain("el-part-marks");
     });
 
     it("says so when a placed part did not fit", () => {
@@ -566,6 +569,101 @@ describe("view/electronics-modal", () => {
       modal.routed = { ...modal.routed, parts: [] };
       modal.renderStatus();
       expect(modal.statusEl.textContent).toContain("1 part did not fit");
+    });
+
+    it("keys the legend to the colours actually on the canvas", () => {
+      // legend must only name colours the canvas paints
+      const { modal } = openOn(grid2x2());
+      const legend = modal.overlay.innerHTML as string;
+      expect(legend).toContain(PCB_COLOURS.mask);
+      expect(legend).toContain(PCB_COLOURS.componentLabel);
+      expect(legend, "the legend still keys the old grey contact").not.toContain("el-key-res");
+    });
+
+    it("draws each part as its real footprint pads, not an invented body", () => {
+      // each terminal is drawn as its real cut pad outline, copper with the mask opening over it
+      const { modal, at } = withRails();
+      pick(modal, "C_1206");
+      tapFlat(modal, at);
+
+      const html = modal.svg.innerHTML as string;
+      const drawn = modal.drawnParts();
+      expect(drawn).toHaveLength(1);
+      const group = /<g class="el-part-marks">([\s\S]*?)<\/g>/.exec(html);
+      expect(group, "the parts are not drawn in their own group").toBeTruthy();
+      const marks = group![1]!;
+      // one copper and one mask path per footprint terminal, counted from the library
+      const pins = terminals(drawn[0].footprint).length;
+      expect(pins).toBe(2); // a 1206 capacitor
+      expect(drawn[0].shape.leads).toHaveLength(pins);
+      const copper = marks.match(new RegExp(`fill="${PCB_COLOURS.copper}"`, "g")) ?? [];
+      const mask = marks.match(new RegExp(`fill="${PCB_COLOURS.mask}"`, "g")) ?? [];
+      expect(copper).toHaveLength(pins);
+      expect(mask).toHaveLength(pins);
+      expect(marks, "the black cartoon body is still being drawn").not.toContain("#111111");
+      expect(marks, "the grey cartoon contacts are still being drawn").not.toContain("#c3cad6");
+      // And the origin dot that says where the part's own centre is.
+      expect(marks).toContain(PCB_COLOURS.origin);
+    });
+
+    it("numbers the designators per family across every part on the canvas at once", () => {
+      // LED, battery and library parts share one designator sequence, matching the cut file
+      const { modal } = withRails();
+      const mid = (t: any): { x: number; y: number } => t.pts[Math.floor(t.pts.length / 2)];
+      // one of each kind on its own run, a second part on one run won't fit
+      modal.selectTool("resistor");
+      tapFlat(modal, mid(modal.routed.traces.find((t: any) => t.net === "pwr")));
+      modal.selectTool("switch");
+      tapFlat(modal, mid(modal.routed.traces.find((t: any) => t.net === "gnd")));
+      pick(modal, "R_2010");
+      for (const t of modal.routed.traces.filter((x: any) => x.width === undefined)) {
+        tapFlat(modal, mid(t));
+        if (modal.routedParts().length) break;
+      }
+      expect(modal.drawnParts().map((d: any) => d.component)).toEqual(["R_1206", "SW_SPDT", "R_2010"]);
+
+      // Zoomed in far enough that the text is worth emitting at all.
+      modal.zoomBy(4);
+      const html = modal.svg.innerHTML as string;
+      const tags = [...html.matchAll(
+        new RegExp(`fill="${PCB_COLOURS.componentLabel}"[^>]*>([^<]+)<`, "g"),
+      )].map((m) => m[1]);
+      // both resistors numbered in one family, whichever list they came from
+      expect(tags).toEqual(["R1", "SW1", "R2"]);
+    });
+
+    it("holds the pin names back until a pad is big enough on screen to carry one", () => {
+      // labels appear only when zoomed in, without moving anything
+      const { modal, at } = withRails();
+      pick(modal, "C_1206");
+      tapFlat(modal, at);
+      modal.fitView();
+      modal.draw();
+
+      const placement = (): string[] =>
+        modal.drawnParts().map((d: any) => JSON.stringify(d.shape.leads));
+      const where = placement();
+      const html = (): string => modal.svg.innerHTML as string;
+
+      // at Fit a 1206 is a few pixels, so no labels
+      const before = html();
+      expect(before, "a pin name at Fit, where it is a smear").not.toContain(PCB_COLOURS.padLabel);
+      expect(before, "a designator at Fit, where it is a smear").not.toContain(PCB_COLOURS.componentLabel);
+      expect(modal.drawnParts().every((d: any) => !modal.padLabelsFit(d.shape))).toBe(true);
+
+      // zoom repaints without editing the circuit, designator shows first, beside the part
+      modal.zoomBy(2);
+      expect(html(), "zooming in never revealed the designator").toContain(PCB_COLOURS.componentLabel);
+      expect(html(), "a pin name while the pad is still too small to carry one")
+        .not.toContain(PCB_COLOURS.padLabel);
+      expect(modal.drawnParts().every((d: any) => !modal.padLabelsFit(d.shape))).toBe(true);
+
+      // pin names once the pad can hold one
+      modal.zoomBy(2);
+      expect(html(), "zooming in never revealed the pin names").toContain(PCB_COLOURS.padLabel);
+      expect(html()).not.toBe(before);
+      // ...and all of that was paint only: every pad is still exactly where it was.
+      expect(placement()).toEqual(where);
     });
 
     it("puts the placed parts in both cut files", () => {
