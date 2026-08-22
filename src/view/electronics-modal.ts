@@ -22,17 +22,22 @@ import {
   type Mirror,
   buildCopperCarrierExport,
   buildCopperSvgExport,
+  type ResistorShape,
   mirrorPoint,
+  partShape,
   resistorShape,
   stripOutline,
   switchShape,
 } from "../model/copper-svg-export.js";
 import { printScale } from "../model/print-scale.js";
 import { LED } from "../model/parts.js";
+import type { Footprint } from "../model/footprint.js";
+import { BAT_COIN_20, COMPONENTS } from "../model/footprints.generated.js";
 import {
   type RoutedCircuit,
   type Terminals,
   EMPTY_ROUTE,
+  partFit,
   tapeWidthFor,
   batteryTerminals,
   planRoutes,
@@ -43,7 +48,18 @@ import type { FoldFile } from "../model/fold-file.js";
 const SVG_NS = "http://www.w3.org/2000/svg";
 const MARGIN = 8; // mm, must match the SVG export
 
-type Tool = "led" | "battery" | "resistor" | "switch";
+/**
+ * Canvas click tool. led and battery have their own placement, resistor and switch are legacy tools
+ * kept for old circuits. Any other value is a Component.id.
+ */
+type Tool = "led" | "battery" | "resistor" | "switch" | (string & {});
+
+/** Parts the fixed tools already place, left out of the palette */
+const FIXED_PLACEMENT = new Set<Footprint>([LED.footprint, BAT_COIN_20]);
+
+/** Palette: every library part placed in series on a rail, derived from COMPONENTS */
+const PART_COMPONENTS = COMPONENTS.filter((c) => !FIXED_PLACEMENT.has(c.footprint));
+const PART_BY_ID = new Map(PART_COMPONENTS.map((c) => [c.id, c] as const));
 
 /** Copper view: separate strips, or a carrier frame holding every trace on thin tabs */
 type ViewMode = "strips" | "carrier";
@@ -56,6 +72,8 @@ export class ElectronicsModal {
   private readonly toolButtons = new Map<Tool, HTMLButtonElement>();
   private readonly viewButtons = new Map<ViewMode, HTMLButtonElement>();
   private readonly mirrorButtons = new Map<keyof Mirror, HTMLButtonElement>();
+  /** Library picker, one control for the whole library */
+  private readonly partSelect: HTMLSelectElement;
 
   private tool: Tool = "led";
   private viewMode: ViewMode = "strips";
@@ -104,8 +122,12 @@ export class ElectronicsModal {
             <span class="el-group">
               <button type="button" class="el-tool" data-tool="led" title="Add an LED — click a gap between two tiles">LED</button>
               <button type="button" class="el-tool" data-tool="battery" title="Place the battery — click a tile">Battery</button>
-              <button type="button" class="el-tool" data-tool="resistor" title="Add a series resistor — click on either rail. The copper is broken there, so the tape does not short the resistor out">Resistor</button>
-              <button type="button" class="el-tool" data-tool="switch" title="Add a 1x03 switch — click either rail. The copper is broken by one pin pitch: two pins land one side of it, one the other">Switch</button>
+            </span>
+            <span class="el-group el-parts">
+              <label class="el-part-label" for="el-part">Part</label>
+              <select id="el-part" class="el-part" title="Pick a library part, then click either rail to place it. The copper is broken there, so the tape does not short the part out">${
+                PART_COMPONENTS.map((c) => `<option value="${c.id}">${c.note}</option>`).join("")
+              }</select>
             </span>
             <span class="el-group">
               <button type="button" class="el-clear" title="Remove all LEDs, the battery and routes">Clear</button>
@@ -137,8 +159,8 @@ export class ElectronicsModal {
               <span class="el-key el-key-pwr">▬ PWR</span>
               <span class="el-key el-key-gnd">▬ GND</span>
               <span class="el-key el-key-batt">▮ Battery</span>
-              <span class="el-key el-key-res">▬ Resistor</span>
-              <span class="el-key el-key-res">▤ Switch</span>
+              <span class="el-key el-key-res">▬ Part, in line with the rail</span>
+              <span class="el-key el-key-res">▤ Part, across it</span>
             </p>
             <span class="sim-status el-status"></span>
           </div>
@@ -149,6 +171,12 @@ export class ElectronicsModal {
 
     this.svg = this.overlay.querySelector(".el-svg")!;
     this.statusEl = this.overlay.querySelector(".el-status")!;
+    this.partSelect = this.overlay.querySelector(".el-part")!;
+    // set value explicitly so it names a real part from the start
+    this.partSelect.value = PART_COMPONENTS[0]?.id ?? "";
+    // picking a part arms its tool, a plain click re-arms it too
+    this.partSelect.addEventListener("change", () => this.selectTool(this.partSelect.value));
+    this.partSelect.addEventListener("click", () => this.selectTool(this.partSelect.value));
 
     for (const btn of this.overlay.querySelectorAll<HTMLButtonElement>(".el-tool")) {
       const tool = btn.dataset.tool as Tool;
@@ -279,7 +307,12 @@ export class ElectronicsModal {
 
   private selectTool(tool: Tool): void {
     this.tool = tool;
-    for (const [t, btn] of this.toolButtons) btn.classList.toggle("is-active", t === tool);
+    this.syncButtons();
+  }
+
+  /** Library part the current tool places, or null */
+  private activePart(): { id: string; footprint: Footprint } | null {
+    return PART_BY_ID.get(this.tool) ?? null;
   }
 
   private clear(): void {
@@ -291,6 +324,10 @@ export class ElectronicsModal {
   /** Sync active state on toggle buttons */
   private syncButtons(): void {
     for (const [t, btn] of this.toolButtons) btn.classList.toggle("is-active", t === this.tool);
+    // picker shows active with the armed part
+    const part = this.activePart();
+    this.partSelect.classList.toggle("is-active", part !== null);
+    if (part) this.partSelect.value = part.id;
     for (const [m, btn] of this.viewButtons) btn.classList.toggle("is-active", m === this.viewMode);
     for (const [axis, btn] of this.mirrorButtons) {
       btn.classList.toggle("is-active", this.mirror[axis]);
@@ -301,6 +338,23 @@ export class ElectronicsModal {
   private onCanvasClick(e: MouseEvent): void {
     const flat = this.clientToFlat(e);
     if (!flat) return;
+    const part = this.activePart();
+    if (part) {
+      // store as a point and snap at plan time, like a resistor, since runs move
+      const near = this.nearestOnRail(flat);
+      if (!near || near.dist > this.pickRadius()) return;
+      const placed = this.circuit.parts ?? [];
+      // clicking any placed part removes it, whatever tool is armed
+      const hit = placed.findIndex((p) => Math.hypot(p.x - flat.x, p.y - flat.y) <= this.pickRadius() / 2);
+      this.circuit = {
+        ...this.circuit,
+        parts: hit >= 0
+          ? placed.filter((_, i) => i !== hit)
+          : [...placed, { component: part.id, x: near.point.x, y: near.point.y }],
+      };
+      this.emit();
+      return;
+    }
     if (this.tool === "resistor" || this.tool === "switch") {
       // store the click as a point and snap at plan time, since runs move when the circuit does
       const near = this.nearestOnRail(flat);
@@ -348,6 +402,11 @@ export class ElectronicsModal {
     this.emit();
   }
 
+  /** Router positions for placed library parts, defaults to empty for older plans */
+  private routedParts(): { component: string; a: Vec2; b: Vec2; flip?: boolean }[] {
+    return this.routed.parts ?? [];
+  }
+
   /** Nearest point on any run, where a resistor would break the copper, either rail works in series */
   private nearestOnRail(p: Vec2): { point: Vec2; dist: number } | null {
     let best: { point: Vec2; dist: number } | null = null;
@@ -378,7 +437,7 @@ export class ElectronicsModal {
       return;
     }
     const out = buildCopperSvgExport(
-      this.fold, this.routed.traces, this.tapeW(), "kiri", this.routed.pads, this.mirror, this.sheetMm, this.routed.resistors, this.routed.switches,
+      this.fold, this.routed.traces, this.tapeW(), "kiri", this.routed.pads, this.mirror, this.sheetMm, this.routed.resistors, this.routed.switches, this.routedParts(),
     );
     this.download(out.filename, out.svg);
     const { pwr, gnd } = out.counts;
@@ -613,9 +672,10 @@ export class ElectronicsModal {
       parts.push(...this.carrierParts());
     }
     // cut notches out of the copper under an SPDT's idle throw so the canvas matches the circuit
-    const windows = this.routed.switches
-      .map((w) => switchShape(this.tp(w.a), this.tp(w.b), w.flip)?.notch)
-      .filter((n): n is Vec2[] => !!n && n.length >= 3);
+    const windows = [
+      ...this.routed.switches.map((w) => switchShape(this.tp(w.a), this.tp(w.b), w.flip)?.notch),
+      ...this.routedParts().map((p) => this.partShapeOf(p)?.notch),
+    ].filter((n): n is Vec2[] => !!n && n.length >= 3);
 
     // tape under the components so pads stay readable
     for (const t of this.routed.traces) {
@@ -637,36 +697,16 @@ export class ElectronicsModal {
     // resistors over their breaks: grey leads onto the copper, black body over the bare gap
     for (const r of this.routed.resistors) {
       // The same shape the cut files draw, so the canvas cannot drift from them.
-      const sh = resistorShape(this.tp(r.a), this.tp(r.b));
-      if (!sh) continue;
-      const { leads, body } = sh;
-      for (const l of leads) {
-        parts.push(
-          `<line x1="${fmt(l.a.x)}" y1="${fmt(l.a.y)}" x2="${fmt(l.b.x)}" y2="${fmt(l.b.y)}" class="el-res-lead" stroke-width="${fmt(l.width)}" />`,
-        );
-      }
-      parts.push(
-        `<rect x="${fmt(body.x)}" y="${fmt(body.y)}" width="${fmt(body.w)}" height="${fmt(body.h)}" rx="${fmt(body.h * 0.18)}" class="el-res-body" transform="rotate(${fmt(body.angle)} ${fmt(body.cx)} ${fmt(body.cy)})" />`,
-      );
+      parts.push(...shapeMarkup(resistorShape(this.tp(r.a), this.tp(r.b)), false));
     }
     for (const w of this.routed.switches) {
-      const sh = switchShape(this.tp(w.a), this.tp(w.b), w.flip);
-      if (!sh) continue;
-      // body first, then legs and holes on top, as in the cut files, so terminals stay visible
-      const bd = sh.body;
-      parts.push(
-        `<rect x="${fmt(bd.x)}" y="${fmt(bd.y)}" width="${fmt(bd.w)}" height="${fmt(bd.h)}" rx="${fmt(bd.h * 0.18)}" class="el-res-body" transform="rotate(${fmt(bd.angle)} ${fmt(bd.cx)} ${fmt(bd.cy)})" />`,
-      );
-      for (const l of sh.leads) {
-        parts.push(
-          `<line x1="${fmt(l.a.x)}" y1="${fmt(l.a.y)}" x2="${fmt(l.b.x)}" y2="${fmt(l.b.y)}" class="el-res-lead" stroke-width="${fmt(l.width)}" />`,
-        );
-      }
-      for (const h of sh.holes ?? []) {
-        parts.push(
-          `<circle cx="${fmt(h.c.x)}" cy="${fmt(h.c.y)}" r="${fmt(h.r)}" class="el-res-hole" stroke-width="${fmt(h.r * 0.5)}" />`,
-        );
-      }
+      parts.push(...shapeMarkup(switchShape(this.tp(w.a), this.tp(w.b), w.flip), true));
+    }
+    // other library parts, drawn from their footprints by the generic shape
+    for (const p of this.routedParts()) {
+      const fp = PART_BY_ID.get(p.component)?.footprint;
+      if (!fp) continue;
+      parts.push(...shapeMarkup(this.partShapeOf(p), partFit(fp).rows === 2));
     }
     // LED: PWR pad toward face a, GND toward face b, an LED whose gap is gone is drawn as an orphan
     this.circuit.leds.forEach((led, i) => {
@@ -729,12 +769,18 @@ export class ElectronicsModal {
     this.renderStatus();
   }
 
+  /** Drawn shape of a placed library part, in sheet mm */
+  private partShapeOf(p: { component: string; a: Vec2; b: Vec2; flip?: boolean }): ResistorShape | null {
+    const fp = PART_BY_ID.get(p.component)?.footprint;
+    return fp ? partShape(fp, this.tp(p.a), this.tp(p.b), p.flip) : null;
+  }
+
   /** Carrier frame and tabs from the export itself, preview world coords are the export's sheet coords */
   private carrierParts(): string[] {
     if (!this.fold) return [];
     const out = buildCopperCarrierExport(
       this.fold, this.routed.traces, this.tapeW(), "kiri", this.keepOff(), this.mirror, this.sheetMm,
-      this.routed.pads, this.routed.resistors, this.routed.switches,
+      this.routed.pads, this.routed.resistors, this.routed.switches, this.routedParts(),
     );
     const ring = (r: { x0: number; y0: number; x1: number; y1: number }): string => {
       const c = [
@@ -778,7 +824,7 @@ export class ElectronicsModal {
     }
     const out = buildCopperCarrierExport(
       this.fold, this.routed.traces, this.tapeW(), "kiri", this.keepOff(), this.mirror, this.sheetMm,
-      this.routed.pads, this.routed.resistors, this.routed.switches,
+      this.routed.pads, this.routed.resistors, this.routed.switches, this.routedParts(),
     );
     this.download(out.filename, out.svg);
     const w = Math.round(out.widthMm * 100) / 100;
@@ -860,6 +906,7 @@ export class ElectronicsModal {
     const short = [
       ["switch", (this.circuit.switches ?? []).length - this.routed.switches.length],
       ["resistor", (this.circuit.resistors ?? []).length - this.routed.resistors.length],
+      ["part", (this.circuit.parts ?? []).length - this.routedParts().length],
     ] as const;
     for (const [what, missing] of short) {
       if (missing > 0) {
@@ -885,7 +932,23 @@ function cloneCircuit(c: Circuit): Circuit {
     // keep resistors in the clone or they are lost on reaching the store
     resistors: (c.resistors ?? []).map((r) => ({ x: r.x, y: r.y })),
     switches: (c.switches ?? []).map((r) => ({ x: r.x, y: r.y })),
+    // keep parts in the clone or they are lost on reaching the store
+    parts: (c.parts ?? []).map((p) => ({ component: p.component, x: p.x, y: p.y })),
   };
+}
+
+/** Contacts, body and holes of one part, bodyFirst when terminals sit inside the housing */
+function shapeMarkup(sh: ResistorShape | null, bodyFirst: boolean): string[] {
+  if (!sh) return [];
+  const bd = sh.body;
+  const body = `<rect x="${fmt(bd.x)}" y="${fmt(bd.y)}" width="${fmt(bd.w)}" height="${fmt(bd.h)}" rx="${fmt(bd.h * 0.18)}" class="el-res-body" transform="rotate(${fmt(bd.angle)} ${fmt(bd.cx)} ${fmt(bd.cy)})" />`;
+  const leads = sh.leads.map(
+    (l) => `<line x1="${fmt(l.a.x)}" y1="${fmt(l.a.y)}" x2="${fmt(l.b.x)}" y2="${fmt(l.b.y)}" class="el-res-lead" stroke-width="${fmt(l.width)}" />`,
+  );
+  const holes = (sh.holes ?? []).map(
+    (h) => `<circle cx="${fmt(h.c.x)}" cy="${fmt(h.c.y)}" r="${fmt(h.r)}" class="el-res-hole" stroke-width="${fmt(h.r * 0.5)}" />`,
+  );
+  return bodyFirst ? [body, ...leads, ...holes] : [...leads, body, ...holes];
 }
 
 const isZero = (p: Vec2): boolean => p.x === 0 && p.y === 0;
