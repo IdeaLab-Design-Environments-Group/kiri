@@ -312,7 +312,8 @@ describe("controller/app-controller", () => {
 
     await controller.loadSample(true);
 
-    expect(viewer.showCalls).toEqual([{ object: fold, name: "akde-hex.fkld" }]);
+    // the sample is house.fkld, as SAMPLE_URL and SAMPLE_NAME say
+    expect(viewer.showCalls).toEqual([{ object: fold, name: "house.fkld" }]);
     expect(convert.statusCalls.at(-1)).toEqual({
       msg: "Loaded bundled sample into the viewer.",
       kind: "ok",
@@ -500,8 +501,9 @@ describe("controller/app-controller", () => {
     expect(electronics.gapCalls.at(-1)).toBe(0.3);
   });
 
-  it("routes the copper on the model at the sim's gap, not the default", () => {
-    // legs land on pinched tile pads that move with the gap, so routing must use the drawn gap
+  it("keeps an LED's pads where the chip is, not where the tile gap happens to be", () => {
+    // seatLed places pads at the part's own pitch about the hinge, so the gap slider can't move them
+    // a part straddling a hinge sits on bare membrane whatever the gap
     const { controller, store, sim } = setup();
     const fold = JSON.parse(
       readFileSync(new URL("../../../public/examples/house.fkld", import.meta.url).pathname, "utf8"),
@@ -512,7 +514,7 @@ describe("controller/app-controller", () => {
     controller.updateCircuit({ leds: [ledOf(gaps[0]!.faceA, gaps[0]!.faceB)], battery: { face: 0 } });
 
     const atDefault = JSON.stringify(sim.traces);
-    sim.gapListener?.(0.45); // widest gap: the tiles shrink hard, so the pads must move
-    expect(JSON.stringify(sim.traces)).not.toBe(atDefault);
+    sim.gapListener?.(0.45); // widest gap: the tiles shrink hard, and the part must not shrink with them
+    expect(JSON.stringify(sim.traces)).toBe(atDefault);
   });
 });

@@ -62,8 +62,16 @@ describe("model/resistor", () => {
     const pwrAfter = withRes.traces.filter((t) => t.net === "pwr").length;
     expect(pwrAfter).toBe(pwrBefore + 1); // one run became two
 
-    const removed = (totalLength(plain.traces) - totalLength(withRes.traces)) * k;
-    expect(removed).toBeCloseTo(RESISTOR_MM, 1); // exactly the body's length of copper
+    // measure the gap between the two cut ends, a copper-total difference is skewed by LED leg seating
+    const ends = withRes.traces
+      .filter((t) => t.net === "pwr")
+      .map((t) => [t.pts[0]!, t.pts[t.pts.length - 1]!] as const);
+    let gap = Infinity;
+    for (let i = 0; i < ends.length; i++)
+      for (let j = i + 1; j < ends.length; j++)
+        for (const p of ends[i]!) for (const q of ends[j]!)
+          gap = Math.min(gap, Math.hypot(p.x - q.x, p.y - q.y) * k);
+    expect(gap).toBeCloseTo(RESISTOR_MM, 6); // exactly the body's length of bare pattern
   });
 
   it("reports where the leads land, so the part can be drawn on the break", () => {
@@ -361,12 +369,12 @@ describe("model/switch", () => {
   });
 
   it("lands on pad-sized copper, not on full tape", () => {
-    // terminals .098in apart, full-width stubs would short them
+    // land width is the across-run extent, pad.w for a turned SPDT, full-width stubs would short it
     const { r, tapeW, k } = withSwitch();
     const lands = r.traces.filter((t) => t.width !== undefined);
     expect(lands).toHaveLength(2);
     for (const l of lands) {
-      expect(l.width! * k).toBeCloseTo(SPDT.pad.h, 4);
+      expect(l.width! * k).toBeCloseTo(SPDT.pad.w, 4);
       expect(l.width!).toBeLessThan(tapeW);
     }
   });

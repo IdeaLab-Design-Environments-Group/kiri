@@ -718,14 +718,61 @@ body {
 }
 
 /* ---- Electronics modal (LED copper-tape routing) ------------------------- */
-.el-modal {
-  width: min(980px, 96vw);
+/* electronics editor as a page, no backdrop, shared .sim-overlay/.sim-modal are left alone */
+.el-page {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 14px;
 }
-.el-body {
+.el-page[hidden] { display: none; }
+/* hide the model page by class: moving #app would reload the viewer iframe */
+body.is-electronics #app,
+body.is-electronics .app-legend {
+  display: none;
+}
+.el-page-inner {
+  height: 100%;
   display: flex;
   flex-direction: column;
-  gap: 0.5rem;
-  padding: 0.75rem 1rem 0.9rem;
+  background: var(--card, #fff);
+  border: 1px solid var(--border, #e4e7ec);
+  border-radius: var(--radius, 12px);
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+.el-page-header {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.6rem 1rem;
+  border-bottom: 1px solid var(--border, #e4e7ec);
+}
+.el-page-title {
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+/* Back, where the dismiss × used to be. A page is left, not closed. */
+.el-back {
+  font: inherit;
+  font-size: 0.85rem;
+  padding: 0.28rem 0.7rem;
+  border: 1px solid var(--border, #e4e7ec);
+  border-radius: var(--radius-sm, 8px);
+  background: #fff;
+  color: #344054;
+  cursor: pointer;
+}
+.el-back:hover {
+  background: var(--surface-soft, #f3f5f9);
+  border-color: #cdd3df;
+  color: var(--accent-strong, #1741c4);
+}
+/* header trigger is a nav link, so mark the active page */
+.el-nav.is-active {
+  background: var(--accent-soft, #eef3ff);
+  border-color: var(--accent, #1f6feb);
+  color: var(--accent-strong, #1741c4);
+  font-weight: 600;
 }
 /* toolbar: groups split by hairline dividers, soft buttons, gentle active state */
 .el-body {
@@ -734,11 +781,20 @@ body {
   gap: 0.8rem;
   padding: 0.9rem 1.1rem 1rem;
   background: #fff;
+  /* canvas grows to fill the page height */
+  flex: 1 1 auto;
+  min-height: 0;
 }
+/* toolbar in two rows: what to place, then view and save. Captioned groups, modes as segmented controls */
 .el-toolbar {
   display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+.el-toolbar-row {
+  display: flex;
   flex-wrap: wrap;
-  gap: 0.5rem;
+  gap: 0.5rem 0.35rem;
   align-items: center;
 }
 .el-group {
@@ -746,16 +802,47 @@ body {
   align-items: center;
   gap: 0.3rem;
 }
+/* small group caption */
+.el-group-label {
+  font-size: 0.68rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted, #98a2b3);
+  white-space: nowrap;
+}
 .el-group + .el-group {
-  margin-left: 0.6rem;
-  padding-left: 0.85rem;
+  margin-left: 0.5rem;
+  padding-left: 0.75rem;
   border-left: 1px solid var(--border, #e4e7ec);
 }
+/* Clear sits away from everything it would undo, at the far end of the row. */
+.el-group-end {
+  margin-left: auto;
+  border-left: 0;
+}
+/* segmented control: one choice drawn as one control with dividers */
+.el-seg {
+  display: inline-flex;
+  border: 1px solid var(--border, #d7dbe4);
+  border-radius: var(--radius-sm, 8px);
+  overflow: hidden;
+  background: #fff;
+}
+.el-seg > button {
+  border: 0;
+  border-left: 1px solid var(--border, #e4e7ec);
+  border-radius: 0;
+}
+.el-seg > button:first-child { border-left: 0; }
+/* active segment keeps the accent fill, no border */
+.el-seg > button.is-active { border-color: var(--border, #e4e7ec); }
 .el-tool,
 .el-clear,
 .el-export,
 .el-export-carrier,
 .el-view,
+.el-place,
 .el-mirror,
 .el-zoom-in,
 .el-zoom-out,
@@ -781,18 +868,16 @@ body {
 .el-export:hover,
 .el-export-carrier:hover,
 .el-view:hover,
+.el-place:hover,
 .el-mirror:hover,
 .el-zoom-in:hover,
 .el-zoom-out:hover,
 .el-fit:hover { background: var(--surface-soft, #f3f5f9); border-color: #cdd3df; }
-/* library picker, one control since the library keeps growing */
-.el-part-label {
-  font-size: 0.75rem;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: var(--muted, #6b7280);
-}
-.el-part {
+/* Clear discards work, so a muted red, must follow the shared hover rule */
+.el-clear { color: #a4404a; }
+.el-clear:hover { background: #fdf1f2; border-color: #e4b7bc; color: #8e2f39; }
+/* LED picker, kept out of the library picker since an LED bridges two nets across a hinge */
+.el-led-part {
   font: inherit;
   font-size: 0.85rem;
   padding: 0.3rem 0.5rem;
@@ -800,10 +885,140 @@ body {
   border-radius: 0.4rem;
   background: var(--surface, #fff);
   color: inherit;
-  max-width: 20rem;
+  max-width: 13rem;
 }
-.el-part:hover { background: var(--surface-soft, #f3f5f9); border-color: #cdd3df; }
-/* 159 footprints, so search plus a grouped list, with a count of what is on offer */
+.el-led-part:hover { background: var(--surface-soft, #f3f5f9); border-color: #cdd3df; }
+/* library picker, one control since the library keeps growing */
+.el-part-label {
+  font-size: 0.75rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted, #6b7280);
+}
+/* native select still holds the value and fires change, but is hidden under the custom menu */
+.el-part {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+.el-part-menu-wrap {
+  position: relative;
+  display: inline-flex;
+}
+/* stand-in button for the select, same size */
+.el-part-trigger {
+  font: inherit;
+  font-size: 0.85rem;
+  text-align: left;
+  padding: 0.3rem 1.6rem 0.3rem 0.5rem;
+  border: 1px solid var(--border, #d7dbe4);
+  border-radius: 0.4rem;
+  background: var(--surface, #fff);
+  color: inherit;
+  cursor: pointer;
+  min-width: 14rem;
+  max-width: 20rem;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  position: relative;
+}
+.el-part-trigger::after {
+  content: "▾";
+  position: absolute;
+  right: 0.55rem;
+  color: var(--muted, #98a2b3);
+}
+.el-part-trigger:hover { background: var(--surface-soft, #f3f5f9); border-color: #cdd3df; }
+.el-part-trigger.is-open { border-color: var(--accent, #1f6feb); }
+.el-part-trigger.is-empty { color: var(--muted, #98a2b3); }
+/* shelf menu, wider than the button and height-capped */
+.el-part-menu {
+  position: absolute;
+  top: calc(100% + 0.25rem);
+  left: 0;
+  z-index: 20;
+  width: max(100%, 30rem);
+  max-height: 22rem;
+  overflow-y: auto;
+  padding: 0.25rem;
+  background: #fff;
+  border: 1px solid var(--border, #d7dbe4);
+  border-radius: var(--radius-sm, 8px);
+  box-shadow: var(--shadow-md, 0 6px 20px rgba(16, 24, 40, 0.1));
+}
+.el-part-menu[hidden] { display: none; }
+.el-part-shelf-head {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  width: 100%;
+  font: inherit;
+  font-size: 0.82rem;
+  font-weight: 600;
+  text-align: left;
+  padding: 0.35rem 0.5rem;
+  border: 0;
+  border-radius: 0.35rem;
+  background: none;
+  color: #344054;
+  cursor: pointer;
+}
+/* open/shut arrow */
+.el-part-shelf-head::before {
+  content: "▸";
+  color: var(--muted, #98a2b3);
+  font-size: 0.7rem;
+}
+.el-part-shelf-head.is-open::before { content: "▾"; }
+.el-part-shelf-head:hover { background: var(--surface-soft, #f3f5f9); }
+.el-part-shelf-head:disabled { cursor: default; color: var(--muted, #98a2b3); }
+.el-part-shelf-head:disabled:hover { background: none; }
+/* part count on a shut shelf */
+.el-part-shelf-count {
+  margin-left: auto;
+  font-size: 0.7rem;
+  font-weight: 500;
+  color: var(--muted, #6b7280);
+  background: var(--surface-soft, #f3f5f9);
+  border-radius: 999px;
+  padding: 0 0.4rem;
+}
+.el-part-shelf-body {
+  display: flex;
+  flex-direction: column;
+}
+.el-part-shelf-body[hidden] { display: none; }
+.el-part-row {
+  font: inherit;
+  font-size: 0.82rem;
+  text-align: left;
+  padding: 0.28rem 0.5rem 0.28rem 1.5rem;
+  border: 0;
+  border-radius: 0.35rem;
+  background: none;
+  color: #344054;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.el-part-row:hover { background: var(--accent-soft, #eef3ff); color: var(--accent-strong, #1741c4); }
+.el-part-row.is-armed {
+  background: var(--accent-soft, #eef3ff);
+  color: var(--accent-strong, #1741c4);
+  font-weight: 600;
+}
+/* part a rail cannot pass through, shown as unavailable */
+.el-part-row.is-dead {
+  color: var(--muted, #98a2b3);
+  font-style: italic;
+  cursor: default;
+}
+.el-part-row.is-dead:hover { background: none; color: var(--muted, #98a2b3); }
+/* large library, so search plus a grouped list, with a count of what is on offer */
 .el-part-search {
   font: inherit;
   font-size: 0.85rem;
@@ -818,26 +1033,340 @@ body {
   outline: none;
   border-color: var(--accent, #1f6feb);
 }
-.el-part optgroup { font-style: normal; font-weight: 600; color: var(--muted, #6b7280); }
-.el-part option { font-weight: 400; color: #344054; }
-.el-part option:disabled { color: var(--muted, #9aa1ad); font-style: italic; }
+/* picker as a column: fields on one line, count below as a caption */
+.el-part-picker {
+  display: inline-flex;
+  flex-direction: column;
+  gap: 0.15rem;
+}
+.el-part-fields {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+}
 .el-part-count {
   font-size: 0.72rem;
-  color: var(--muted, #6b7280);
-  max-width: 15rem;
+  color: var(--muted, #98a2b3);
   line-height: 1.2;
+  /* one line for the sentence, capped so a long one wraps */
+  max-width: 26rem;
 }
 .el-view.is-active,
+.el-place.is-active,
 .el-mirror.is-active,
 .el-part.is-active,
+.el-led-part.is-active,
 .el-tool.is-active {
   background: var(--accent-soft, #eef3ff);
   color: var(--accent-strong, #1741c4);
   border-color: var(--accent, #1f6feb);
   font-weight: 600;
 }
+/* nets in a left rail beside the canvas, so a net can open out to list its pads */
+.el-workspace {
+  display: flex;
+  align-items: stretch;
+  gap: 0.75rem;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+.el-side {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  flex: 0 0 15rem;
+  min-width: 11rem;
+  max-width: 22rem;
+  /* own scroller, so a long netlist never scrolls the page */
+  overflow-y: auto;
+  padding: 0.5rem 0.55rem;
+  background: var(--surface-soft, #f7f8fa);
+  border: 1px solid var(--border, #e4e7ec);
+  border-radius: 4px;
+}
+.el-side-sect { display: flex; flex-direction: column; gap: 0.3rem; }
+.el-side-head {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.1rem 0.1rem 0.25rem;
+  border-bottom: 1px solid var(--border, #e4e7ec);
+}
+/* small, quiet section header */
+.el-side-title {
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted, #6b7280);
+}
+.el-side-tally {
+  font-size: 0.66rem;
+  color: var(--muted, #98a2b3);
+  background: #fff;
+  border: 1px solid var(--border, #e4e7ec);
+  border-radius: 999px;
+  padding: 0 0.32rem;
+}
+/* + sits hard right */
+.el-side-empty {
+  margin: 0.35rem 0.1rem;
+  font-size: 0.72rem;
+  line-height: 1.35;
+  color: var(--muted, #98a2b3);
+}
+.el-net-list { display: flex; flex-direction: column; gap: 0.05rem; }
+/* one flat full-bleed row per net, so rows align as a tree */
+.el-net {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.12rem 0.15rem;
+  border: 1px solid transparent;
+  border-radius: 0.3rem;
+}
+.el-net:hover { background: #fff; border-color: var(--border, #e4e7ec); }
+/* fixed-width twisty so names line up */
+.el-net-twist {
+  font: inherit;
+  font-size: 0.7rem;
+  line-height: 1;
+  width: 1.1rem;
+  flex: 0 0 auto;
+  padding: 0.15rem 0;
+  border: 0;
+  background: none;
+  color: var(--muted, #6b7280);
+  cursor: pointer;
+}
+.el-net-twist:disabled { color: #cdd3df; cursor: default; }
+/* native colour input styled as a plain swatch */
+.el-net-colour {
+  flex: 0 0 auto;
+  width: 0.85rem;
+  height: 0.85rem;
+  padding: 0;
+  border: 1px solid rgba(0, 0, 0, 0.22);
+  border-radius: 0.2rem;
+  background: none;
+  cursor: pointer;
+  appearance: none;
+  -webkit-appearance: none;
+}
+.el-net-colour::-webkit-color-swatch-wrapper { padding: 0; }
+.el-net-colour::-webkit-color-swatch { border: 0; border-radius: 0.12rem; }
+.el-net-colour::-moz-color-swatch { border: 0; border-radius: 0.12rem; }
+/* net the router could not finish, amber since the laid copper is still good */
+.el-net-short {
+  flex: 0 0 auto;
+  font-size: 0.66rem;
+  font-weight: 700;
+  color: #8a5a00;
+  background: #fff4e0;
+  border: 1px solid #e6c27a;
+  border-radius: 999px;
+  padding: 0 0.32rem;
+  cursor: help;
+}
+/* pads of an open net, indented on a guide line */
+.el-net-kids {
+  display: flex;
+  flex-direction: column;
+  margin-left: 1.35rem;
+  padding-left: 0.45rem;
+  border-left: 1px solid var(--border, #e4e7ec);
+}
+.el-net-kid {
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.08rem 0.15rem;
+  border-radius: 0.25rem;
+}
+.el-net-kid:hover { background: #fff; }
+.el-net-kid-dot {
+  flex: 0 0 auto;
+  width: 0.42rem;
+  height: 0.42rem;
+  border-radius: 999px;
+}
+.el-net-kid-name {
+  flex: 1 1 auto;
+  font-size: 0.72rem;
+  color: #475467;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.el-net-kid-off {
+  font: inherit;
+  font-size: 0.75rem;
+  line-height: 1;
+  padding: 0 0.15rem;
+  border: 0;
+  background: none;
+  color: var(--muted, #98a2b3);
+  cursor: pointer;
+}
+/* router-wired row (battery poles, hinge-LED legs): muted, no unwire control */
+.el-net-kid.is-derived .el-net-kid-name {
+  color: var(--muted, #98a2b3);
+  font-style: italic;
+}
+.el-net-kid.is-derived .el-net-kid-dot {
+  opacity: 0.55;
+}
+.el-net-kid-note {
+  margin-left: auto;
+  font-size: 0.62rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted, #98a2b3);
+  border: 1px solid var(--border, #e4e7ec);
+  border-radius: 999px;
+  padding: 0 0.35rem;
+}
+.el-net-kid-off:hover { color: #a4404a; }
+/* net name editable in place, the id stays fixed */
+.el-net-name {
+  font: inherit;
+  font-size: 0.78rem;
+  font-weight: 600;
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 0.05rem 0.15rem;
+  border: 1px solid transparent;
+  border-radius: 0.25rem;
+  background: none;
+  color: #344054;
+}
+.el-net-name:hover { border-color: var(--border, #d7dbe4); background: #fff; }
+.el-net-name:focus { outline: none; border-color: var(--accent, #1f6feb); background: #fff; }
+.el-net-count {
+  font-size: 0.68rem;
+  color: var(--muted, #6b7280);
+  background: #fff;
+  border-radius: 999px;
+  padding: 0 0.32rem;
+}
+.el-net-del {
+  font: inherit;
+  font-size: 0.85rem;
+  line-height: 1;
+  padding: 0 0.2rem;
+  border: 0;
+  background: none;
+  color: var(--muted, #98a2b3);
+  cursor: pointer;
+}
+.el-net-del:hover { color: #a4404a; }
+.el-net-new {
+  font: inherit;
+  font-size: 0.75rem;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 0.25rem 0.4rem;
+  border: 1px solid var(--border, #d7dbe4);
+  border-radius: 0.4rem;
+  background: #fff;
+}
+.el-net-new:focus { outline: none; border-color: var(--accent, #1f6feb); }
+.el-net-add {
+  font: inherit;
+  font-size: 0.95rem;
+  line-height: 1;
+  margin-left: auto;
+  padding: 0.05rem 0.3rem 0.15rem;
+  border: 1px solid var(--border, #d7dbe4);
+  border-radius: 0.3rem;
+  background: #fff;
+  color: #344054;
+  cursor: pointer;
+}
+.el-net-add:hover { background: var(--surface-soft, #f3f5f9); border-color: #cdd3df; }
+/* hidden when nothing with pads is selected */
+.el-pads[hidden] { display: none; }
+/* placed parts as buttons, so they are keyboard reachable and selectable */
+.el-placed-list { display: flex; flex-direction: column; gap: 0.1rem; }
+.el-placed-row {
+  display: flex;
+  align-items: baseline;
+  gap: 0.35rem;
+  width: 100%;
+  font: inherit;
+  text-align: left;
+  padding: 0.16rem 0.28rem;
+  border: 1px solid transparent;
+  border-radius: 0.3rem;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+}
+.el-placed-row:hover { background: #fff; border-color: var(--border, #e4e7ec); }
+.el-placed-row.is-active {
+  background: #fff;
+  border-color: var(--accent, #2f6feb);
+  box-shadow: inset 2px 0 0 var(--accent, #2f6feb);
+}
+.el-placed-tag {
+  flex: 0 0 auto;
+  font-size: 0.74rem;
+  font-weight: 700;
+}
+/* description shrinks first so designator and wired count stay visible */
+.el-placed-note {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 0.7rem;
+  color: var(--muted, #6b7280);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.el-placed-wired {
+  flex: 0 0 auto;
+  font-size: 0.66rem;
+  color: var(--muted, #98a2b3);
+  background: #fff;
+  border: 1px solid var(--border, #e4e7ec);
+  border-radius: 999px;
+  padding: 0 0.32rem;
+}
+.el-placed-wired.is-unassigned { border-style: dashed; border-color: #d9b26a; color: #a5762a; }
+.el-pad-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+.el-pad {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.1rem 0.3rem;
+  border: 1px solid var(--border, #e4e7ec);
+  border-radius: 0.4rem;
+  background: #fff;
+}
+.el-pad-name {
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--muted, #6b7280);
+}
+.el-pad-net {
+  font: inherit;
+  font-size: 0.78rem;
+  padding: 0.1rem 0.2rem;
+  border: 1px solid var(--border, #d7dbe4);
+  border-radius: 0.3rem;
+  background: #fff;
+  color: inherit;
+}
+/* mark pads on no net, a likely authoring mistake */
+.el-pad.is-unassigned { border-style: dashed; border-color: #d9b26a; }
 .el-canvas-wrap {
   display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
   justify-content: center;
   align-items: stretch;
   background: #fff;
@@ -875,20 +1404,29 @@ body {
   vector-effect: non-scaling-stroke;
   pointer-events: none;
 }
-/* part keys take colour from PCB_COLOURS, dark halo so cyan shows on the white footer */
-.el-key-pad,
-.el-key-des {
-  font-weight: 600;
-  text-shadow: 0 0 2px rgba(0, 0, 0, 0.8);
+/* legend: colour on the swatch only, part keys inline from PCB_COLOURS */
+.el-key {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+.el-swatch {
+  width: 0.7rem;
+  height: 0.7rem;
+  border-radius: 0.15rem;
+  border: 1px solid rgba(0, 0, 0, 0.18);
+  background: currentColor;
+  flex: 0 0 auto;
+}
+/* The unreached-LED key is a ring on the canvas, so it is a ring here too. */
+.el-swatch-ring {
+  background: none;
+  border: 2px dashed currentColor;
+  border-radius: 50%;
 }
 .el-tape-pwr { fill: #ff0000; }
 .el-tape-gnd { fill: #222222; }
-/* LED: PWR red and GND dark pads joined by an amber body */
-.el-led-body { stroke: #d8b24a; stroke-linecap: round; }
-.el-led-pwr { fill: #ee3b30; stroke: #fff; stroke-width: 1; vector-effect: non-scaling-stroke; }
-.el-led-gnd { fill: #2b2f36; stroke: #fff; stroke-width: 1; vector-effect: non-scaling-stroke; }
-.el-led-body.el-led-orphan { stroke: #e6a3a3; }
-/* The selected LED, which R turns round. */
+/* LEDs are drawn by part-render.ts like other parts, only state rings here */
 /* selection ring for LEDs and parts */
 .el-led-selected,
 .el-part-selected {
@@ -897,8 +1435,55 @@ body {
   stroke-width: 2;
   vector-effect: non-scaling-stroke;
 }
-.el-led-pwr.el-led-orphan,
-.el-led-gnd.el-led-orphan { stroke: #d24545; stroke-width: 1.6; }
+/* LED the copper never reached, ringed and not recoloured */
+.el-led-orphan {
+  fill: none;
+  stroke: #d24545;
+  stroke-width: 2;
+  stroke-dasharray: 4 3;
+  vector-effect: non-scaling-stroke;
+}
+/* hand-drawn copper: tape outline rules, own colour since the router will not move it */
+.el-wire-copper { fill: #c07a00; }
+/* wire tool overlay, repainted per pointer move, so nothing here may trigger a re-plan. No pointer events */
+.el-live { pointer-events: none; }
+/* wire preview as strokes, so it does not look like laid copper */
+.el-wire-draft {
+  stroke: #c07a00;
+  stroke-opacity: 0.9;
+}
+.el-wire-sel {
+  stroke: #1f6feb;
+  stroke-opacity: 0.8;
+}
+/* dashed rubber band at tape width, set inline in world units, no vector-effect */
+.el-wire-band {
+  stroke: #c07a00;
+  stroke-opacity: 0.55;
+  stroke-dasharray: 3 3;
+}
+/* drag handle: white fill, dark rim */
+.el-wire-handle {
+  fill: #fff;
+  stroke: #1f2937;
+  stroke-width: 1.5;
+  vector-effect: non-scaling-stroke;
+}
+/* handle whose anchor no longer resolves: white fill, dashed red rim */
+.el-wire-dangling {
+  fill: #fff;
+  stroke: #d24545;
+  stroke-width: 2;
+  stroke-dasharray: 3 2;
+  vector-effect: non-scaling-stroke;
+}
+/* hollow fault mark so the geometry stays readable */
+.el-wire-fault {
+  fill: none;
+  stroke: #d24545;
+  stroke-width: 2;
+  vector-effect: non-scaling-stroke;
+}
 /* battery: red PWR and dark GND terminals, matching the tape */
 .el-batt { stroke: #fff; stroke-width: 1; vector-effect: non-scaling-stroke; }
 .el-batt-pwr { fill: #ee3b30; }
@@ -933,6 +1518,7 @@ body {
   font-size: 0.78rem;
   color: var(--muted, #667085);
 }
-.el-key-led { color: #b5860a; }
+.el-key-led { color: #d24545; }
 .el-key-pwr { color: #ff0000; }
 .el-key-gnd { color: #222222; }
+.el-key-batt { color: #2b2f36; }

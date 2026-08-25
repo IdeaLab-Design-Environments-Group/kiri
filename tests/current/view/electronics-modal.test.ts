@@ -155,6 +155,151 @@ describe("view/electronics-modal", () => {
     }
   });
 
+  describe("what the router wired, shown but not stored", () => {
+    /** Nets panel counts by net name */
+    function netCounts(modal: any): Record<string, number> {
+      const out: Record<string, number> = {};
+      modal.overlay.querySelectorAll(".el-net").forEach((row: any) => {
+        const name = row.children.find((c: any) => c.className.includes("el-net-name"));
+        const tally = row.children.find((c: any) => c.className.includes("el-net-count"));
+        if (name && tally) out[name.value] = Number(tally.textContent);
+      });
+      return out;
+    }
+
+    it("stops PWR and GND reading zero once there is a battery and a routed LED", () => {
+      // the panel counts derived assignments too: a battery and routed LED must not read PWR 0 GND 0
+      const { modal } = openOn(grid2x2());
+      modal.selectTool("battery");
+      tapFlat(modal, { x: 0.5, y: 0.5 });
+      modal.selectTool("led");
+      tapFlat(modal, modal.gaps[0].point);
+      expect(modal.routed.traces.length, "nothing routed, so nothing to derive").toBeGreaterThan(0);
+
+      const counts = netCounts(modal);
+      expect(counts.PWR, "PWR still reads zero on a routed circuit").toBeGreaterThan(0);
+      expect(counts.GND, "GND still reads zero on a routed circuit").toBeGreaterThan(0);
+    });
+
+    it("claims nothing before anything is routed", () => {
+      // A row saying PWR where the copper never arrived is worse than an absent row.
+      const { modal } = openOn(grid2x2());
+      expect(modal.routed.traces).toHaveLength(0);
+      const counts = netCounts(modal);
+      expect(counts.PWR ?? 0).toBe(0);
+      expect(counts.GND ?? 0).toBe(0);
+    });
+
+    it("keeps the derived rows out of the circuit, and out of the store", () => {
+      // derived rows must never be saved, or the stored value and the router's flip[] drift apart
+      const { modal, edits } = openOn(grid2x2());
+      modal.selectTool("battery");
+      tapFlat(modal, { x: 0.5, y: 0.5 });
+      modal.selectTool("led");
+      tapFlat(modal, modal.gaps[0].point);
+      expect(netCounts(modal).PWR).toBeGreaterThan(0); // the rows are really there...
+
+      // ...and none of them is on the circuit or in what the controller was handed.
+      expect(modal.circuit.terminals ?? [], "a derived row was written to the circuit").toHaveLength(0);
+      const sent = edits[edits.length - 1] as any;
+      expect(sent.terminals ?? [], "a derived row reached the store").toHaveLength(0);
+    });
+
+    it("does not let an edit elsewhere write the derived rows into the circuit", () => {
+      // assignPad and deleteNet must rebuild from stored terminals
+      const { modal } = openOn(grid2x2());
+      modal.selectTool("battery");
+      tapFlat(modal, { x: 0.5, y: 0.5 });
+      modal.selectTool("led");
+      tapFlat(modal, modal.gaps[0].point);
+
+      // Any edit that goes through the terminal-rebuilding path.
+      const gnd = modal.circuit.nets.findIndex((n: any) => n.id === "gnd");
+      modal.overlay.querySelectorAll(".el-net-del")[gnd].dispatch("click", {});
+
+      expect(modal.circuit.terminals ?? [], "an edit persisted the derived rows").toHaveLength(0);
+    });
+  });
+
+  describe("an LED placed on a tile", () => {
+    /** Arm the LED tool in free mode to place on a tile */
+    function armFreeLed(modal: any): void {
+      modal.selectTool("led");
+      const seat = modal.overlay.querySelectorAll(".el-place").find((b: any) => b.dataset.place === "free");
+      expect(seat, "no free-placement control").toBeTruthy();
+      seat.dispatch("click", {});
+    }
+
+    it("lands with its pads already on PWR and GND, the LED's own way round", () => {
+      // a free LED lands wired by default, editable in the pads panel
+      const { modal } = openOn(grid2x2());
+      armFreeLed(modal);
+      tapFlat(modal, { x: 0.5, y: 0.5 });
+
+      expect(modal.circuit.parts).toHaveLength(1);
+      const wired = modal.circuit.terminals.filter((t: any) => t.part === 0);
+      expect(wired, "the LED landed unwired").toHaveLength(2);
+      expect(wired.map((t: any) => t.net)).toEqual(["pwr", "gnd"]);
+      // anode to PWR: pads come in pad-number order and pad 1 is the anode
+      const pads = terminals(modal.armedLed().footprint).map(([name]) => name);
+      expect(wired.map((t: any) => t.pad)).toEqual([pads[0], pads[1]]);
+    });
+
+    it("stores nothing for an LED on a hinge, whose polarity is the router's to decide", () => {
+      // a hinge LED's PWR/GND membership is shown but never stored, leg polarity is a router output (flip[])
+      // checked through the round trip since cloneCircuit carries unknown fields
+      const { modal, edits } = openOn(grid2x2());
+      modal.selectTool("led");
+      tapFlat(modal, modal.gaps[0].point);
+      expect(modal.circuit.leds, "no hinge LED was placed").toHaveLength(1);
+
+      expect(modal.circuit.terminals ?? [], "a hinge LED wrote terminals into the circuit").toHaveLength(0);
+      const sent = edits[edits.length - 1] as any;
+      expect(sent.terminals ?? [], "terminals for a hinge LED reached the store").toHaveLength(0);
+    });
+
+    it("wires the second one to its own pads, not the first one's", () => {
+      // Terminal.part is an index, so a later LED must not wire to part 0
+      const { modal } = openOn(grid2x2());
+      armFreeLed(modal);
+      tapFlat(modal, { x: 0.5, y: 0.5 });
+      tapFlat(modal, { x: 1.5, y: 0.5 });
+
+      expect(modal.circuit.parts).toHaveLength(2);
+      expect(modal.circuit.terminals.map((t: any) => t.part).sort()).toEqual([0, 0, 1, 1]);
+    });
+
+    it("leaves the pads unwired when the rails it would use are gone", () => {
+      // if PWR was deleted, do not recreate it or point at a missing net
+      const { modal } = openOn(grid2x2());
+      const pwr = modal.circuit.nets.findIndex((n: any) => n.id === "pwr");
+      modal.overlay.querySelectorAll(".el-net-del")[pwr].dispatch("click", {});
+      expect(modal.circuit.nets.map((n: any) => n.id)).not.toContain("pwr");
+
+      armFreeLed(modal);
+      tapFlat(modal, { x: 0.5, y: 0.5 });
+      expect(modal.circuit.parts).toHaveLength(1);
+      expect(modal.circuit.terminals, "wired to a net that does not exist").toHaveLength(0);
+    });
+
+    it("defaults nothing for a part that is not an LED", () => {
+      // free resistor has no polarity, so no default PWR/GND
+      const { modal } = openOn(grid2x2());
+      modal.selectTool("battery");
+      tapFlat(modal, { x: 0.5, y: 0.5 });
+      const at = { x: 0.5, y: 0.5 };
+      const select = modal.overlay.querySelector(".el-part");
+      select.value = "R_1206";
+      select.dispatch("change", {});
+      tapFlat(modal, at);
+
+      const parts = modal.circuit.parts ?? [];
+      expect(parts.length, "no resistor was placed at all").toBeGreaterThan(0);
+      const last = parts.length - 1;
+      expect(modal.circuit.terminals.filter((t: any) => t.part === last)).toHaveLength(0);
+    });
+  });
+
   describe("the round trip to the store", () => {
     /**
      * Circuit with every optional field set, to catch fields cloneCircuit drops.
@@ -1343,6 +1488,150 @@ describe("view/electronics-modal", () => {
       tapFlat(modal, placed); // a tap on a placed part selects it
     }
 
+    /**
+     * Two hinge spots for two separate free parts. On a small pattern pickRadius floors at 2 units,
+     * so tile points would seat on a rail. Gap 0 holds withRails' LED.
+     */
+    function spots(modal: any): { x: number; y: number }[] {
+      expect(modal.gaps.length, "this pattern has too few hinges to hold two parts apart").toBeGreaterThan(2);
+      return [modal.gaps[1].point, modal.gaps[2].point];
+    }
+
+    /** Parts list rows: designator, wired pad count, active */
+    function partRows(modal: any): { tag: string; wired: string; active: boolean }[] {
+      return modal.overlay.querySelectorAll(".el-placed-row").map((row: any) => ({
+        tag: row.children.find((c: any) => c.className.includes("el-placed-tag")).textContent,
+        wired: row.children.find((c: any) => c.className.includes("el-placed-wired")).textContent,
+        active: row.classList.contains("is-active"),
+      }));
+    }
+
+    describe("what the router could not do", () => {
+      it("says so when a net has only one pad on it, the commonest authoring slip", () => {
+        // single-terminal nets come out of resolveNetlist as faults, and the view must show them
+        const { modal, at } = withRails();
+        addNet(modal, "SIG");
+        placeAndSelect(modal, "C_1206", at);
+        wirePad(modal, "1", "SIG");
+
+        expect(modal.routed.netFaults.map((f: any) => f.kind)).toContain("single-terminal-net");
+        expect(modal.statusEl.textContent).toContain("netlist fault");
+        expect(modal.statusEl.textContent).toContain("only one terminal");
+      });
+
+      it("marks the net the router could not finish, with the count and the reason", () => {
+        // driven from a router result, a geometry that strands today might not tomorrow
+        const { modal } = withRails();
+        addNet(modal, "SIG");
+        const id = modal.circuit.nets.find((n: any) => n.name === "SIG").id;
+        modal.routed = {
+          ...modal.routed,
+          nets: [{ id, name: "SIG", traces: [], stranded: [1, 2], why: "two of three terminals on \"SIG\" could not be reached" }],
+        };
+        modal.renderNets();
+        modal.renderStatus();
+
+        const row = modal.overlay.querySelectorAll(".el-net")
+          .find((r: any) => r.children.some((c: any) => c.className.includes("el-net-name") && c.value === "SIG"));
+        const mark = row.children.find((c: any) => c.className.includes("el-net-short"));
+        expect(mark, "the net the router gave up on is not marked").toBeTruthy();
+        expect(mark.textContent).toBe("2");
+        expect(mark.title).toContain("could not be reached");
+        expect(modal.statusEl.textContent).toContain("2 terminals could not be reached");
+      });
+
+      it("does not greet a fresh pattern with faults it did not cause", () => {
+        // unwired seeded PWR/GND must not be reported as faults on a fresh pattern
+        const { modal } = withRails();
+        expect(modal.circuit.nets.length).toBeGreaterThan(0);
+        expect(modal.statusEl.textContent).not.toContain("netlist fault");
+      });
+
+      it("leaves a net alone when the router finished it", () => {
+        const { modal } = withRails();
+        addNet(modal, "SIG");
+        const id = modal.circuit.nets.find((n: any) => n.name === "SIG").id;
+        modal.routed = { ...modal.routed, nets: [{ id, name: "SIG", traces: [], stranded: [] }] };
+        modal.renderNets();
+        expect(modal.overlay.querySelectorAll(".el-net-short")).toHaveLength(0);
+      });
+    });
+
+    describe("the parts list", () => {
+      it("keeps the first part reachable, and its wiring readable, once a second is placed", () => {
+        // "first added component disappears": check the sidebar, the model was never wrong
+        const { modal, at } = withRails();
+        addNet(modal, "SIG");
+        const [a, b] = spots(modal);
+        placeAndSelect(modal, "C_1206", a!);
+        wirePad(modal, "1", "SIG");
+        const wired = modal.circuit.nets.find((n: any) => n.name === "SIG").id;
+
+        placeAndSelect(modal, "R_1206", b!);
+        expect(partRows(modal)).toHaveLength(2);
+
+        // select the first part again from the list
+        modal.overlay.querySelectorAll(".el-placed-row")[0].dispatch("click", {});
+        expect(modal.selected).toEqual({ kind: "part", index: 0 });
+        expect(modal.overlay.querySelector(".el-pad-part").textContent).toContain("C_1206");
+        const pick = modal.overlay.querySelectorAll(".el-pad-net").find((p: any) => p.dataset.pad === "1");
+        expect(pick.value, "the first part's assignment is not readable again").toBe(wired);
+      });
+
+      it("says how many of each part's pads are on a net, and marks one with none", () => {
+        const { modal, at } = withRails();
+        addNet(modal, "SIG");
+        placeAndSelect(modal, "SW_SPDT", at); // three terminals, none defaulted
+        expect(partRows(modal)[0]!.wired).toBe("0/3");
+
+        wirePad(modal, "1", "SIG");
+        expect(partRows(modal)[0]!.wired).toBe("1/3");
+      });
+
+      it("marks the selected row, and follows the canvas selection", () => {
+        const { modal, at } = withRails();
+        const [a, b] = spots(modal);
+        placeAndSelect(modal, "C_1206", a!);
+        placeAndSelect(modal, "R_1206", b!);
+        expect(partRows(modal).map((r) => r.active)).toEqual([false, true]);
+
+        tapFlat(modal, modal.circuit.parts[0]); // picked up on the canvas instead
+        expect(partRows(modal).map((r) => r.active)).toEqual([true, false]);
+      });
+
+      it("follows a part picked up on the canvas, from the press rather than the click", () => {
+        // pressing a free part selects it at once, a press without a move commits nothing
+        const { modal, at } = withRails();
+        const [a, b] = spots(modal);
+        placeAndSelect(modal, "C_1206", a!);
+        placeAndSelect(modal, "R_1206", b!);
+        const p0 = modal.circuit.parts[0];
+        expect(p0.free, "the part was seated in a rail, so pressing it starts no drag").toBe(true);
+        const { x: clientX, y: clientY } = modal.tp(p0);
+        modal.svg.dispatch("pointerdown", { button: 0, clientX, clientY, pointerId: 1 });
+        expect(partRows(modal).map((r) => r.active)).toEqual([true, false]);
+        expect(modal.overlay.querySelector(".el-pad-part").textContent).toContain("C_1206");
+      });
+
+      it("empties itself when a new pattern is loaded under it", () => {
+        // circuit resets with the pattern, so the list must too
+        const { modal, at } = withRails();
+        placeAndSelect(modal, "C_1206", at);
+        expect(partRows(modal)).toHaveLength(1);
+        modal.setPattern(grid2x2());
+        expect(partRows(modal)).toHaveLength(0);
+        expect(modal.overlay.querySelector(".el-placed").hidden).toBe(true);
+        expect(modal.overlay.querySelector(".el-pads").hidden).toBe(true);
+      });
+
+      it("is not shown at all until something is placed", () => {
+        const { modal, at } = withRails();
+        expect(modal.overlay.querySelector(".el-placed").hidden).toBe(true);
+        placeAndSelect(modal, "C_1206", at);
+        expect(modal.overlay.querySelector(".el-placed").hidden).toBe(false);
+      });
+    });
+
     describe("nets", () => {
       it("declares a net, and refuses a name already in use", () => {
         const { modal } = withRails();
@@ -1442,6 +1731,8 @@ describe("view/electronics-modal", () => {
         addNet(modal, "PWR");
         const net = modal.circuit.nets[0].id;
         const run = modal.routed.traces.find((t: any) => t.net === "pwr");
+        // free mode so the parts do not snap to the same hinge midpoint
+        modal.selectPlaceMode("free");
         placeAndSelect(modal, "C_1206", alongRun(run, 0.25));
         wirePad(modal, "1", "PWR");
         placeAndSelect(modal, "R_1206", alongRun(run, 0.75));

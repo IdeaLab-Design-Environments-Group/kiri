@@ -38,6 +38,9 @@ const SETTLE_REL = 4e-4;
 /** Hard cap: freeze this many frames after reaching the target (~4 s) */
 const MAX_SETTLE_FRAMES = 240;
 
+/** Colour for declared net ids missing from the table, which would otherwise draw white like mark */
+const NET_COLOUR = 0x4a8fd8;
+
 /** Same colours as the 2D layout */
 const OVERLAY_COLOURS: Record<AnchoredMesh["kind"], number> = {
   pwr: 0xff0000,
@@ -390,7 +393,7 @@ export class SimCanvas implements SimView {
       const mesh = new THREE.Mesh(
         geo,
         new THREE.MeshBasicMaterial({
-          color: OVERLAY_COLOURS[m.kind],
+          color: OVERLAY_COLOURS[m.kind] ?? NET_COLOUR,
           // unlit, no depth test: a surface layer flickers if shaded or depth-fought
           depthTest: false,
           transparent: true,

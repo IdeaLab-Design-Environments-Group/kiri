@@ -20,6 +20,8 @@ import { resolveStlExport } from "../services/stl-export-service.js";
 import { DEFAULT_PRINT_SIZE } from "../model/stl-export.js";
 import { EMPTY_CIRCUIT, type Circuit, flatFaces, gapGraph } from "../model/electronics.js";
 import { batteryTerminals, patternDiag, planRoutes, tapeWidthFor } from "../model/electronics-routing.js";
+import { DEFAULT_SHEET } from "../model/fold-strain.js";
+import { manualTraces } from "../model/manual-wire.js";
 import { type AnchoredMesh, anchorOverlay } from "../model/trace-anchor.js";
 import type { ConvertPanel } from "../view/convert-panel.js";
 import type { ViewerFrame } from "../view/viewer-frame.js";
@@ -120,19 +122,25 @@ export class AppController {
   private tracesForSim(fold: FoldFile | null): AnchoredMesh[] {
     const { circuit: stored, simTileGap } = this.store.getState();
     const circuit = stored ?? EMPTY_CIRCUIT;
-    if (!fold || (!circuit.leds.length && !circuit.battery)) return [];
+    // hand-drawn wires alone are real copper, so draw them without an LED or battery
+    if (!fold || (!circuit.leds.length && !circuit.battery && !circuit.wires?.length)) return [];
     try {
       const faces = flatFaces(fold);
       // same gap as Electronics and the printed tiles, so legs land on the pads
       const gaps = gapGraph(fold, faces, simTileGap).gaps;
       const sheetMm = this.exporter.printSizeMm();
-      const routed = planRoutes(faces, gaps, circuit, sheetMm);
-      const tapeW = tapeWidthFor(faces, sheetMm);
+      // one spec for both plan and width, since under tapeChoice "area" the width depends on the sheet
+      const sheet = DEFAULT_SHEET;
+      const routed = planRoutes(faces, gaps, circuit, sheetMm, sheet);
+      // width depends on the circuit too, so it matches what planRoutes planned
+      const tapeW = tapeWidthFor(faces, sheetMm, sheet, circuit);
       const face = circuit.battery ? faces[circuit.battery.face] : null;
       const term = face
         ? batteryTerminals(face.centroid, patternDiag(faces), face.poly, tapeW)
         : null;
-      return anchorOverlay(routed.traces, routed.pads, term, tapeW, faces);
+      // author-drawn wires resolve to Trace2D and go ahead of the routed copper
+      const drawn = manualTraces({ faces, gaps, circuit, tapeW });
+      return anchorOverlay([...drawn, ...routed.traces], routed.pads, term, tapeW, faces);
     } catch {
       // A pattern the router cannot read is not a reason to break the simulation.
       return [];

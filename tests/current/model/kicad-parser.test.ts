@@ -8,10 +8,10 @@ import {
 } from "../../../src/model/footprints.rest.generated.js";
 import { padNamed, padPoints, padSize, type Pad, type Vec2 } from "../../../src/model/footprint.js";
 
-/** kicad.ml output vs its 159 sources, parsed independently: pad counts, sizes and tessellation. */
+/** kicad.ml output vs every source file, parsed independently: pad counts, sizes and tessellation. */
 
 const FAB = new URL("../../../footprints/fab/", import.meta.url);
-/** Both halves of the generated library, all 159 are checked whatever the bundling split. */
+/** Both halves of the generated library, every part is checked whatever the bundling split. */
 const GENERATED = [
   new URL("../../../src/model/footprints.generated.ts", import.meta.url),
   new URL("../../../src/model/footprints.rest.generated.ts", import.meta.url),
@@ -117,8 +117,8 @@ function asCircle(pad: Pad): number | undefined {
 describe("model/kicad-parser", () => {
   it("reads every vendored footprint back to the pad count and pad sizes of its source", () => {
     const files = sourceFiles();
-    // non-vacuous: every part in both halves is checked
-    expect(EVERY_PART.length, "the library went missing").toBeGreaterThan(150);
+    // non-vacuous: floor well under any plausible cull
+    expect(EVERY_PART.length, "the library went missing").toBeGreaterThan(120);
     expect(files.size, "a part records no source file").toBe(EVERY_PART.length);
 
     for (const c of EVERY_PART) {

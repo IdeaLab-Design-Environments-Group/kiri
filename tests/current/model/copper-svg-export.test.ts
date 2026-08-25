@@ -10,6 +10,8 @@ import {
   stripOutline,
 } from "../../../src/model/copper-svg-export.js";
 import { buildFkldSvgExport } from "../../../src/model/fkld-svg-export.js";
+import { COMPONENTS } from "../../../src/model/footprints.generated.js";
+import { padAt, padNamed, padSize } from "../../../src/model/footprint.js";
 import { PCB_COLOURS } from "../../../src/model/part-render.js";
 import { flatFaces, gapGraph, ledOf, type Circuit, type Led, type Vec2 } from "../../../src/model/electronics.js";
 import {
@@ -594,28 +596,49 @@ describe("model/copper-svg-export", () => {
   });
 
   describe("the gap under an LED", () => {
-    it("narrows a run where it lands between an LED's legs", () => {
-      // a run passing a pad nearer its partner leg than the tape width must pinch in, or it shorts
-      const t = { net: "pwr" as const, pts: [{ x: 0, y: 0 }, { x: 10, y: 0 }] };
-      const pads = [{ pwr: { x: 10, y: 0 }, gnd: { x: 11, y: 0 } }];
-      const wide = outlineStrip(t.pts, 3.25);
-      const pinched = stripOutline(t, 3.25, pads);
-      const spread = (ring: { x: number; y: number }[]): number => {
-        const ys = ring.filter((p) => Math.abs(p.x - 10) < 1e-6).map((p) => p.y);
-        return Math.max(...ys) - Math.min(...ys);
+    it("narrows a run that passes an LED's pad, but not one that ends on it", () => {
+      // pinch only runs passing sideways over a pad. A run ending on its pad stays full width,
+      // the part's pitch keeps the nets apart there
+      // spreadAt intersects edges, a full-width strip has no vertices mid-run
+      const spreadAt = (ring: { x: number; y: number }[], x: number): number => {
+        const ys: number[] = [];
+        for (let i = 0; i < ring.length; i++) {
+          const a = ring[i]!, b = ring[(i + 1) % ring.length]!;
+          if (a.x === b.x) continue;
+          const t = (x - a.x) / (b.x - a.x);
+          if (t < 0 || t > 1) continue;
+          ys.push(a.y + t * (b.y - a.y));
+        }
+        return ys.length ? Math.max(...ys) - Math.min(...ys) : 0;
       };
-      expect(spread(wide)).toBeCloseTo(3.25, 6);
-      expect(spread(pinched)).toBeLessThan(3.25);
-      expect(spread(pinched)).toBeGreaterThan(0);
+
+      // Passing: the pad sits mid-run, its partner across the tape. Still narrowed.
+      const across = {
+        net: "pwr" as const,
+        pts: [{ x: 0, y: 0 }, { x: 10, y: 0 }, { x: 20, y: 0 }],
+      };
+      const passing = stripOutline(across, 3.25, [{ pwr: { x: 10, y: 0 }, gnd: { x: 10, y: 1 } }]);
+      expect(spreadAt(outlineStrip(across.pts, 3.25), 10)).toBeCloseTo(3.25, 6);
+      expect(spreadAt(passing, 10)).toBeLessThan(3.25);
+      expect(spreadAt(passing, 10)).toBeGreaterThan(0);
+
+      // End-on: the run stops at its pad, running along the line between the two legs. Full width.
+      const endOn = { net: "pwr" as const, pts: [{ x: 0, y: 0 }, { x: 10, y: 0 }] };
+      const landed = stripOutline(endOn, 3.25, [{ pwr: { x: 10, y: 0 }, gnd: { x: 11, y: 0 } }]);
+      expect(spreadAt(landed, 10)).toBeCloseTo(3.25, 6);
+      // And it does not overrun the pad it landed on.
+      expect(Math.max(...landed.map((p) => p.x))).toBeCloseTo(10, 6);
     });
 
     it("cuts the carrier to the same shape as the strips, so it does not short the LEDs", () => {
       // the carrier gets the pads too, so nets don't meet under the chip. One outline feeds both files
       const { fold, traces, tapeW, keepOff, pads } = planned("puffin.fkld");
-      const near = (ps: { x: number; y: number }[][], qs: { x: number; y: number }[][]): number => {
+      // true distance between the two outlines, edges included. At full width the nets touch
+      const near = (ps: Vec2[][], qs: Vec2[][]): number => {
         let m = Infinity;
-        for (const a of ps) for (const b of qs) for (const p of a) for (const q of b) {
-          m = Math.min(m, Math.hypot(p.x - q.x, p.y - q.y));
+        for (const a of ps) for (const b of qs) {
+          for (const p of a) for (let i = 0; i < b.length; i++) m = Math.min(m, ptSeg(p, b[i]!, b[(i + 1) % b.length]!));
+          for (const q of b) for (let i = 0; i < a.length; i++) m = Math.min(m, ptSeg(q, a[i]!, a[(i + 1) % a.length]!));
         }
         return m;
       };
@@ -624,6 +647,7 @@ describe("model/copper-svg-export", () => {
 
       const before = near(rings([], "pwr"), rings([], "gnd"));
       const after = near(rings(pads, "pwr"), rings(pads, "gnd"));
+      expect(before).toBeCloseTo(0, 6);
       expect(after).toBeGreaterThan(before);
 
       // and the carrier uses them, the file changes when they are given
@@ -678,8 +702,9 @@ describe("model/copper-svg-export", () => {
     });
 
     /** Every x the annotation draws at, any element type, text included */
+    /** x extent of drawn pads, holes and origins. Labels stay upright, so they aren't mirrored */
     const annotationXs = (svg: string): number[] => {
-      const ann = svg.slice(svg.indexOf('<g id="annotation"'));
+      const ann = svg.slice(svg.indexOf('<g id="annotation"')).replace(/<text[^>]*>[^<]*<\/text>/g, "");
       const xs: number[] = [];
       for (const m of ann.matchAll(/\b(?:x|cx|x1|x2)="(-?[\d.]+)"/g)) xs.push(Number(m[1]));
       for (const m of ann.matchAll(/\bpoints="([^"]+)"/g)) {
@@ -762,8 +787,8 @@ describe("model/copper-svg-export", () => {
       const svg = buildCopperSvgExport(
         fold, traces, tapeW, "k", pads, undefined, undefined, res, sw,
       ).svg;
-      // resistors number R1, R2, the switch starts its own family at SW1
-      expect(new Set(labels(svg))).toEqual(new Set(["R1", "R2", "SW1"]));
+      // families number from 1 each: R1, R2, SW1, LED1..3. LEDs are drawn from pads as footprints
+      expect(new Set(labels(svg))).toEqual(new Set(["R1", "R2", "SW1", "LED1", "LED2", "LED3"]));
     });
 
     it("drops a part it cannot draw without spending its number", () => {
@@ -778,7 +803,8 @@ describe("model/copper-svg-export", () => {
       const svg = buildCopperSvgExport(
         fold, traces, tapeW, "k", pads, undefined, undefined, [], [], parts,
       ).svg;
-      expect(labels(svg)).toEqual(["R1"]);
+      // R_2010 is R1, NOT_A_PART took no number. LEDs come after every part
+      expect(labels(svg)).toEqual(["R1", "LED1", "LED2", "LED3"]);
     });
   });
 
@@ -999,5 +1025,150 @@ describe("model/copper-svg-export", () => {
       expect(length(openAround(ring, 0, 1000))).toBeGreaterThan(0);
       expect(openAround([{ x: 0, y: 0 }, { x: 1, y: 1 }], 0, 1)).toHaveLength(2);
     });
+  });
+});
+
+/**
+ * LEDs drawn via partShape/partSvg like any part. The given points are the copper cut ends,
+ * each pad centre sits half a pad length outboard, so the legs land on tape.
+ */
+describe("model/copper-svg-export LEDs", () => {
+  /** Part dimensions read from the library */
+  const dims = (id: string) => {
+    const fp = BY_ID(id);
+    const [p1, p2] = [padNamed(fp, "1"), padNamed(fp, "2")];
+    const pad = padSize(p1);
+    const pitch = Math.abs(padAt(p2).x - padAt(p1).x);
+    return { pitch, pad, gap: pitch - pad.w };
+  };
+
+  const BY_ID = (id: string) => COMPONENTS.find((c) => c.id === id)!.footprint;
+
+  /** Only the parts layer, drawn and not cut */
+  const partsOf = (svg: string): string => {
+    const from = svg.indexOf('<g id="parts"');
+    return from < 0 ? "" : svg.slice(from);
+  };
+
+  /** Full-size pad rings in a drawing, as bounding boxes and centres */
+  const padsDrawn = (svg: string): { c: Vec2; w: number; h: number }[] => {
+    const out: { c: Vec2; w: number; h: number }[] = [];
+    const re = new RegExp(`<path d="([^"]+)" fill="${PCB_COLOURS.copper}"`, "g");
+    for (const m of svg.matchAll(re)) {
+      const n = m[1]!.replace(/[MLZ]/g, " ").trim().split(/\s+/).map(Number);
+      const xs: number[] = [], ys: number[] = [];
+      for (let i = 0; i + 1 < n.length; i += 2) { xs.push(n[i]!); ys.push(n[i + 1]!); }
+      const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+      out.push({ c: { x: (x0 + x1) / 2, y: (y0 + y1) / 2 }, w: x1 - x0, h: y1 - y0 });
+    }
+    return out;
+  };
+
+  /** One hand-built LED on house.fkld, copper ends a bare gap apart across the hinge */
+  function oneLed(component?: string) {
+    const { fold, traces, tapeW } = planned("house.fkld", 1);
+    const { scale } = sheetFrame(fold);
+    const d = dims(component ?? "LED_1206");
+    const pwrRun = traces.find((t) => t.net === "pwr")!;
+    const c = pwrRun.pts[Math.floor(pwrRun.pts.length / 2)]!;
+    // gap is in mm, cut files scale flat to sheet by scale
+    const halfFlat = d.gap / 2 / scale;
+    const pads = [{
+      pwr: { x: c.x, y: c.y + halfFlat },
+      gnd: { x: c.x, y: c.y - halfFlat },
+      ...(component ? { component } : {}),
+    }];
+    return { fold, traces, tapeW, pads, d, scale };
+  }
+
+  it("lands an LED's legs on the copper: pads at the part's own pitch, over the cut ends", () => {
+    // copper ends are a bare gap apart, pads a pitch apart, each half on tape
+    const { fold, traces, tapeW, pads, d } = oneLed();
+    // tolerance from the file's 4-decimal coordinates
+    const drawn = padsDrawn(partsOf(buildCopperSvgExport(fold, traces, tapeW, "k", pads).svg));
+    expect(drawn).toHaveLength(2);
+    const sep = Math.hypot(drawn[0]!.c.x - drawn[1]!.c.x, drawn[0]!.c.y - drawn[1]!.c.y);
+    expect(sep).toBeCloseTo(d.pitch, 3);
+    // part size: w along the break, h across. The break is vertical here
+    for (const p of drawn) {
+      expect(p.h).toBeCloseTo(d.pad.w, 3);
+      expect(p.w).toBeCloseTo(d.pad.h, 3);
+    }
+  });
+
+  it("draws an 0603 at 0603's size, not at 1206's", () => {
+    // no hard-coded 1206 sizes, a smaller LED comes out smaller
+    const big = oneLed("LED_1206");
+    const small = oneLed("LED_0603");
+    const a = padsDrawn(partsOf(buildCopperSvgExport(big.fold, big.traces, big.tapeW, "k", big.pads).svg));
+    const b = padsDrawn(partsOf(buildCopperSvgExport(small.fold, small.traces, small.tapeW, "k", small.pads).svg));
+    expect(a).toHaveLength(2);
+    expect(b).toHaveLength(2);
+    const sep = (p: typeof a) => Math.hypot(p[0]!.c.x - p[1]!.c.x, p[0]!.c.y - p[1]!.c.y);
+    expect(sep(a)).toBeCloseTo(big.d.pitch, 3);
+    expect(sep(b)).toBeCloseTo(small.d.pitch, 3);
+    expect(sep(b)).toBeLessThan(sep(a) * 0.6);
+    expect(b[0]!.w).toBeLessThan(a[0]!.w);
+    expect(b[0]!.h).toBeLessThan(a[0]!.h);
+  });
+
+  it("means LED_1206 when the circuit does not say, so an old file draws what it always drew", () => {
+    const { fold, traces, tapeW, pads } = oneLed();
+    const bare = buildCopperSvgExport(fold, traces, tapeW, "k", pads).svg;
+    const named = buildCopperSvgExport(
+      fold, traces, tapeW, "k", pads.map((p) => ({ ...p, component: "LED_1206" })),
+    ).svg;
+    expect(partsOf(bare)).toBe(partsOf(named));
+  });
+
+  it("draws the LED on both cut files, and cuts it on neither", () => {
+    // A cut along a pad would slice the very tape the leg is soldered to.
+    const { fold, traces, tapeW, pads } = oneLed();
+    const strips = buildCopperSvgExport(fold, traces, tapeW, "k", pads);
+    const carrier = buildCopperCarrierExport(fold, traces, tapeW, "k", [], undefined, undefined, pads);
+    for (const svg of [strips.svg, carrier.svg]) {
+      expect(padsDrawn(partsOf(svg) || svg.slice(svg.indexOf('<g id="annotation"')))).toHaveLength(2);
+    }
+    // no part paint colour may appear in the cut paths of either file
+    const paint = [PCB_COLOURS.copper, PCB_COLOURS.mask, PCB_COLOURS.padLabel, PCB_COLOURS.origin];
+    const stripCut = strips.svg.slice(0, strips.svg.indexOf('<g id="parts"'));
+    for (const colour of paint) {
+      expect(stripCut).not.toContain(colour);
+      expect(cutLayer(carrier.svg)).not.toContain(colour);
+    }
+    // And drawn on the carrier, not merely absent from its cuts.
+    expect(carrier.svg).toContain('<g id="annotation"');
+    expect(carrier.svg.slice(carrier.svg.indexOf('<g id="annotation"'))).toContain(PCB_COLOURS.copper);
+  });
+
+  it("names LEDs after every other part, so the canvas and the files agree", () => {
+    // designators follow the canvas order: resistors, switches, parts, LEDs
+    const { fold, traces, tapeW, pads } = oneLed();
+    const pwr = traces.find((t) => t.net === "pwr")!;
+    const res = [{ a: pwr.pts[0]!, b: pwr.pts[1]! }];
+    const svg = buildCopperSvgExport(fold, traces, tapeW, "k", pads, undefined, undefined, res).svg;
+    expect([...svg.matchAll(/>([A-Z]+\d+)</g)].map((m) => m[1]!)).toEqual(["R1", "LED1"]);
+  });
+
+  it("skips an LED the router could not place, and spends no number on it", () => {
+    // an unreachable LED keeps zeroed pads, index-aligned. It must not be drawn or numbered
+    // one zeroed pad is checked too, it would draw a chip stretched from the sheet corner
+    const { fold, traces, tapeW, pads } = oneLed();
+    const dead = [
+      { pwr: { x: 0, y: 0 }, gnd: { x: 0, y: 0 } },
+      { pwr: { x: 0, y: 0 }, gnd: pads[0]!.gnd },
+      { pwr: pads[0]!.pwr, gnd: { x: 0, y: 0 } },
+    ];
+    const svg = buildCopperSvgExport(fold, traces, tapeW, "k", [...dead, ...pads]).svg;
+    expect(padsDrawn(partsOf(svg))).toHaveLength(2);
+    expect([...svg.matchAll(/>([A-Z]+\d+)</g)].map((m) => m[1]!)).toEqual(["LED1"]);
+  });
+
+  it("draws nothing for a component that is not in the library", () => {
+    const { fold, traces, tapeW, pads } = oneLed();
+    const svg = buildCopperSvgExport(
+      fold, traces, tapeW, "k", pads.map((p) => ({ ...p, component: "NOT_A_PART" })),
+    ).svg;
+    expect(svg).not.toContain('<g id="parts"');
   });
 });

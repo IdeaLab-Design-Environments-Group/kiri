@@ -8,7 +8,7 @@ import {
   switchShape,
 } from "../../../src/model/copper-svg-export.js";
 import { flatFaces, gapGraph, ledOf, type Circuit, type Vec2 } from "../../../src/model/electronics.js";
-import { planRoutes, tapeWidthFor } from "../../../src/model/electronics-routing.js";
+import { acrossRun, planRoutes, tapeWidthFor } from "../../../src/model/electronics-routing.js";
 import {
   BAT_COIN_20,
   COMPONENTS,
@@ -17,8 +17,9 @@ import {
   R_2010,
   SW_SPDT,
 } from "../../../src/model/footprints.generated.js";
-import { padNamed, padSize } from "../../../src/model/footprint.js";
-import { acrossPart } from "../../../src/model/parts.js";
+import { padNamed, padSize, terminals } from "../../../src/model/footprint.js";
+import { LIBRARY } from "../../../src/model/library.js";
+import { acrossPart, padAxis } from "../../../src/model/parts.js";
 import type { ResistorShape } from "../../../src/model/copper-svg-export.js";
 
 /** Two breaks, one slanted and one vertical, to catch rotation bugs */
@@ -93,13 +94,74 @@ describe("model/part-shape", () => {
     expect(partShape(C_1206, C, D)).toEqual(small);
   });
 
+  it("draws one contact per terminal, for every part in the library", () => {
+    // every terminal must be drawn, rowShape draws only three contacts whatever the footprint has
+    const wrong: string[] = [];
+    for (const c of LIBRARY) {
+      const want = terminals(c.footprint).length;
+      const sh = partShape(c.footprint, A, B, false);
+      if (!sh) continue; // a part with fewer than two terminals is not drawn on a break at all
+      if (sh.leads.length !== want) wrong.push(`${c.id}: ${want} terminals, ${sh.leads.length} drawn`);
+    }
+    // two known exceptions, five-pin one-row parts whose second row acrossPart fabricates (parts.ts:184)
+    expect(wrong).toEqual([
+      "Conn_USB_microB_Socket_WurthElektronik_629105136821: 5 terminals, 3 drawn",
+      "Conn_USB_miniB_Socket_CUIDevices_UJ2_MBH_1_SMT_TR: 5 terminals, 3 drawn",
+    ]);
+  });
+
+  it("puts each contact where the footprint has that pad, and at that pad's own size", () => {
+    // pin the contact mapping on TO_252, whose pads differ greatly in size
+    const c = LIBRARY.find((x) => x.id === "TO_252")!;
+    const g = acrossPart(c.footprint)!;
+    const sh = partShape(c.footprint, C, D, false)!;
+    const mid = (l: { a: Vec2; b: Vec2 }): Vec2 => ({ x: (l.a.x + l.b.x) / 2, y: (l.a.y + l.b.y) / 2 });
+    const at = (name: string) => mid(sh.leads.find((l) => l.name === name)!);
+
+    // C to D runs up the page, the common pad lands exactly on the break
+    expect(at(g.names.common).x).toBeCloseTo(C.x, 9);
+    expect(at(g.names.common).y).toBeCloseTo(C.y, 9);
+    // live throw is rowSep along and pitch across, checked signed so a reflection fails
+    const u = { x: (D.x - C.x) / 12, y: (D.y - C.y) / 12 };  // C->D is 12 long, straight up the page
+    const p = acrossRun(u, false);
+    const live = at(g.names.live);
+    const d = { x: live.x - C.x, y: live.y - C.y };
+    expect(d.x * u.x + d.y * u.y).toBeCloseTo(g.rowSep, 9);
+    expect(d.x * p.x + d.y * p.y).toBeCloseTo(g.pitch, 9);
+
+    // each contact at its own pad size in run axes, TO_252 is alongIsY (see padRunBox)
+    const alongIsY = padAxis(c.footprint).alongIsY;
+    const byName = new Map(terminals(c.footprint).map(([n, p]) => [n, padSize(p)]));
+    for (const l of sh.leads) {
+      const want = l.name === undefined ? undefined : byName.get(l.name);
+      expect(want, `lead ${l.name} names no terminal of this footprint`).toBeDefined();
+      expect(l.width, `lead ${l.name} across-run width`)
+        .toBeCloseTo(alongIsY ? want!.h : want!.w, 9);
+    }
+    expect(new Set(sh.leads.map((l) => l.width)).size).toBeGreaterThan(1);
+  });
+
+  it("names every contact it draws after the pad it is, so the cut file can label them", () => {
+    // USB-C and two-pin socket are on the switch path, the socket gets an invented third contact
+    for (const id of ["Conn_USB_C_Socket_Molex_2171790001", "PinSocket_01x02_P2_54mm_Vertical_SMD"]) {
+      const c = LIBRARY.find((x) => x.id === id)!;
+      const sh = partShape(c.footprint, A, B, false)!;
+      const names = sh.leads.map((l) => l.name).sort();
+      expect(names).toEqual(terminals(c.footprint).map(([n]) => n).sort());
+    }
+  });
+
   it("takes its one-row/two-row dispatch from acrossPart, the rule the router cuts by", () => {
     // the drawing form must match the routing form from parts.ts for every library part
     for (const c of COMPONENTS) {
       const sh = partShape(c.footprint, C, D);
       if (!sh) continue;
       const across = acrossPart(c.footprint);
-      expect([c.id, sh.leads.length]).toEqual([c.id, across ? 3 : 2]);
+      // both forms draw every terminal, except one-row parts whose second row is fabricated (SW_SPDT)
+      const ax = padAxis(c.footprint);
+      const oneRow = new Set(terminals(c.footprint).map(([, p]) => ax.across(p).toFixed(6))).size === 1;
+      const drawn = across && oneRow ? 3 : terminals(c.footprint).length;
+      expect([c.id, sh.leads.length]).toEqual([c.id, drawn]);
       if (across) {
         // housing beside the pads, half a row separation off the near row
         expect(sh.body.h).toBeCloseTo(across.rowSep, 9);
@@ -118,7 +180,52 @@ describe("model/part-shape", () => {
     expect(acrossPart(R_1206)).toBeNull();
     // coin cell has no pegs to reflect through, so it is in line
     expect(acrossPart(BAT_COIN_20)).toBeNull();
-    expect(partShape(BAT_COIN_20, C, D)!.leads).toHaveLength(2);
+    // all three coin cell terminals drawn in line, lead count says nothing about the form
+    expect(partShape(BAT_COIN_20, C, D)!.leads).toHaveLength(3);
+  });
+
+  it("draws every pin of a three-pin header, not just the two the rail reaches", () => {
+    // unassigned pads still get a lead, or a 01x03 header loses its middle pin
+    const fp = COMPONENTS.find((c) => c.id === "PinHeader_01x03_P2_54mm_Horizontal_SMD")!.footprint;
+    const sh = partShape(fp, C, D)!;
+    expect(sh.leads.map((l) => l.name).sort()).toEqual(["1", "2", "3"]);
+    // outermost first, middle pin lands midway
+    expect(sh.leads[1]!.name).toBe("2");
+    const centre = (l: { a: Vec2; b: Vec2 }): Vec2 => ({
+      x: (l.a.x + l.b.x) / 2, y: (l.a.y + l.b.y) / 2,
+    });
+    const [p1, p2, p3] = sh.leads.map(centre) as [Vec2, Vec2, Vec2];
+    expect(p2.x).toBeCloseTo((p1.x + p3.x) / 2, 9);
+    expect(p2.y).toBeCloseTo((p1.y + p3.y) / 2, 9);
+  });
+
+  it("keeps a pad the way round its own footprint has it", () => {
+    // this header runs down y, so pad y extent lies along the rail
+    const fp = COMPONENTS.find((c) => c.id === "PinHeader_01x03_P2_54mm_Horizontal_SMD")!.footprint;
+    for (const l of partShape(fp, C, D)!.leads) {
+      expect(l.swap).toBe(true);
+      // width is the along-rail extent, the pad's height here
+      expect(l.width).toBeCloseTo(padSize(padNamed(fp, l.name!)).h, 9);
+    }
+    // A 1206 runs along x, so it is the other way round and says nothing.
+    for (const l of partShape(R_1206, C, D)!.leads) {
+      expect(l.swap).toBeUndefined();
+      expect(l.width).toBeCloseTo(padSize(padNamed(R_1206, l.name!)).w, 9);
+    }
+  });
+
+  it("adds no pad smaller than the two the drawing already had", () => {
+    // tripwire for padMinOf in electronics-modal.ts: middle leads must not be the smallest
+    const smallest = (ls: { a: Vec2; b: Vec2; width: number }[]): number =>
+      Math.min(...ls.map((l) => Math.min(l.width, Math.hypot(l.b.x - l.a.x, l.b.y - l.a.y))));
+    for (const c of COMPONENTS) {
+      if (acrossPart(c.footprint)) continue;
+      const sh = partShape(c.footprint, C, D);
+      if (!sh || sh.leads.length <= 2) continue;
+      const outer = smallest([sh.leads[0]!, sh.leads[sh.leads.length - 1]!]);
+      expect(smallest(sh.leads), `${c.id} has a middle pad smaller than its outermost two`)
+        .toBeCloseTo(outer, 9);
+    }
   });
 
   it("draws placed parts on both cut files without cutting them", () => {

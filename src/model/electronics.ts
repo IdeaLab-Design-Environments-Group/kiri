@@ -4,6 +4,7 @@
  * face centroids plus gap midpoints, in flat pattern mm.
  */
 import type { FoldFile } from "./fold-file.js";
+import type { ManualWire } from "./manual-wire.js";
 import { TILE_INSET_FRAC } from "./tile-subdiv.js";
 export interface Vec2 {
   x: number;
@@ -14,11 +15,38 @@ export interface Vec2 {
   b: number;
   /** Author's LED orientation. Unset lets the router flip it, set is respected. */
   flip?: boolean;
+  /** Library part id for seating at its pad spacing. Absent means LED_1206. */
+  component?: string;
 }
 /** The single power source, pinned to a face */export interface Battery {
   face: number;
 }
-/** Two-net circuit: every LED bridges PWR and GND. Tape is insulated underneath, so crossings are allowed. */export interface Circuit {
+/** A net: terminals that must share copper. Referred to by id, so renaming doesn't rewire. */
+export interface Net {
+  id: string;
+  /** Display name, e.g. "PWR", "SDA". Unique within a circuit. */
+  name: string;
+  /** Net colour as CSS, saved with the circuit. Missing falls back to netColour in net-palette.ts. */
+  color?: string;
+}
+
+/** One pad of one part and its net. Pads are named so footprint regeneration can't repoint them. */
+export interface Terminal {
+  /** Index into Circuit.parts */
+  part: number;
+  /** The pad's own name in its footprint. */
+  pad: string;
+  /** A Net.id */
+  net: string;
+}
+
+/** The circuit. No nets means the two-rail bus planRoutes handles, which covers older files. With nets, PWR and GND are ordinary netlist entries. */export interface Circuit {
+  /** The nets the author has declared. Absent or empty means the two-rail bus. */
+  nets?: Net[];
+  /** Which pad is on which net, only used with nets */
+  terminals?: Terminal[];
+  /** Copper the author drew by hand. Fixed: the router treats it as an obstacle, never re-plans it. */
+  wires?: ManualWire[];
   leds: Led[];
   battery: Battery | null;
   /** Series resistors. Optional so circuits saved before they existed still load. */
@@ -37,6 +65,13 @@ export interface PlacedPart {
   y: number;
   /** Author's orientation, see PartFlip */
   flip?: boolean;
+  /**
+   * Free-standing part, no rail break cut for it. Its pads are joined by nets or hand-drawn copper.
+   * padPosition already resolves its pads without routed copper.
+   */
+  free?: boolean;
+  /** Rotation in degrees anticlockwise, only for free parts */
+  rot?: number;
 }
 
 /**
@@ -92,7 +127,10 @@ export const EMPTY_CIRCUIT: Circuit = { leds: [], battery: null, resistors: [], 
   legB: Vec2;
   /** FOLD assignment: M mountain, V valley, C cut, "" untagged */
   assignment: string;
-  /** Target dihedral angle in degrees where the pattern records one, else null. */
+  /**
+   * Target fold angle in degrees, mountain positive, valley negative, null if unrecorded.
+   * Sign comes from the assignment since the sources disagree on convention. See dihedralMap.
+   */
   dihedral: number | null;
 }
 /** One gray rigid tile (the printed inset hexagon/polygon) in flat mm, aligned 1:1 with the faces. */export interface TilePoly {
@@ -155,17 +193,22 @@ const edgeKey = (a: number, b: number): string => (a < b ? `${a}_${b}` : `${b}_$
   });
   return shared;
 }
-/** edgeKey to target dihedral in degrees. edges_foldAngle first, then fkld:edges_dihedralTarget. */
+/**
+ * edgeKey to fold angle magnitude in degrees. edges_foldAngle is degrees, fkld:edges_dihedralTarget radians.
+ * Unsigned: the caller signs it from edges_assignment.
+ */
 function dihedralMap(fold: FoldFile): Map<string, number> {
   const out = new Map<string, number>();
   const ev = (fold.edges_vertices as number[][] | undefined) ?? [];
-  const raw =
-    ((fold as Record<string, unknown>).edges_foldAngle as number[] | undefined) ??
-    ((fold as Record<string, unknown>)["fkld:edges_dihedralTarget"] as number[] | undefined) ??
-    [];
+  const degrees = (fold as Record<string, unknown>).edges_foldAngle as number[] | undefined;
+  const radians = (fold as Record<string, unknown>)["fkld:edges_dihedralTarget"] as number[] | undefined;
+  const raw = degrees ?? radians ?? [];
+  const toDeg = degrees ? 1 : 180 / Math.PI;
   ev.forEach((e, i) => {
     const v = raw[i];
-    if (typeof v === "number" && Number.isFinite(v)) out.set(edgeKey(num(e[0]), num(e[1])), v);
+    if (typeof v === "number" && Number.isFinite(v)) {
+      out.set(edgeKey(num(e[0]), num(e[1])), Math.abs(v) * toDeg);
+    }
   });
   return out;
 }
@@ -276,12 +319,20 @@ function dihedralMap(fold: FoldFile): Map<string, number> {
     gaps.push({
       mid: midNode, faceA: fA, faceB: fB, point, ends: [pa, pb], verts: [rec.a, rec.b], legA, legB,
       assignment: assignOf.get(key) ?? "",
-      dihedral: dihedralOf.get(key) ?? null,
+      // sign from assignment: mountain puts copper in tension, valley in compression
+      dihedral: signedFold(dihedralOf.get(key), assignOf.get(key)),
     });
   }
 
   return { faceCount, pos, adj, gaps };
 }
+/** Fold magnitude signed by assignment, mountain positive. Null stays null. */
+function signedFold(deg: number | undefined, assignment: string | undefined): number | null {
+  if (deg == null) return null;
+  if (assignment === "V") return -deg;
+  return deg;
+}
+
 /** Gap the LED straddles, or null if it no longer exists */export function gapForLed(gaps: GapEdge[], led: Led): GapEdge | null {
   return (
     gaps.find(

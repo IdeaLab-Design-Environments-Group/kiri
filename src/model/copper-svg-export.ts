@@ -1,11 +1,13 @@
 /** Copper tape cut file: runs as filled outlines grouped per net, framed like buildFkldSvgExport. */
 import type { FoldFile } from "./fold-file.js";
 import type { Vec2 } from "./electronics.js";
-import { type Trace2D, acrossRun, landingWidth } from "./electronics-routing.js";
+// DEFAULT_LED comes from the router so there's one definition
+import { DEFAULT_LED, type Trace2D, acrossRun, landingWidth } from "./electronics-routing.js";
 import { printScale } from "./print-scale.js";
-import { type Box, type Footprint, holes, MM_PER_INCH, padAt, padSize } from "./footprint.js";
-import { type AcrossPart, acrossPart, inlineNamedTerminals } from "./parts.js";
-import { COMPONENTS, R_1206, SW_SPDT } from "./footprints.generated.js";
+import { type Box, type Footprint, type Pad, holes, MM_PER_INCH, padAt, padSize, terminals } from "./footprint.js";
+import { type AcrossPart, acrossPart, inlineNamedTerminals, padAxis, padRunBox } from "./parts.js";
+import { R_1206, SW_SPDT } from "./footprints.generated.js";
+import { footprintById } from "./library.js";
 import { designators, partSvg } from "./part-render.js";
 
 const MARGIN = 8; // mm, must match the FKLD SVG export
@@ -55,7 +57,18 @@ const GND_FILL = "#222222";
 
 /** Part copper from manufacturer KiCad footprints via ocaml/kicad.ml. Moved common: see parts.ts. */
 /** Footprints by component id, the id the circuit stores. */
-const BY_ID = new Map(COMPONENTS.map((c) => [c.id, c.footprint]));
+
+
+/** LED for the cut files: cut ends of both nets' tape in flat coords, plus its part */
+export interface LedPads {
+  pwr: Vec2;
+  gnd: Vec2;
+  /** A Component.id. Missing means DEFAULT_LED, for LEDs saved before part choice. */
+  component?: string;
+}
+
+/** Zeroed pads mean the router never reached this LED. */
+const unplaced = (p: Vec2): boolean => p.x === 0 && p.y === 0;
 
 
 export interface CopperSvgExport {
@@ -63,9 +76,14 @@ export interface CopperSvgExport {
   svg: string;
   /** Strips per net to peel and lay. */
   counts: { pwr: number; gnd: number };
-  /** Strip width in mm (the SVG's units). */
+  /** Nominal strip width in mm. See narrowestMm. */
   widthMm: number;
-  /** Strips are too narrow to cut. Flat patterns have no fixed scale, so this can happen. */
+  /** Narrowest copper in the file in mm, often well under widthMm. tooNarrow doesn't see it. */
+  narrowestMm: number;
+  /**
+   * Nominal strip width is below what a blade tracks. Reads widthMm only, so local narrowing
+   * isn't checked. Every circuit narrows under 3mm somewhere, see narrowestMm for the real figure.
+   */
   tooNarrow: boolean;
 }
 
@@ -121,8 +139,8 @@ export function buildCopperSvgExport(
   traces: Trace2D[],
   tapeW: number,
   baseName = "kiri",
-  /** LED pads, so a run narrows between an LED's legs. */
-  pads: { pwr: Vec2; gnd: Vec2 }[] = [],
+  /** LEDs: runs narrow between their legs and the chip is drawn there. */
+  pads: LedPads[] = [],
   mirror: Mirror = NO_MIRROR,
   sheetMm?: number,
   /** Resistor positions over PWR run breaks. Parts layer only. */
@@ -157,7 +175,7 @@ export function buildCopperSvgExport(
   const pwr = layer("pwr");
   const gnd = layer("gnd");
   // carrier builds the same list, so designators match across files
-  const marks = partsLayer(drawnParts(resistors, switches, parts), T);
+  const marks = partsLayer(drawnParts(resistors, switches, parts, pads), T);
   const body =
     `  <g id="pwr" fill="${PWR_FILL}" stroke="none" fill-rule="evenodd">\n    ${pwr.body}\n  </g>\n` +
     `  <g id="gnd" fill="${GND_FILL}" stroke="none" fill-rule="evenodd">\n    ${gnd.body}\n  </g>` +
@@ -166,6 +184,7 @@ export function buildCopperSvgExport(
 
   return {
     widthMm: tapeMm,
+    narrowestMm: narrowestMmOf(traces, tapeW, pads, scale, tapeMm),
     tooNarrow: tapeMm < MIN_CUTTABLE_MM,
     filename: `${baseName}-copper${mirrorSuffix(mirror)}.svg`,
     svg:
@@ -179,24 +198,63 @@ export function buildCopperSvgExport(
 export function stripOutline(
   t: Trace2D,
   tapeW: number,
-  pads: { pwr: Vec2; gnd: Vec2 }[] = [],
+  pads: LedPads[] = [],
 ): Vec2[] {
   // part lands carry their own width, plain tape uses tapeW
   return outlineStrip(t.pts, widthsFor(t, t.width ?? tapeW, pads));
 }
 
+/** Narrowest cut width of this trace in pattern units. Reads widthsFor, same as the outline. */
+export function narrowestWidth(t: Trace2D, tapeW: number, pads: LedPads[] = []): number {
+  const ws = widthsFor(t, t.width ?? tapeW, pads);
+  return ws.length ? Math.min(...ws) : tapeW;
+}
+
+/** Narrowest copper across an export in mm. `scale` is flat units to mm. */
+function narrowestMmOf(
+  traces: Trace2D[],
+  tapeW: number,
+  pads: LedPads[],
+  scale: number,
+  nominalMm: number,
+): number {
+  let min = Infinity;
+  for (const t of traces) {
+    if (t.pts.length < 2) continue;
+    min = Math.min(min, narrowestWidth(t, tapeW, pads));
+  }
+  // no copper falls back to the nominal width
+  return Number.isFinite(min) ? min * scale : nominalMm;
+}
+
 /** Tape width per run point: full, narrowed at LED pads close enough that full width would short the chip. */
-function widthsFor(t: Trace2D, tapeW: number, pads: { pwr: Vec2; gnd: Vec2 }[]): number[] {
-  return t.pts.map((p) => {
+function widthsFor(t: Trace2D, tapeW: number, pads: LedPads[]): number[] {
+  const last = t.pts.length - 1;
+  return t.pts.map((p, i) => {
     let w = tapeW;
     for (const pad of pads) {
       const own = t.net === "pwr" ? pad.pwr : pad.gnd;
       const mate = t.net === "pwr" ? pad.gnd : pad.pwr;
       if (Math.hypot(p.x - own.x, p.y - own.y) > tapeW) continue; // not landing here
+      // a run ending square to the leg axis keeps the pad gap, only sideways passes get narrowed
+      if ((i === 0 || i === last) && squareToAxis(t.pts, i, own, mate)) continue;
       w = Math.min(w, landingWidth(own, mate, tapeW));
     }
     return w;
   });
+}
+
+/** Whether the run end at `i` lies along the line between an LED's two legs. */
+function squareToAxis(pts: Vec2[], i: number, own: Vec2, mate: Vec2): boolean {
+  const prev = i === 0 ? pts[1] : pts[pts.length - 2];
+  if (!prev) return false;
+  const seg = Math.hypot(pts[i]!.x - prev.x, pts[i]!.y - prev.y);
+  const axisLen = Math.hypot(own.x - mate.x, own.y - mate.y);
+  if (seg < 1e-12 || axisLen < 1e-12) return false;
+  const dot =
+    ((pts[i]!.x - prev.x) / seg) * ((own.x - mate.x) / axisLen) +
+    ((pts[i]!.y - prev.y) / seg) * ((own.y - mate.y) / axisLen);
+  return Math.abs(dot) > 0.99;   // within about 8 degrees of the axis
 }
 
 /** Closed outline of a tape strip along `pts`, with capped mitre corners. */
@@ -515,7 +573,7 @@ function unit(a: Vec2): Vec2 {
 /** Carrier annotation over the solid carrier: runs filled per net at cut width only. Not cut. */
 function annotationLayer(
   traces: Trace2D[],
-  pads: { pwr: Vec2; gnd: Vec2 }[],
+  pads: LedPads[],
   resistors: { a: Vec2; b: Vec2 }[],
   switches: { a: Vec2; b: Vec2; flip?: boolean }[],
   tapeW: number,
@@ -526,7 +584,7 @@ function annotationLayer(
   const marks: string[] = [];
 
   // only parts here, the carrier shape is already the copper
-  marks.push(...partsLayer(drawnParts(resistors, switches, parts), T));
+  marks.push(...partsLayer(drawnParts(resistors, switches, parts, pads), T));
 
   if (!marks.length) return "";
   return `  <g id="annotation" stroke-linejoin="round">\n    ${marks.join("\n    ")}\n  </g>\n`;
@@ -535,7 +593,11 @@ function annotationLayer(
 /** Resistor drawing: grey leads over the full span onto the copper, black body over the gap. */
 export interface ResistorShape {
   /** One contact per terminal: a segment with width. `name` is the footprint terminal name for lookup. */
-  leads: { a: Vec2; b: Vec2; width: number; name?: string }[];
+  leads: {
+    a: Vec2; b: Vec2; width: number; name?: string;
+    /** Pad's footprint x runs across the run and y along it, for parts whose terminals run down y. */
+    swap?: boolean;
+  }[];
   /** Body, square across the run. */
   body: { x: number; y: number; w: number; h: number; angle: number; cx: number; cy: number };
   /** Mounting holes, if any. Drawn only, cutting holes is the user's call. */
@@ -558,33 +620,52 @@ export function partShape(fp: Footprint, a: Vec2, b: Vec2, flip?: boolean): Resi
   const across = acrossPart(fp);
   return across
     ? rowShape(fp, across, a, ux, uy, flip)
-    : inlineShape(padSize(ts[0]![1]), [ts[0]![0], ts[ts.length - 1]![0]], a, b, ux, uy, dx, dy);
+    : inlineShape(fp, ts, a, b, ux, uy, dx, dy);
 }
 
-/** In-line form: rail along the terminals, part over the break. Leads reach a pad past each cut end. */
+/** In-line form: all terminals at part pitch centred on the break, end leads a pad past each cut end. */
 function inlineShape(
-  pad: Box, names: [string, string],
+  fp: Footprint, ts: [string, Pad][],
   a: Vec2, b: Vec2, ux: number, uy: number, dx: number, dy: number,
 ): ResistorShape {
+  const ax = padAxis(fp);
+  const pad = padSize(ts[0]![1]);
   const L = Math.hypot(dx, dy);
   const px = -uy, py = ux;               // across the run
-  const over = pad.w;                    // contact length along the run, the pad's own
-  const half = pad.h / 2;                // and how far across it
-  const bodyW = pad.h * 0.85;            // the body, a little inside its contacts
+  const over = ax.alongIsY ? pad.h : pad.w;  // contact length along the run, the pad's own
+  const bodyW = (ax.alongIsY ? pad.w : pad.h) * 0.85;  // the body, a little inside its contacts
   // body spans the break and laps onto each contact
   const bodyL = L + over * 0.5;
   const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
-  // contact lies across the tape at each cut end
-  const contact = (p: Vec2, dir: number): { a: Vec2; b: Vec2; width: number } => {
-    const c = { x: p.x + ux * dir * (over / 2), y: p.y + uy * dir * (over / 2) };
-    return {
-      a: { x: c.x - px * half, y: c.y - py * half },
-      b: { x: c.x + px * half, y: c.y + py * half },
-      width: over,
+  // outer two contacts at the cut ends, across the full tape width
+  const endA = { x: a.x - ux * (over / 2), y: a.y - uy * (over / 2) };
+  const endB = { x: b.x + ux * (over / 2), y: b.y + uy * (over / 2) };
+  // Inner terminals in proportion along the part, the datasheet pitch on a library-part break.
+  // Fixed-width switch and resistor breaks don't get that guarantee.
+  const first = ax.along(ts[0]![1]), last = ax.along(ts[ts.length - 1]![1]);
+  const span = last - first;
+  const leads = ts.map(([name, t], i) => {
+    const size = padSize(t);
+    // pad extents by the drawn axis, pin headers run down y
+    const alongExt = ax.alongIsY ? size.h : size.w;
+    const acrossExt = ax.alongIsY ? size.w : size.h;
+    // degenerate part with all terminals at one point, fall back to two contacts
+    const f = Math.abs(span) < 1e-9 ? (i === 0 ? 0 : 1) : (ax.along(t) - first) / span;
+    const o = ax.across(t);
+    const c = {
+      x: endA.x + (endB.x - endA.x) * f + px * o,
+      y: endA.y + (endB.y - endA.y) * f + py * o,
     };
-  };
+    return {
+      a: { x: c.x - px * acrossExt / 2, y: c.y - py * acrossExt / 2 },
+      b: { x: c.x + px * acrossExt / 2, y: c.y + py * acrossExt / 2 },
+      width: alongExt,
+      name,
+      ...(ax.alongIsY ? { swap: true } : {}),
+    };
+  });
   return {
-    leads: [{ ...contact(a, -1), name: names[0] }, { ...contact(b, +1), name: names[1] }],
+    leads,
     body: {
       x: mid.x - bodyL / 2, y: mid.y - bodyW / 2, w: bodyL, h: bodyW,
       angle: (Math.atan2(dy, dx) * 180) / Math.PI, cx: mid.x, cy: mid.y,
@@ -596,6 +677,39 @@ function inlineShape(
  * Two-row form: rail arrives at one row and leaves at the other. Common at the near end, live throw
  * at the far end, idle a pitch the other way. Body offset clear of the pad rows.
  */
+/**
+ * Every terminal of a two-row part, mapped rigidly from the footprint anchored on the common pad.
+ * Returns null for one-row parts, which stay on the switch path. Two USB micro/mini B parts still wrong.
+ */
+function rowLeads(
+  fp: Footprint,
+  names: { common: string; live: string; idle: string },
+  a: Vec2, ux: number, uy: number, px: number, py: number,
+  pad: (c: Vec2, size?: Box) => { a: Vec2; b: Vec2; width: number },
+): { a: Vec2; b: Vec2; width: number; name: string }[] | null {
+  const ax = padAxis(fp);
+  const ts = terminals(fp);
+  const common = ts.find(([n]) => n === names.common)?.[1];
+  const live = ts.find(([n]) => n === names.live)?.[1];
+  if (!common || !live) return null;
+
+  const c0 = ax.across(common), a0 = ax.along(common);
+  const dC = ax.across(live) - c0;
+  if (Math.abs(dC) < 1e-9) return null; // one row: the separation is fabricated, not measured
+
+  // signs only, live must land on the far row on the router's chosen side
+  const sC = Math.sign(dC);
+  const sA = Math.sign(ax.along(live) - a0) || 1;
+
+  return ts.map(([name, t]) => {
+    const along = (ax.across(t) - c0) * sC;   // the part's row axis runs along the rail
+    const across = (ax.along(t) - a0) * sA;   // and its pad axis runs across it
+    const c = { x: a.x + ux * along + px * across, y: a.y + uy * along + py * across };
+    // pad sizes normalised to the run axes, see padRunBox
+    return { ...pad(c, padRunBox(ax, t)), name };
+  });
+}
+
 function rowShape(
   fp: Footprint, g: AcrossPart, a: Vec2, ux: number, uy: number, flip?: boolean,
 ): ResistorShape {
@@ -617,12 +731,12 @@ function rowShape(
   // along the rail, edge to edge between the pad rows so each terminal half overhangs
   const bodyW = g.rowSep;
   // A pad at its own size: `w` across the part's long axis, `h` along the rail.
-  const pad = (c: Vec2): { a: Vec2; b: Vec2; width: number } => {
-    const half = p0.h / 2;
+  const pad = (c: Vec2, size: Box = p0): { a: Vec2; b: Vec2; width: number } => {
+    const half = size.h / 2;
     return {
       a: { x: c.x - ux * half, y: c.y - uy * half },
       b: { x: c.x + ux * half, y: c.y + uy * half },
-      width: p0.w,
+      width: size.w,
     };
   };
   // The mounting holes, on the body's own centre line. Drawn, never cut.
@@ -634,7 +748,7 @@ function rowShape(
     };
   });
   return {
-    leads: [
+    leads: rowLeads(fp, names, a, ux, uy, px, py, pad) ?? [
       { ...pad(idle), name: names.idle },
       { ...pad(common), name: names.common },
       { ...pad(live), name: names.live },
@@ -672,7 +786,7 @@ export interface PlacedPartMark {
 
 /** partShape for a placed part, or null if its component isn't in the library. */
 function partShapeOf(r: PlacedPartMark, T: (p: Vec2) => Vec2): ResistorShape | null {
-  const fp = BY_ID.get(r.component);
+  const fp = footprintById(r.component);
   return fp ? partShape(fp, T(r.a), T(r.b), r.flip) : null;
 }
 
@@ -690,13 +804,22 @@ function drawnParts(
   resistors: { a: Vec2; b: Vec2 }[],
   switches: { a: Vec2; b: Vec2; flip?: boolean }[],
   parts: PlacedPartMark[],
+  leds: LedPads[] = [],
 ): DrawnPart[] {
   return [
     ...resistors.map((r) => ({ component: "R_1206", fp: R_1206, a: r.a, b: r.b })),
     ...switches.map((s) => ({ component: "SW_SPDT", fp: SW_SPDT, a: s.a, b: s.b, flip: s.flip })),
     ...parts.flatMap((p) => {
-      const fp = BY_ID.get(p.component);
+      const fp = footprintById(p.component);
       return fp ? [{ component: p.component, fp, a: p.a, b: p.b, flip: p.flip }] : [];
+    }),
+    // LEDs last, same order as the canvas so designators match. Unseated LEDs dropped.
+    ...leds.flatMap((l) => {
+      const id = l.component ?? DEFAULT_LED;
+      const fp = footprintById(id);
+      if (!fp || unplaced(l.pwr) || unplaced(l.gnd)) return [];
+      // anode (pad 1) at the PWR end
+      return [{ component: id, fp, a: l.pwr, b: l.gnd }];
     }),
   ];
 }
@@ -740,6 +863,9 @@ export interface CopperCarrierExport {
   /** Frame window and outer edge in sheet coords. */
   frame: { window: Win; outer: Win };
   widthMm: number;
+  /** Narrowest copper in the file in mm. See CopperSvgExport.narrowestMm. */
+  narrowestMm: number;
+  /** Reads widthMm only. See CopperSvgExport.tooNarrow. */
   tooNarrow: boolean;
 }
 
@@ -756,8 +882,8 @@ export function buildCopperCarrierExport(
   keepOff: Vec2[] = [],
   mirror: Mirror = NO_MIRROR,
   sheetMm?: number,
-  /** LED pads, so runs narrow between LED legs like the strips file. Otherwise the carrier shorts the nets. */
-  pads: { pwr: Vec2; gnd: Vec2 }[] = [],
+  /** LEDs. Runs narrow between their legs as in the strips file, or the carrier shorts the nets. */
+  pads: LedPads[] = [],
   /** Resistor positions over PWR run breaks, drawn only */
   resistors: { a: Vec2; b: Vec2 }[] = [],
   /** Switch positions over breaks, drawn only */
@@ -953,6 +1079,7 @@ export function buildCopperCarrierExport(
     unclosedCuts: stitched.open.length,
     frame: { window: win, outer: { x0: ox0, y0: oy0, x1: ox1, y1: oy1 } },
     widthMm: tape,
+    narrowestMm: narrowestMmOf(traces, tapeW, pads, scale, tape),
     tooNarrow: tape < MIN_CUTTABLE_MM,
   };
 }

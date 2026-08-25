@@ -66,11 +66,33 @@ export const SPDT = (() => {
 /** Max distance across the part for two terminals to share a row, mm. Closest rows are 5.5mm apart. */
 const ROW_TOL_MM = 0.05;
 
+/** Axis a part's terminals run along, read from the pads. Pin headers run down y. */
+export function padAxis(fp: Footprint): PadAxis {
+  const at = terminals(fp).map(([, p]) => padAt(p));
+  // pick the axis giving fewer rows. Largest spread misreads two-row parts.
+  const groups = (v: number[]): number => {
+    const seen: number[] = [];
+    for (const x of v) if (!seen.some((s) => Math.abs(s - x) <= ROW_TOL_MM)) seen.push(x);
+    return seen.length;
+  };
+  // ties go to x
+  return groups(at.map((p) => p.x)) < groups(at.map((p) => p.y))
+    ? { alongIsY: true, along: (p) => padAt(p).y, across: (p) => padAt(p).x }
+    : { alongIsY: false, along: (p) => padAt(p).x, across: (p) => padAt(p).y };
+}
+
+/** Footprint orientation and pad accessors. alongIsY says which pad extent runs along the rail. */
+export interface PadAxis {
+  alongIsY: boolean;
+  along: (p: Pad) => number;
+  across: (p: Pad) => number;
+}
+
 /** The part's terminals grouped into rows across it, near side first. */
-function terminalRows(fp: Footprint): { y: number; pads: Pad[] }[] {
+function terminalRows(fp: Footprint, ax = padAxis(fp)): { y: number; pads: Pad[] }[] {
   const rows: { y: number; pads: Pad[] }[] = [];
   for (const [, pad] of terminals(fp)) {
-    const y = padAt(pad).y;
+    const y = ax.across(pad);
     const row = rows.find((r) => Math.abs(r.y - y) <= ROW_TOL_MM);
     if (row) row.pads.push(pad);
     else rows.push({ y, pads: [pad] });
@@ -86,26 +108,27 @@ export interface AcrossPart {
   rowSep: number;
   /** Centre to centre along the throw row, the common's column to the throw the rail leaves by. */
   pitch: number;
-  /** One terminal from padSize: w across the rail, h along it */
+  /** One terminal in run axes via padRunBox: w across the rail, h along it */
   pad: Box;
 }
 
 /** Across-part geometry from the footprint, or null for in-line parts. Router and export share it. */
 export function acrossPart(fp: Footprint): AcrossPart | null {
-  const rows = terminalRows(fp);
+  const ax = padAxis(fp);
+  const rows = terminalRows(fp, ax);
   if (rows.length === 1) {
     const row = rows[0]!;
     if (row.pads.length < 3 || Math.abs(row.y) <= ROW_TOL_MM || holes(fp).length === 0) return null;
-    const byX = [...row.pads].sort((a, b) => padAt(a).x - padAt(b).x);
+    const byX = [...row.pads].sort((a, b) => ax.along(a) - ax.along(b));
     const common = byX[Math.floor(byX.length / 2)]!;
     const live = byX[byX.length - 1]!;
     const idle = byX[0]!;
     return {
       names: nameOf(fp, common, live, idle),
       // The reflection, and nothing else: same column, opposite side.
-      rowSep: padAt(live).y - -padAt(common).y,
-      pitch: Math.abs(padAt(live).x - padAt(common).x),
-      pad: padSize(live),
+      rowSep: ax.across(live) + ax.across(common),
+      pitch: Math.abs(ax.along(live) - ax.along(common)),
+      pad: padRunBox(ax, live),
     };
   }
   if (rows.length < 2) return null;
@@ -113,19 +136,28 @@ export function acrossPart(fp: Footprint): AcrossPart | null {
   const [near, far] = rows[0]!.pads.length <= rows[rows.length - 1]!.pads.length
     ? [rows[0]!, rows[rows.length - 1]!]
     : [rows[rows.length - 1]!, rows[0]!];
-  const common = [...near.pads].sort((a, b) => padAt(a).x - padAt(b).x)[Math.floor(near.pads.length / 2)]!;
+  const common = [...near.pads].sort((a, b) => ax.along(a) - ax.along(b))[Math.floor(near.pads.length / 2)]!;
   const byReach = [...far.pads].sort(
-    (a, b) => Math.abs(padAt(a).x - padAt(common).x) - Math.abs(padAt(b).x - padAt(common).x),
+    (a, b) => Math.abs(ax.along(a) - ax.along(common)) - Math.abs(ax.along(b) - ax.along(common)),
   );
   const live = byReach[byReach.length - 1]!;
   // with one throw, idle is the live throw so naming stays total
   const idle = byReach.length > 1 ? byReach[0]! : live;
   return {
     names: nameOf(fp, common, live, idle),
-    rowSep: Math.abs(padAt(live).y - padAt(common).y),
-    pitch: Math.abs(padAt(live).x - padAt(common).x),
-    pad: padSize(live),
+    rowSep: Math.abs(ax.across(live) - ax.across(common)),
+    pitch: Math.abs(ax.along(live) - ax.along(common)),
+    pad: padRunBox(ax, live),
   };
+}
+
+/**
+ * Pad extents in the run's axes. Across-parts sit turned, so the footprint's along is the run's across.
+ * Not for in-line parts, where no transpose happens.
+ */
+export function padRunBox(ax: PadAxis, p: Pad): Box {
+  const s = padSize(p);
+  return ax.alongIsY ? { w: s.h, h: s.w } : { w: s.w, h: s.h };
 }
 
 /** Look three chosen pads back up by the names the footprint gives them. */
@@ -143,7 +175,8 @@ export function inlineTerminals(fp: Footprint): Pad[] {
 
 /** Same, keeping each terminal's name for pad labels */
 export function inlineNamedTerminals(fp: Footprint): [string, Pad][] {
-  return terminals(fp).sort((a, b) => padAt(a[1]).x - padAt(b[1]).x);
+  const ax = padAxis(fp);
+  return terminals(fp).sort((a, b) => ax.along(a[1]) - ax.along(b[1]));
 }
 
 /** Whether a part can sit in series on a rail, and why not. Same rule as acrossPart. */
@@ -161,4 +194,11 @@ export function placement(fp: Footprint): Placement {
     return { placeable: false, why: `${n} terminals — a rail passes through at most ${MAX_IN_SERIES}` };
   }
   return { placeable: true };
+}
+
+/** Whether a part can go on a circuit with nets. Needs only one terminal to wire. */
+export function netPlacement(fp: Footprint): Placement {
+  return terminals(fp).length >= 1
+    ? { placeable: true }
+    : { placeable: false, why: "no terminals — nothing to wire to a net" };
 }

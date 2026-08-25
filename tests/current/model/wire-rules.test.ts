@@ -1,0 +1,541 @@
+/**
+ * Buildability of a hand-drawn wire: checks copper width, charges only what the wire adds, and reads
+ * net identity like the rest of the code. akde-hex has both M and shallow V hinges for fatigue cases.
+ */
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+import {
+  flatFaces,
+  gapGraph,
+  ledOf,
+  pointInFace,
+  type Circuit,
+  type GapEdge,
+  type Led,
+  type Vec2,
+} from "../../../src/model/electronics.js";
+import {
+  batteryTerminals,
+  countAcuteJoins,
+  countNetCrossings,
+  countOverLed,
+  countUnderLed,
+  countUnderTerminal,
+  patternDiag,
+  planRoutes,
+  segsCross,
+  tapeOnBody,
+  tapeWidthFor,
+  type RoutedCircuit,
+  type Trace2D,
+} from "../../../src/model/electronics-routing.js";
+import {
+  ALL_WIRE_FAULT_KINDS,
+  ERRORS,
+  WARNINGS,
+  checkWire,
+  isBuildable,
+  type WireFaultKind,
+} from "../../../src/model/wire-rules.js";
+import type { WireContext } from "../../../src/model/manual-wire.js";
+
+const EXAMPLES = new URL("../../../public/examples/", import.meta.url).pathname;
+
+/** Routed pattern plus the wire-check context */
+function fixture(name = "akde-hex.fkld", ledCount = 3) {
+  const fold = JSON.parse(readFileSync(`${EXAMPLES}${name}`, "utf8"));
+  const faces = flatFaces(fold);
+  const gaps = gapGraph(fold, faces).gaps;
+  const seen = new Set<string>();
+  const leds: Led[] = [];
+  for (const g of gaps) {
+    const l = ledOf(g.faceA, g.faceB);
+    const k = `${l.a}_${l.b}`;
+    if (seen.has(k)) continue;
+    seen.add(k);
+    leds.push(l);
+    if (leds.length >= ledCount) break;
+  }
+  const circuit: Circuit = { leds, battery: { face: 0 } };
+  const tapeW = tapeWidthFor(faces);
+  const routed = planRoutes(faces, gaps, circuit);
+  const ctx: WireContext = { faces, gaps, circuit, tapeW };
+  return { faces, gaps, circuit, tapeW, routed, ctx };
+}
+
+const kinds = (fs: { kind: WireFaultKind }[]): WireFaultKind[] => fs.map((f) => f.kind);
+
+/** Segment across the hinge, d either side of its midpoint along the hinge normal */
+function acrossHinge(g: GapEdge, d: number): Vec2[] {
+  const ex = g.ends[1].x - g.ends[0].x, ey = g.ends[1].y - g.ends[0].y;
+  const L = Math.hypot(ex, ey);
+  const nx = -ey / L, ny = ex / L;
+  return [
+    { x: g.point.x - nx * d, y: g.point.y - ny * d },
+    { x: g.point.x + nx * d, y: g.point.y + ny * d },
+  ];
+}
+
+/** Distance from p to segment ab */
+function distToSeg(p: Vec2, a: Vec2, b: Vec2): number {
+  const abx = b.x - a.x, aby = b.y - a.y;
+  const L2 = abx * abx + aby * aby;
+  const t = L2 < 1e-18 ? 0 : Math.max(0, Math.min(1, ((p.x - a.x) * abx + (p.y - a.y) * aby) / L2));
+  return Math.hypot(p.x - (a.x + abx * t), p.y - (a.y + aby * t));
+}
+
+/** Width test at a point of ab, a degenerate (p, p) segment would reduce tapeOnBody to a centreline test */
+function tapeAt(faces: ReturnType<typeof flatFaces>, tapeW: number, p: Vec2, a: Vec2, b: Vec2): boolean {
+  const L = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+  const ex = ((b.x - a.x) / L) * 1e-6, ey = ((b.y - a.y) / L) * 1e-6;
+  return tapeOnBody(faces, tapeW, { x: p.x - ex, y: p.y - ey }, { x: p.x + ex, y: p.y + ey });
+}
+
+/** Seeded PRNG (mulberry32) */
+function mulberry32(seed: number): () => number {
+  let s = seed;
+  return () => {
+    s |= 0; s = (s + 0x6d2b79f5) | 0;
+    let t = Math.imul(s ^ (s >>> 15), 1 | s);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+describe("model/wire-rules", () => {
+  it("finds nothing wrong with a wire laid along copper of its own net", { timeout: 20_000 }, () => {
+    const { ctx, routed } = fixture();
+    // chord between two points of one GND run: on material, own net, ends on copper
+    const wire: Trace2D = { pts: [{ x: 12.5, y: -37.4 }, { x: 14.8, y: -37.0 }], net: "gnd" };
+    const faults = checkWire(wire, ctx, routed);
+    expect(faults).toEqual([]);
+    expect(isBuildable(faults)).toBe(true);
+  });
+
+  it("reports off-body for a wire whose centreline is on the sheet but whose half-width is not", { timeout: 20_000 }, () => {
+    const { faces, ctx, routed, tapeW } = fixture();
+    // parallel to face 0's bottom edge (y = -132.29), inset under half a tape width
+    const y = -132.29 + 0.8;
+    const a = { x: -20, y }, b = { x: 20, y };
+
+    // control: a centreline check passes this wire
+    expect(pointInFace(faces, a)).toBeGreaterThanOrEqual(0);
+    expect(pointInFace(faces, b)).toBeGreaterThanOrEqual(0);
+    expect(pointInFace(faces, { x: 0, y })).toBeGreaterThanOrEqual(0);
+    // The width-aware reading does not.
+    expect(tapeOnBody(faces, tapeW, a, b)).toBe(false);
+
+    const faults = checkWire({ pts: [a, b], net: "w" }, ctx, routed);
+    expect(kinds(faults)).toContain("off-body");
+    expect(isBuildable(faults)).toBe(false);
+    // reported point is on the wire
+    const at = faults.find((f) => f.kind === "off-body")!.at;
+    expect(distToSeg(at, a, b)).toBeLessThan(1e-9);
+    // and the strip there has no material under it
+    expect(tapeAt(faces, tapeW, at, a, b)).toBe(false);
+  });
+
+  it("reports the point where the tape first leaves the material, not the middle of the run", { timeout: 20_000 }, () => {
+    const { faces, ctx, routed, tapeW } = fixture();
+    // runs down out of face 0 past halfway, so the midpoint is fine and must not be reported
+    const a = { x: 0, y: -100 }, b = { x: 0, y: -140 };
+    const mid = { x: 0, y: -120 };
+    expect(tapeAt(faces, tapeW, a, a, b)).toBe(true);
+    expect(tapeAt(faces, tapeW, mid, a, b)).toBe(true);
+
+    const at = checkWire({ pts: [a, b], net: "w" }, ctx, routed).find((f) => f.kind === "off-body")!.at;
+    expect(distToSeg(at, a, b)).toBeLessThan(1e-9);
+    // The strip is off the material where it points...
+    expect(tapeAt(faces, tapeW, at, a, b)).toBe(false);
+    // first off-body point, found by an independent fine scan
+    let first = Infinity;
+    for (let k = 0; k <= 20_000; k++) {
+      const y = a.y + (b.y - a.y) * (k / 20_000);
+      if (!tapeAt(faces, tapeW, { x: 0, y }, a, b)) { first = y; break; }
+    }
+    expect(Number.isFinite(first)).toBe(true);
+    expect(Math.abs(at.y - first)).toBeLessThanOrEqual(tapeW * 0.5);
+    // midpoint is well clear of it, so the fallback wasn't used
+    expect(Math.abs(mid.y - first)).toBeGreaterThan(tapeW * 0.5);
+  });
+
+  it("clears the same wire once it is inset by more than half a tape width", { timeout: 20_000 }, () => {
+    const { faces, ctx, routed, tapeW } = fixture();
+    const y = -132.29 + tapeW * 0.5 + 0.4;
+    const a = { x: -20, y }, b = { x: 20, y };
+    expect(tapeOnBody(faces, tapeW, a, b)).toBe(true);
+    expect(kinds(checkWire({ pts: [a, b], net: "w" }, ctx, routed))).not.toContain("off-body");
+  });
+
+  it("reports over-led for a wire drawn across an LED's legs", { timeout: 20_000 }, () => {
+    const { ctx, routed } = fixture();
+    const pad = routed.pads[0]!;
+    const mx = (pad.pwr.x + pad.gnd.x) / 2, my = (pad.pwr.y + pad.gnd.y) / 2;
+    const dx = pad.gnd.x - pad.pwr.x, dy = pad.gnd.y - pad.pwr.y, L = Math.hypot(dx, dy);
+    const px = -dy / L, py = dx / L; // across the chip's axis, so it passes between the two legs
+    const wire: Trace2D = { pts: [{ x: mx - px * 4, y: my - py * 4 }, { x: mx + px * 4, y: my + py * 4 }], net: "w" };
+
+    const faults = checkWire(wire, ctx, routed);
+    const led = faults.find((f) => f.kind === "over-led");
+    expect(led).toBeDefined();
+    expect(led!.led).toBe(0); // named, so the canvas can point at the chip rather than at the sheet
+    expect(isBuildable(faults)).toBe(false);
+  });
+
+  it("does not charge a wire for a chip the routed copper had already spoiled", { timeout: 20_000 }, () => {
+    const { ctx, routed } = fixture();
+    const pad = routed.pads[0]!;
+    const mx = (pad.pwr.x + pad.gnd.x) / 2, my = (pad.pwr.y + pad.gnd.y) / 2;
+    const dx = pad.gnd.x - pad.pwr.x, dy = pad.gnd.y - pad.pwr.y, L = Math.hypot(dx, dy);
+    const px = -dy / L, py = dx / L;
+    const over = (n: string): Trace2D => ({
+      pts: [{ x: mx - px * 4, y: my - py * 4 }, { x: mx + px * 4, y: my + py * 4 }], net: n,
+    });
+
+    // The very same copper, already on the sheet before the author drew anything.
+    const spoiled: RoutedCircuit = { ...routed, traces: [...routed.traces, over("pwr")] };
+    expect(kinds(checkWire(over("w"), ctx, spoiled))).not.toContain("over-led");
+    // against the routed circuit, this wire spoils the chip
+    expect(kinds(checkWire(over("w"), ctx, routed))).toContain("over-led");
+  });
+
+  it("reports over-led for a wire lying alongside a chip without ever crossing its axis", { timeout: 20_000 }, () => {
+    const { ctx, routed, tapeW } = fixture();
+    // countOverLed sees centreline crossings, countUnderLed sees tape under the body, a parallel run
+    // offset under half a strip is caught only by the second
+    const pad = routed.pads[0]!;
+    const dx = pad.gnd.x - pad.pwr.x, dy = pad.gnd.y - pad.pwr.y, L = Math.hypot(dx, dy);
+    const ux = dx / L, uy = dy / L;          // along the chip's axis
+    const px = -dy / L, py = dx / L;         // across it
+    const off = 1.0;                          // less than the half tape width `overLed` clears by
+    expect(off).toBeLessThan(tapeW * 0.5);
+    const mx = (pad.pwr.x + pad.gnd.x) / 2 + px * off;
+    const my = (pad.pwr.y + pad.gnd.y) / 2 + py * off;
+    const wire: Trace2D = { pts: [{ x: mx - ux * 5, y: my - uy * 5 }, { x: mx + ux * 5, y: my + uy * 5 }], net: "w" };
+
+    const one = [pad];
+    const after = [...routed.traces, wire];
+    const clear = tapeW * 0.5, padR = clear * 1.2;
+    // The crossing reading is blind to this wire...
+    expect(countOverLed(after, one) - countOverLed(routed.traces, one)).toBe(0);
+    // ...the width-aware one is not...
+    expect(countUnderLed(after, one, clear, padR) - countUnderLed(routed.traces, one, clear, padR)).toBe(1);
+    // ...and the checker reports the chip, because it asks both.
+    const led = checkWire(wire, ctx, routed).find((f) => f.kind === "over-led");
+    expect(led).toBeDefined();
+    expect(led!.led).toBe(0);
+  });
+
+  it("reports crosses-net where a wire crosses another net's run, at a point on both runs", { timeout: 20_000 }, () => {
+    const { ctx, routed } = fixture();
+    const gnd = routed.traces.find((t) => t.net === "gnd" && t.pts.length > 3)!;
+    const a0 = gnd.pts[1]!, b0 = gnd.pts[2]!;
+    const mx = (a0.x + b0.x) / 2, my = (a0.y + b0.y) / 2;
+    const gx = b0.x - a0.x, gy = b0.y - a0.y, L = Math.hypot(gx, gy);
+    const qx = -gy / L, qy = gx / L;
+    const wire: Trace2D = { pts: [{ x: mx - qx * 6, y: my - qy * 6 }, { x: mx + qx * 6, y: my + qy * 6 }], net: "pwr" };
+
+    const faults = checkWire(wire, ctx, routed);
+    const hit = faults.find((f) => f.kind === "crosses-net" && f.net === "gnd");
+    expect(hit).toBeDefined();
+    expect(isBuildable(faults)).toBe(false);
+    // reported point is on the wire and on the run it names
+    expect(distToSeg(hit!.at, wire.pts[0]!, wire.pts[1]!)).toBeLessThan(1e-6);
+    let onGnd = Infinity;
+    for (let i = 1; i < gnd.pts.length; i++) onGnd = Math.min(onGnd, distToSeg(hit!.at, gnd.pts[i - 1]!, gnd.pts[i]!));
+    expect(onGnd).toBeLessThan(1e-6);
+    expect(segsCross(wire.pts[0]!, wire.pts[1]!, a0, b0)).toBe(true);
+  });
+
+  it("reads the same geometry as a short when unnamed and as clean on its own net", { timeout: 20_000 }, () => {
+    const { ctx, routed } = fixture();
+    const gnd = routed.traces.find((t) => t.net === "gnd" && t.pts.length > 3)!;
+    const a0 = gnd.pts[1]!, b0 = gnd.pts[2]!;
+    const mx = (a0.x + b0.x) / 2, my = (a0.y + b0.y) / 2;
+    const gx = b0.x - a0.x, gy = b0.y - a0.y, L = Math.hypot(gx, gy);
+    const qx = -gy / L, qy = gx / L;
+    const pts = [{ x: mx - qx * 6, y: my - qy * 6 }, { x: mx + qx * 6, y: my + qy * 6 }];
+
+    // same net: single-sided tape at one potential may cross itself
+    expect(kinds(checkWire({ pts, net: "gnd" }, ctx, routed))).not.toContain("crosses-net");
+    // Named for the other rail it is a short...
+    expect(kinds(checkWire({ pts, net: "pwr" }, ctx, routed))).toContain("crosses-net");
+    // unnamed shorts too: resolveWire gives it its own id as net
+    expect(kinds(checkWire({ pts, net: "wire-7" }, ctx, routed))).toContain("crosses-net");
+  });
+
+  it("reports a short where a wire runs across the battery terminal of the rail it does not own", { timeout: 20_000 }, () => {
+    const { faces, ctx, routed, tapeW } = fixture();
+    const face = faces[ctx.circuit.battery!.face]!;
+    const term = batteryTerminals(face.centroid, patternDiag(faces), face.poly, tapeW);
+    const clear = term.half + tapeW * 0.5; // the router's termClear, both must agree
+
+    // through the PWR pole, crossing no copper, so the pole is the only possible fault
+    const pts = [{ x: term.pwr.x, y: term.pwr.y - 6 }, { x: term.pwr.x, y: term.pwr.y + 6 }];
+    for (const o of routed.traces) {
+      for (let i = 1; i < o.pts.length; i++) expect(segsCross(pts[0]!, pts[1]!, o.pts[i - 1]!, o.pts[i]!)).toBe(false);
+    }
+    expect(countUnderTerminal(routed.traces, term, clear)).toBe(0);
+
+    // carrying GND, this run bridges the cell's poles
+    const shorted = checkWire({ pts, net: "gnd" }, ctx, routed);
+    const hit = shorted.find((f) => f.kind === "crosses-net" && f.net === "pwr");
+    expect(hit).toBeDefined();
+    expect(hit!.at.x).toBeCloseTo(term.pwr.x, 9);
+    expect(hit!.at.y).toBeCloseTo(term.pwr.y, 9);
+    expect(isBuildable(shorted)).toBe(false); // the one short that cannot be taped over afterwards
+    expect(countUnderTerminal([...routed.traces, { pts, net: "gnd" }], term, clear)).toBeGreaterThan(0);
+
+    // carrying PWR it lands on its own terminal
+    expect(kinds(checkWire({ pts, net: "pwr" }, ctx, routed))).not.toContain("crosses-net");
+    // unnamed it owns neither pole and shorts the cell too
+    const unnamed = checkWire({ pts, net: "wire-7" }, ctx, routed);
+    expect(unnamed.find((f) => f.kind === "crosses-net" && f.net === "pwr")).toBeDefined();
+  });
+
+  it("counts exactly the crossings its faults report", { timeout: 20_000 }, () => {
+    const { ctx, routed } = fixture();
+    const gnd = routed.traces.find((t) => t.net === "gnd" && t.pts.length > 3)!;
+    const a0 = gnd.pts[1]!, b0 = gnd.pts[2]!;
+    const mx = (a0.x + b0.x) / 2, my = (a0.y + b0.y) / 2;
+    const gx = b0.x - a0.x, gy = b0.y - a0.y, L = Math.hypot(gx, gy);
+    const qx = -gy / L, qy = gx / L;
+
+    for (const net of ["pwr", "gnd", "wire-7"]) {
+      const wire: Trace2D = { pts: [{ x: mx - qx * 6, y: my - qy * 6 }, { x: mx + qx * 6, y: my + qy * 6 }], net };
+      const delta = countNetCrossings([...routed.traces, wire]) - countNetCrossings(routed.traces);
+      // adding a run only adds crossings, so the delta is the wire's own
+      expect(delta).toBeGreaterThanOrEqual(0);
+      expect(kinds(checkWire(wire, ctx, routed)).includes("crosses-net")).toBe(delta > 0);
+    }
+  });
+
+  it("warns of fold fatigue across a mountain hinge and not across a shallow valley", { timeout: 20_000 }, () => {
+    const { gaps, ctx, routed } = fixture();
+    const mountain = gaps.find((g) => g.assignment === "M")!;
+    const valley = gaps.find((g) => g.assignment === "V")!;
+    // fixture check: the valley is shallow enough for buildCorridor to pass
+    expect(valley.dihedral == null || Math.abs(valley.dihedral) <= 170).toBe(true);
+
+    const overM = checkWire({ pts: acrossHinge(mountain, 8), net: "w" }, ctx, routed);
+    const overV = checkWire({ pts: acrossHinge(valley, 8), net: "w" }, ctx, routed);
+    expect(kinds(overM)).toContain("fold-fatigue");
+    expect(kinds(overV)).not.toContain("fold-fatigue");
+    // mountain crossing costs, but never blocks the cut
+    expect(isBuildable(overM.filter((f) => f.kind === "fold-fatigue"))).toBe(true);
+  });
+
+  it("ranks proximity to another net by distance: on top of it, near it, then clear", { timeout: 20_000 }, () => {
+    const { ctx, routed, tapeW } = fixture();
+    // GND run at y = -69.4, wire parallel at growing centreline separation
+    const at = (d: number) => kinds(checkWire({ pts: [{ x: -10, y: -69.4 + d }, { x: 10, y: -69.4 + d }], net: "pwr" }, ctx, routed));
+    // bounds in tape widths since they scale with tapeW
+    expect(at(tapeW * 0.3)).toContain("too-close");   // strips deep in each other
+    expect(at(tapeW * 0.92)).toContain("too-close");  // barely, but still sharing copper
+    expect(at(tapeW * 1.15)).toContain("unweedable"); // they clear; the backing between them tears
+    expect(at(tapeW * 1.15)).not.toContain("too-close");
+    expect(at(tapeW * 1.85)).not.toContain("unweedable");
+    expect(at(tapeW * 1.85)).not.toContain("too-close");
+    // centreline tolerances must be ordered or the warning can't fire
+    expect(tapeW).toBeLessThan(tapeW + (3.25 * 0.35));
+  });
+
+  it("calls two strips that physically overlap an error, however slightly they overlap", { timeout: 20_000 }, () => {
+    const { ctx, routed, tapeW } = fixture();
+    // strips of width w share copper when centrelines are closer than w: that is a short
+    const at = (d: number) => checkWire({ pts: [{ x: -10, y: -69.4 + d }, { x: 10, y: -69.4 + d }], net: "pwr" }, ctx, routed);
+
+    // just inside a tape width (3.15mm centres, 3.25mm strips), close enough to pin the constant itself
+    const overlapping = at(tapeW * 0.97);
+    expect(kinds(overlapping)).toContain("too-close");
+    expect(isBuildable(overlapping)).toBe(false);
+
+    // just outside: strips clear, a weeding problem the router also ships
+    const touchingClear = at(tapeW * 1.02);
+    expect(kinds(touchingClear)).not.toContain("too-close");
+    expect(isBuildable(touchingClear)).toBe(true);
+  });
+
+  it("does not call a stub running along its own rail too close to anything", { timeout: 20_000 }, () => {
+    const { ctx, routed } = fixture();
+    const gnd = routed.traces.find((t) => t.net === "gnd" && t.pts.length > 3)!;
+    // GND wire right on a GND run is fine, selfOverlapLength rises, so proximity isn't derived from it
+    const wire: Trace2D = { pts: [gnd.pts[1]!, gnd.pts[2]!], net: "gnd" };
+    const k = kinds(checkWire(wire, ctx, routed));
+    expect(k).not.toContain("too-close");
+    expect(k).not.toContain("unweedable");
+    expect(k).not.toContain("crosses-net");
+  });
+
+  it("warns of a sharp join where the wire doubles back on itself", { timeout: 20_000 }, () => {
+    const { ctx, routed } = fixture();
+    const y = -129.29;
+    const wire: Trace2D = { pts: [{ x: -20, y }, { x: 20, y }, { x: -19, y: y + 0.7 }], net: "w" };
+    const faults = checkWire(wire, ctx, routed);
+    const join = faults.find((f) => f.kind === "acute-join");
+    expect(join).toBeDefined();
+    expect(join!.at.x).toBeCloseTo(20, 6); // the vertex it turns at, not an endpoint
+    expect(isBuildable(faults)).toBe(true); // costly to weed, still buildable
+  });
+
+  it("charges an acute join made against copper already on the sheet to the end that made it", { timeout: 20_000 }, () => {
+    const { ctx, routed } = fixture();
+    // two-point wire has no interior vertex, its end on a GND vertex doubling back is an acute join
+    const gnd = routed.traces.find((t) => t.net === "gnd" && t.pts.length > 3)!;
+    const start = gnd.pts[1]!, back = gnd.pts[0]!;
+    const a = Math.atan2(back.y - start.y, back.x - start.x) + (5 * Math.PI) / 180;
+    const wire: Trace2D = { pts: [start, { x: start.x + Math.cos(a) * 4, y: start.y + Math.sin(a) * 4 }], net: "gnd" };
+
+    // only countAcuteJoins sees it: the wire has no interior vertices
+    expect(wire.pts).toHaveLength(2);
+    expect(countAcuteJoins([...routed.traces, wire])).toBeGreaterThan(countAcuteJoins(routed.traces));
+
+    const faults = checkWire(wire, ctx, routed);
+    const join = faults.find((f) => f.kind === "acute-join");
+    expect(join).toBeDefined();
+    // charged to the end that made the join
+    expect(join!.at.x).toBeCloseTo(start.x, 9);
+    expect(join!.at.y).toBeCloseTo(start.y, 9);
+    expect(isBuildable(faults)).toBe(true); // costly to weed, still buildable
+  });
+
+  it("warns of an end that reaches no copper, and stays silent when both ends land on some", { timeout: 20_000 }, () => {
+    const { ctx, routed } = fixture();
+    const loose = checkWire({ pts: [{ x: -20, y: -129.29 }, { x: 20, y: -129.29 }], net: "w" }, ctx, routed);
+    expect(loose.filter((f) => f.kind === "dangling")).toHaveLength(2);
+    expect(isBuildable(loose)).toBe(true);
+
+    const gnd = routed.traces.find((t) => t.net === "gnd" && t.pts.length > 3)!;
+    const anchored = checkWire({ pts: [gnd.pts[1]!, gnd.pts[2]!], net: "gnd" }, ctx, routed);
+    expect(kinds(anchored)).not.toContain("dangling");
+  });
+
+  /** kirigami-flap's three unopened cuts: collinear edges with different vertices. No other pattern has one */
+  function seamsIn(faces: ReturnType<typeof flatFaces>): [Vec2, Vec2][] {
+    const at = (p: Vec2): string => `${p.x.toFixed(6)},${p.y.toFixed(6)}`;
+    const byLine = new Map<string, { idx: string; seg: [Vec2, Vec2] }[]>();
+    for (const f of faces) {
+      const n = f.poly.length;
+      for (let i = 0; i < n; i++) {
+        const a = f.poly[i]!, b = f.poly[(i + 1) % n]!;
+        const ka = at(a), kb = at(b);
+        const line = ka < kb ? `${ka}|${kb}` : `${kb}|${ka}`;
+        const idx = [f.verts[i], f.verts[(i + 1) % n]].sort((x, y) => x - y).join("_");
+        byLine.set(line, [...(byLine.get(line) ?? []), { idx, seg: [a, b] }]);
+      }
+    }
+    const out: [Vec2, Vec2][] = [];
+    for (const l of byLine.values()) {
+      if (l.length > 1 && new Set(l.map((e) => e.idx)).size > 1) out.push(l[0]!.seg);
+    }
+    return out;
+  }
+
+  it("calls a wire across an unopened cut what it is, and not a wire off the edge", { timeout: 20_000 }, () => {
+    // unopened cut has material on both sides, calling it off-body sends the author to the sheet edge
+    const { ctx, routed, faces } = fixture("kirigami-flap.fkld", 1);
+    const seams = seamsIn(faces);
+    expect(seams).toHaveLength(3);
+
+    const [p, q] = seams[0]!;
+    const L = Math.hypot(q.x - p.x, q.y - p.y);
+    const nx = -(q.y - p.y) / L, ny = (q.x - p.x) / L;
+    const mid = { x: (p.x + q.x) / 2, y: (p.y + q.y) / 2 };
+    // asymmetric about the cut: firstOffBody falls back to the midpoint, so a centred chord can't tell them apart
+    const d = L * 0.1;
+    const wire = {
+      pts: [{ x: mid.x - nx * d, y: mid.y - ny * d }, { x: mid.x + nx * d * 3, y: mid.y + ny * d * 3 }],
+      net: "w",
+    };
+    const centre = { x: (wire.pts[0]!.x + wire.pts[1]!.x) / 2, y: (wire.pts[0]!.y + wire.pts[1]!.y) / 2 };
+    expect(distToSeg(centre, p, q)).toBeGreaterThan(1e-3); // the two candidate points really do differ
+
+    const faults = checkWire(wire, ctx, routed);
+    const cut = faults.filter((f) => f.kind === "spans-cut");
+    expect(cut).toHaveLength(1);
+    expect(kinds(faults)).not.toContain("off-body");
+    // bridging a hole is unbuildable
+    expect(isBuildable(faults)).toBe(false);
+    // point is on the cut, taken from the seam since firstOffBody finds material on both sides
+    expect(distToSeg(cut[0]!.at, p, q)).toBeLessThan(1e-6);
+    expect(distToSeg(cut[0]!.at, wire.pts[0]!, wire.pts[1]!)).toBeLessThan(1e-6);
+  });
+
+  it("still calls a wire that hangs off the sheet off the sheet", { timeout: 20_000 }, () => {
+    // boundary reading must still work with the cut check ahead of it
+    const { ctx, routed, faces } = fixture("kirigami-flap.fkld", 1);
+    let minX = Infinity, y = 0;
+    for (const f of faces) for (const v of f.poly) if (v.x < minX) { minX = v.x; y = v.y; }
+    const wire = { pts: [{ x: minX - 40, y }, { x: minX - 5, y }], net: "w" };
+    const faults = checkWire(wire, ctx, routed);
+    expect(kinds(faults)).toContain("off-body");
+    expect(kinds(faults)).not.toContain("spans-cut");
+    expect(isBuildable(faults)).toBe(false);
+  });
+
+  it("splits every fault kind into exactly one severity", () => {
+    // Record over the union: a new WireFaultKind without severity fails to compile
+    const severity: Record<WireFaultKind, "error" | "warning"> = {
+      "off-body": "error",
+      "spans-cut": "error",
+      "over-led": "error",
+      "crosses-net": "error",
+      "too-close": "error",
+      "unweedable": "warning",
+      "fold-fatigue": "warning",
+      "acute-join": "warning",
+      "dangling": "warning",
+    };
+    const all = Object.keys(severity) as WireFaultKind[];
+    expect([...ALL_WIRE_FAULT_KINDS].sort()).toEqual([...all].sort());
+
+    for (const kind of all) {
+      const inErrors = ERRORS.has(kind);
+      const inWarnings = WARNINGS.has(kind);
+      expect(inErrors || inWarnings).toBe(true);          // total
+      expect(inErrors && inWarnings).toBe(false);         // disjoint
+      expect(inErrors).toBe(severity[kind] === "error");  // and the right way round
+    }
+    expect(ERRORS.size + WARNINGS.size).toBe(all.length);
+  });
+
+  it("blocks a build on any error and on no warning", () => {
+    for (const kind of ALL_WIRE_FAULT_KINDS) {
+      const faults = [{ kind, at: { x: 0, y: 0 }, why: "" }];
+      expect(isBuildable(faults)).toBe(!ERRORS.has(kind));
+    }
+    expect(isBuildable([])).toBe(true);
+  });
+
+  it("reads tape width, not centrelines, over a hundred seeded segments of a real pattern", { timeout: 20_000 }, () => {
+    const { faces, tapeW } = fixture();
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const f of faces) for (const p of f.poly) {
+      x0 = Math.min(x0, p.x); y0 = Math.min(y0, p.y); x1 = Math.max(x1, p.x); y1 = Math.max(y1, p.y);
+    }
+    /** Centreline-only check that tapeOnBody replaced */
+    const centrelineOnBody = (a: Vec2, b: Vec2): boolean => {
+      const L = Math.hypot(b.x - a.x, b.y - a.y);
+      const steps = Math.max(9, Math.ceil(L / (tapeW * 0.5)));
+      for (let k = 0; k <= steps; k++) {
+        const u = k / steps;
+        if (pointInFace(faces, { x: a.x + (b.x - a.x) * u, y: a.y + (b.y - a.y) * u }) < 0) return false;
+      }
+      return true;
+    };
+
+    const rnd = mulberry32(0x5eed);
+    let strictlyStronger = 0;
+    for (let i = 0; i < 100; i++) {
+      const a = { x: x0 + rnd() * (x1 - x0), y: y0 + rnd() * (y1 - y0) };
+      const b = { x: a.x + (rnd() - 0.5) * 30, y: a.y + (rnd() - 0.5) * 30 };
+      const centre = centrelineOnBody(a, b);
+      const tape = tapeOnBody(faces, tapeW, a, b);
+      // width-aware is never more permissive
+      if (tape) expect(centre).toBe(true);
+      if (centre && !tape) strictlyStronger++;
+    }
+    // and strictly stronger on some samples
+    expect(strictlyStronger).toBeGreaterThan(0);
+  });
+});

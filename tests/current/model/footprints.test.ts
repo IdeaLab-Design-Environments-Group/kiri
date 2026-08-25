@@ -18,7 +18,8 @@ import {
   padSize,
   terminals,
 } from "../../../src/model/footprint.js";
-import { LED, placement, RESISTOR, SPDT } from "../../../src/model/parts.js";
+import { LED, netPlacement, placement, RESISTOR, SPDT } from "../../../src/model/parts.js";
+import { footprintById } from "../../../src/model/library.js";
 
 /** Whole FabLib, both halves of the split. */
 const ALL = [...COMPONENTS, ...REST_COMPONENTS];
@@ -26,9 +27,9 @@ const ALL = [...COMPONENTS, ...REST_COMPONENTS];
 /** Part library read from KiCad footprints by ocaml/kicad.ml, checks units, axis and terminals */
 describe("model/footprints", () => {
   it("gives every part pads with an outline, numbered from one", () => {
-    expect(ALL.length).toBe(159);
+    expect(ALL.length).toBe(129);
     for (const c of ALL) {
-      // a part may lack terminals (MountingHole_M3) but must have pads, or the scan failed
+      // every part needs pads or the scan failed, a part without terminals is still tolerated
       expect(Object.keys(c.footprint).length, `${c.id} has no pads`).toBeGreaterThan(0);
       const t = terminals(c.footprint);
       // Pad numbers are the part's own, so they start at 1 and do not repeat.
@@ -117,7 +118,7 @@ describe("model/footprints", () => {
 });
 
 
-/** footprints/fab/ scan: no file missed, no id collision, names and notes match (all 159). */
+/** footprints/fab/ scan: no file missed, no id collision, names and notes match the files. */
 describe("model/footprints — the scan", () => {
   const FAB = new URL("../../../footprints/fab/", import.meta.url);
   const GENERATED = [
@@ -184,9 +185,9 @@ describe("model/footprints — the scan", () => {
   it("emits exactly one part per footprint file, and nothing for what is not a footprint", () => {
     // the vendored directory holds the FabLib LICENSE, which the scan must skip
     expect(readdirSync(FAB)).toContain("LICENSE");
-    expect(files.length).toBe(159);
+    expect(files.length).toBe(129);
 
-    // bijection between files and parts, since a duplicate plus a missing file keeps the count
+    // bijection between files and parts, since one missing plus one doubled keeps the count
     const byFile = new Map<string, string[]>();
     for (const c of ALL) {
       const file = provenance.get(c.id);
@@ -267,8 +268,28 @@ describe("model/footprints — the scan", () => {
     }
   });
 
+  it("offers the whole library once the circuit has nets, not just the parts a rail can take", () => {
+    // placement() is for rails through a part (max three terminals), netPlacement() needs only a pad to wire
+    const inSeries = ALL.filter((c) => placement(c.footprint).placeable);
+    const withNets = ALL.filter((c) => netPlacement(c.footprint).placeable);
+    expect(inSeries.length).toBe(37);
+    expect(withNets.length).toBe(129);
+    // netPlacement must accept everything placement() does
+    for (const c of inSeries) expect(netPlacement(c.footprint).placeable, c.id).toBe(true);
+    // every accepted part must resolve, or the palette offers what nothing can wire
+    for (const c of withNets) expect(footprintById(c.id), c.id).toBeDefined();
+  });
+
+  it("refuses a part with nothing to wire, even with nets", () => {
+    // one terminal is enough (a test point on a net), zero is not
+    expect(netPlacement({}).placeable).toBe(false);
+    const one = Object.fromEntries([Object.entries(R_1206)[0]!]);
+    expect(netPlacement(one).placeable).toBe(true);
+    expect(placement(one).placeable).toBe(false); // and the series test still refuses it
+  });
+
   it("puts a part in the eagerly-loaded half exactly when a rail can take it", () => {
-    // the eager/lazy split duplicates placement()'s decision, so both are checked, drift costs bytes only
+    // library.ts imports both halves, so this only checks the generator's split rule against placement()
     for (const c of ALL) {
       const eager = COMPONENTS.some((x) => x.id === c.id);
       expect(eager, `${c.id}: ${JSON.stringify(placement(c.footprint))}`).toBe(
@@ -276,9 +297,9 @@ describe("model/footprints — the scan", () => {
       );
     }
     // the two halves are disjoint and cover the library
-    expect(COMPONENTS.length + REST_COMPONENTS.length).toBe(159);
-    expect(new Set(ALL.map((c) => c.id)).size).toBe(159);
-    // most of the library is in the lazy half
+    expect(COMPONENTS.length + REST_COMPONENTS.length).toBe(129);
+    expect(new Set(ALL.map((c) => c.id)).size).toBe(129);
+    // most of the library is in the half a rail cannot take
     expect(REST_COMPONENTS.length).toBeGreaterThan(COMPONENTS.length);
   });
 });

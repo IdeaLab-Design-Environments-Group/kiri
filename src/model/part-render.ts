@@ -63,6 +63,8 @@ interface Lead {
   b: Vec2;
   width: number;
   name?: string;
+  /** Footprint x runs across the rail and y along it, see padRing */
+  swap?: boolean;
 }
 
 /** A lead's rectangle as a frame: centre and its two axes */
@@ -110,8 +112,13 @@ function padRing(fp: Footprint, l: Lead, f: Frame, rim: number): Vec2[] {
   const bw = maxX - minX, bh = maxY - minY;
   if (!(bw > 1e-9) || !(bh > 1e-9)) return rectRing(f, rim);
   const cx = (minX + maxX) / 2, cy = (minY + maxY) / 2;
-  const kl = (f.len - 2 * rim) / bh, kw = (f.wid - 2 * rim) / bw;
-  return pts.map((q) => at(f, (q.y - cy) * kl, (q.x - cx) * kw));
+  // swap marks pads a quarter turn round, which the lead rectangle can't tell
+  const [along, across] = l.swap ? [bh, bw] : [bw, bh];
+  const kl = (f.len - 2 * rim) / across, kw = (f.wid - 2 * rim) / along;
+  // swap picks the coordinates as well as the scale, or pads get stretched
+  return l.swap
+    ? pts.map((q) => at(f, (q.x - cx) * kl, (q.y - cy) * kw))
+    : pts.map((q) => at(f, (q.y - cy) * kl, (q.x - cx) * kw));
 }
 
 function ringPath(ring: Vec2[]): string {

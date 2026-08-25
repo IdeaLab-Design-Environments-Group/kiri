@@ -10,15 +10,16 @@ export interface AnchorPoint {
 
 /** A flat electronics piece as anchored triangles at its cut width, for the folded view */
 export interface AnchoredMesh {
-  /** Kind, so the view colours it like the 2D layout */
-  kind: "pwr" | "gnd" | "led-pwr" | "led-gnd" | "led-body" | "batt-pwr" | "batt-gnd" | "mark";
+  /** Kind for colouring. Fixed names are pieces drawn here, anything else is a net id. */
+  kind: "pwr" | "gnd" | "led-pwr" | "led-gnd" | "led-body" | "batt-pwr" | "batt-gnd" | "mark" | (string & {});
   /** Corners in threes: one triangle per three entries. */
   tris: AnchorPoint[];
 }
 
 /** One trace, with every point expressed against the mesh instead of the flat plane. */
 export interface AnchoredTrace {
-  net: "pwr" | "gnd";
+  /** Net id, see Trace2D.net. "pwr"/"gnd" for the two-rail bus. */
+  net: string;
   points: { tri: [number, number, number]; bary: [number, number, number] }[];
 }
 
@@ -48,7 +49,7 @@ export function anchorOverlay(
   const out: AnchoredMesh[] = [];
 
   for (const t of traces) {
-    const tris = ribbon(t.pts, tapeW, faces);
+    const tris = ribbon(t.pts, t.width ?? tapeW, faces);
     if (tris.length) out.push({ kind: t.net, tris });
   }
 

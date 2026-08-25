@@ -97,8 +97,8 @@ describe("model/part-routing", () => {
     expect(fit.rows).toBe(2);
     expect(fit.gap).toBe(SWITCH_GAP_MM);
     expect(fit.gap).toBe(SWITCH_ROW_MM + SWITCH_NECK_MM);
-    // switch terminals run past the break, so it reserves a pad beyond the half-gap
-    expect(fit.before).toBe(SWITCH_GAP_MM / 2 + SPDT.pad.w);
+    // switch reserves a pad beyond the half-gap, measured along the rail, so pad.h
+    expect(fit.before).toBe(SWITCH_GAP_MM / 2 + SPDT.pad.h);
     expect(fit.after).toBe(fit.before);
   });
 
@@ -129,11 +129,22 @@ describe("model/part-routing", () => {
     expect(fit.rows).toBe(2);
     // Six millimetres between the rows, plus the neck the pitch and pad ask for.
     expect(fit.gap).toBeGreaterThan(6);
-    // one 1mm pad beyond the half-gap
-    expect(fit.before).toBeCloseTo(fit.gap / 2 + 1, 12);
+    // reserve uses the pad's along-rail extent, 2mm here since the part seats turned
+    expect(fit.before).toBeCloseTo(fit.gap / 2 + 2, 12);
     expect(fit.after).toBe(fit.before);
     // One row of the same pads is the in-line case instead: no rows to step across.
     expect(partFit({ "1": rect(1, 2, -2, 0, 1), "2": rect(1, 2, 2, 0, 2) }).rows).toBe(1);
+  });
+
+  it("measures a part's gap along the part's own axis, not along x", () => {
+    // pads running down y must still give a positive gap: two 1mm pads 5mm apart leave 4mm
+    const downY: Footprint = { "1": rect(2, 1, 0, -2.5, 1), "2": rect(2, 1, 0, 2.5, 2) };
+    const fit = partFit(downY);
+    expect(fit.rows).toBe(1);
+    expect(fit.gap).toBeCloseTo(4, GRID_DP);
+    // same part turned a quarter gives the same gap
+    const acrossX: Footprint = { "1": rect(1, 2, -2.5, 0, 1), "2": rect(1, 2, 2.5, 0, 2) };
+    expect(partFit(acrossX).gap).toBeCloseTo(fit.gap, 12);
   });
 
   it("places a 1206 resistor from the library exactly as the resistor tool does", () => {
@@ -150,6 +161,35 @@ describe("model/part-routing", () => {
     expect(viaLibrary.parts[0]!.a).toEqual(viaTool.resistors[0]!.a);
     expect(viaLibrary.parts[0]!.b).toEqual(viaTool.resistors[0]!.b);
     expect(viaLibrary.parts[0]!.net).toBe(viaTool.resistors[0]!.net);
+  });
+
+  it("cuts no copper for a free part, and leaves the plan as if it were not there", () => {
+    // free parts do not break the rail
+    const { faces, gaps, base, mid } = fixture();
+    const seated = planRoutes(faces, gaps, { ...base, parts: [{ component: "R_1206", x: mid.x, y: mid.y }] });
+    const free = planRoutes(faces, gaps, {
+      ...base,
+      parts: [{ component: "R_1206", x: mid.x, y: mid.y, free: true }],
+    });
+    // only the free flag differs: rail whole vs broken
+    expect(free.traces).toEqual(planRoutes(faces, gaps, base).traces);
+    expect(free.traces).not.toEqual(seated.traces);
+    expect(free.parts).toHaveLength(0);
+  });
+
+  it("counts a free part in the author's list when it numbers the parts it did seat", () => {
+    // PartPlacement.source indexes circuit.parts, so free parts must not shift the numbering
+    const { faces, gaps, base, mid } = fixture();
+    const r = planRoutes(faces, gaps, {
+      ...base,
+      parts: [
+        { component: "C_1206", x: mid.x, y: mid.y, free: true }, // index 0, seated for nothing
+        { component: "R_1206", x: mid.x, y: mid.y },             // index 1, the one that gets a break
+      ],
+    });
+    expect(r.parts).toHaveLength(1);
+    expect(r.parts[0]!.source).toBe(1);
+    expect(r.parts[0]!.component).toBe("R_1206");
   });
 
   it("places an SPDT from the library exactly as the switch tool does, lands and all", () => {
@@ -226,24 +266,25 @@ describe("model/part-routing", () => {
   });
 
   it("routes a circuit with no parts exactly as it did before parts existed", () => {
-    // recorded run counts and copper per example, with no parts these must not move
+    // recorded run counts and copper with no parts, re-recorded once when LEDs got real footprints
+    // akde-square-pyramid now refuses its LEDs, its hinges are too short for 3.40mm legs
     const before: [string, number, number, number][] = [
-      ["akde-decagon-pyramid", 1, 2, 68.11195868628627],
-      ["akde-decagon-pyramid", 3, 3, 372.6076617278911],
-      ["akde-hex", 1, 2, 96.29369589946293],
-      ["akde-hex", 3, 3, 322.9897264838064],
-      ["akde-square-pyramid", 1, 2, 36.874058422683746],
-      ["akde-square-pyramid", 3, 4, 142.67336194263746],
+      ["akde-decagon-pyramid", 1, 2, 118.65060300341332],
+      ["akde-decagon-pyramid", 3, 6, 423.09782939693173],
+      ["akde-hex", 1, 2, 104.77435715972814],
+      ["akde-hex", 3, 5, 378.9178899950901],
+      ["akde-square-pyramid", 1, 0, 0],
+      ["akde-square-pyramid", 3, 2, 53.11895205965313],
       ["bistable-star-tiling", 1, 0, 0],
       ["bistable-star-tiling", 3, 0, 0],
-      ["church", 1, 2, 0.465791970607236],
-      ["church", 3, 4, 8.739131867153544],
-      ["house", 1, 2, 0.6968144071905864],
-      ["house", 3, 3, 3.9713582398958804],
-      ["kirigami-flap", 1, 2, 68.17575053727609],
-      ["kirigami-flap", 3, 2, 68.17575053727609],
-      ["puffin", 1, 2, 12.93370909112397],
-      ["puffin", 3, 3, 95.58639962767194],
+      ["church", 1, 2, 0.8272180434935242],
+      ["church", 3, 6, 9.859213200678369],
+      ["house", 1, 2, 1.071943083675749],
+      ["house", 3, 6, 5.391382774563586],
+      ["kirigami-flap", 1, 2, 68.30122499128879],
+      ["kirigami-flap", 3, 2, 68.30122499128879],
+      ["puffin", 1, 2, 17.60583155015367],
+      ["puffin", 3, 5, 99.68414715034869],
     ];
     for (const [name, leds, runs, copper] of before) {
       const fold = JSON.parse(readFileSync(`${EXAMPLES}${name}.fkld`, "utf8"));
