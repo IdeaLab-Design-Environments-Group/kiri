@@ -1,5 +1,5 @@
 /** Draws a placed part like a PCB layout tool: pads, mask and pad names, in sheet mm. Paints only. */
-import { padNamed, padPoints, type Footprint, type Vec2 } from "./footprint.js";
+import { carriesCopper, padNamed, padPoints, type Footprint, type Vec2 } from "./footprint.js";
 import type { ResistorShape } from "./copper-svg-export.js";
 
 /** PCB layer colours for parts. Net, cut and score colours live elsewhere. */
@@ -16,6 +16,22 @@ export const PCB_COLOURS = {
   origin: "#8b1a1a",
 } as const;
 
+/** svg-pcb's layer palette made opaque, since kiri draws on a light sheet */
+export const SVGPCB_COLOURS = {
+  ...PCB_COLOURS,
+  /** B.Cu, back copper. Unused until there is a mirrored view. */
+  backCopper: "#ff4c00",
+  /** B.Mask, back mask opening */
+  backMask: "#ff814b",
+  /** outline, board substrate. Unused while the sheet stays cloth. */
+  outline: "#002d00",
+  /** A drilled hole: the sheet showing through, punched over the copper. */
+  drill: "#ffffff",
+} as const;
+
+/** Which treatment partLayers paints in, see SVGPCB_COLOURS */
+export type PartStyle = "kiri" | "svgpcb";
+
 /** How much of a pad's short side is left showing as bare copper around the mask opening. */
 const RIM = 0.16;
 
@@ -25,8 +41,14 @@ const MASK_LINE = 0.1;
 /** Designator size in sheet mm, same for every part */
 const DESIGNATOR_MM = 1.5;
 
-/** Smallest label worth emitting, in rendered mm. Smaller ones are dropped. */
-const MIN_TEXT_MM = 0.62;
+/** Smallest label worth emitting per style, rendered mm. svgpcb's is lower so its fixed-size labels show. */
+const MIN_TEXT_MM: Record<PartStyle, number> = { kiri: 0.62, svgpcb: 0.4 };
+
+/** svg-pcb pad label size in sheet mm (0.02 in), fixed regardless of pad size */
+const PAD_LABEL_MM = 0.508;
+
+/** svg-pcb's own designator size: `componentLabelSize: 0.025` inches. */
+const DESIGNATOR_SVGPCB_MM = 0.635;
 
 /** Roughly how wide one character is, as a fraction of the font size, in a sans face. */
 const CHAR_W = 0.62;
@@ -112,7 +134,8 @@ function padRing(fp: Footprint, l: Lead, f: Frame, rim: number): Vec2[] {
   const bw = maxX - minX, bh = maxY - minY;
   if (!(bw > 1e-9) || !(bh > 1e-9)) return rectRing(f, rim);
   const cx = (minX + maxX) / 2, cy = (minY + maxY) / 2;
-  // swap marks pads a quarter turn round, which the lead rectangle can't tell
+  // swap marks pads a quarter turn round, which the lead rectangle can't tell.
+  // swap is per footprint, but padRing scales to each pad's own size so it holds. Measure before changing.
   const [along, across] = l.swap ? [bh, bw] : [bw, bh];
   const kl = (f.len - 2 * rim) / across, kw = (f.wid - 2 * rim) / along;
   // swap picks the coordinates as well as the scale, or pads get stretched
@@ -126,8 +149,10 @@ function ringPath(ring: Vec2[]): string {
 }
 
 /** Upright label, or null if too small to read. scale is rendered units per sheet mm. */
-function label(text: string, c: Vec2, size: number, colour: string, scale: number): string | null {
-  if (!text || !(size > 0) || !(size * scale >= MIN_TEXT_MM)) return null;
+function label(
+  text: string, c: Vec2, size: number, colour: string, scale: number, floor: number,
+): string | null {
+  if (!text || !(size > 0) || !(size * scale >= floor)) return null;
   return (
     `<text x="${fmt(c.x)}" y="${fmt(c.y)}" fill="${colour}" font-family="sans-serif" ` +
     `font-size="${fmt(size)}" text-anchor="middle" dominant-baseline="central">${esc(text)}</text>`
@@ -141,23 +166,46 @@ function extent(ring: Vec2[]): { c: Vec2; w: number; h: number } {
   return { c: { x: (x0 + x1) / 2, y: (y0 + y1) / 2 }, w: x1 - x0, h: y1 - y0 };
 }
 
-/** One placed part as SVG in paint order. labels: false drops pad names, scale only culls text. */
-export function partSvg(
+/**
+ * One part's SVG elements bucketed by layer, so the editor can paint each layer across all parts.
+ * style "kiri" outlines pads (cut files), "svgpcb" draws flat gold pads and fixed-size labels.
+ */
+export interface PartLayers {
+  /** F.Cu, pad copper */
+  copper: string[];
+  /** F.Mask, mask opening */
+  mask: string[];
+  /** The drilled holes, punched over the copper. */
+  drills: string[];
+  /** padLabels, pin names on the pads */
+  padLabels: string[];
+  /** componentLabels, designator beside the part */
+  componentLabels: string[];
+  /** Origin dot. svg-pcb uses it as a drag handle. */
+  origin: string[];
+}
+
+export function partLayers(
   fp: Footprint,
   shape: ResistorShape,
   designator: string,
-  opts?: { labels?: boolean; scale?: number },
-): string[] {
+  opts?: { labels?: boolean; scale?: number; style?: PartStyle },
+): PartLayers {
   const scale = opts?.scale ?? 1;
   const labels = opts?.labels !== false;
-  const out: string[] = [];
+  const style = opts?.style ?? "kiri";
+  const flat = style === "svgpcb";
+  const floor = MIN_TEXT_MM[style];
+  const out: PartLayers = {
+    copper: [], mask: [], drills: [], padLabels: [], componentLabels: [], origin: [],
+  };
   const rings: { copper: Vec2[]; mask: Vec2[]; f: Frame; name?: string }[] = [];
 
   for (const l of shape.leads as Lead[]) {
     const f = frameOf(l);
     if (!f) continue;
-    // mask is the same outline inset by an even rim, so the copper shows as an edge
-    const rim = RIM * Math.min(f.len, f.wid);
+    // kiri insets the mask so a copper edge shows. svg-pcb draws the same polygon on both layers.
+    const rim = flat ? 0 : RIM * Math.min(f.len, f.wid);
     rings.push({
       copper: padRing(fp, l, f, 0), mask: padRing(fp, l, f, rim), f,
       ...(l.name ? { name: l.name } : {}),
@@ -166,20 +214,28 @@ export function partSvg(
 
   // 1. copper with the mask opening over it
   for (const { copper, f } of rings) {
-    out.push(
-      `<path d="${ringPath(copper)}" fill="${PCB_COLOURS.copper}" stroke="${PCB_COLOURS.mask}" ` +
-        `stroke-width="${fmt(MASK_LINE * Math.min(f.len, f.wid))}" stroke-linejoin="round" />`,
+    out.copper.push(
+      flat
+        ? `<path d="${ringPath(copper)}" fill="${SVGPCB_COLOURS.copper}" />`
+        : `<path d="${ringPath(copper)}" fill="${PCB_COLOURS.copper}" stroke="${PCB_COLOURS.mask}" ` +
+            `stroke-width="${fmt(MASK_LINE * Math.min(f.len, f.wid))}" stroke-linejoin="round" />`,
     );
   }
   for (const { mask } of rings) {
-    out.push(`<path d="${ringPath(mask)}" fill="${PCB_COLOURS.mask}" />`);
+    out.mask.push(`<path d="${ringPath(mask)}" fill="${PCB_COLOURS.mask}" />`);
   }
 
-  // 2. mounting holes as rings, drawn only, never cut
+  // 2. mounting holes, drawn only. kiri rings them, svg-pcb fills them white.
   for (const h of shape.holes ?? []) {
+    if (flat) {
+      out.drills.push(
+        `<circle cx="${fmt(h.c.x)}" cy="${fmt(h.c.y)}" r="${fmt(h.r)}" fill="${SVGPCB_COLOURS.drill}" />`,
+      );
+      continue;
+    }
     const r = h.r * 1.25;
     const w = h.r * 0.55;
-    out.push(
+    out.drills.push(
       `<circle cx="${fmt(h.c.x)}" cy="${fmt(h.c.y)}" r="${fmt(r)}" fill="none" ` +
         `stroke="${PCB_COLOURS.copper}" stroke-width="${fmt(w)}" />`,
       `<circle cx="${fmt(h.c.x)}" cy="${fmt(h.c.y)}" r="${fmt(r)}" fill="none" ` +
@@ -187,18 +243,21 @@ export function partSvg(
     );
   }
 
-  // 3. pad names, sized to fit each pad
+  // 3. pad names. svg-pcb uses a fixed 0.02in size and skips pads with no copper.
   if (labels) {
     for (const { mask, name } of rings) {
       const box = extent(mask);
       if (!name) continue;
+      if (flat && !padOnCopper(fp, name)) continue;
       const fit = (box.w * 0.86) / Math.max(1, name.length * CHAR_W);
-      const t = label(name, box.c, Math.min(box.h * 0.7, fit), PCB_COLOURS.padLabel, scale);
-      if (t) out.push(t);
+      const size = flat ? PAD_LABEL_MM : Math.min(box.h * 0.7, fit);
+      const t = label(name, box.c, size, PCB_COLOURS.padLabel, scale, floor);
+      if (t) out.padLabels.push(t);
     }
   }
 
-  // 4. designator and origin dot. One designator size for every part in a drawing.
+  // 4. designator and origin dot. Size from svg-pcb, placed beside the part so it stays off the pads.
+  const size = flat ? DESIGNATOR_SVGPCB_MM : DESIGNATOR_MM;
   const b = shape.body;
   const rad = (b.angle * Math.PI) / 180;
   const axes: Vec2[] = [
@@ -217,13 +276,33 @@ export function partSvg(
   };
   const beside = axes.map((u) => ({ u, r: Math.max(reachOf(u), Math.min(b.w, b.h) / 2) }))
     .reduce((best, a) => (a.r < best.r ? a : best));
-  const off = beside.r + DESIGNATOR_MM * 0.9;
+  const off = beside.r + size * 0.9;
   const c = { x: b.cx + beside.u.x * off, y: b.cy + beside.u.y * off };
-  const t = label(designator, c, DESIGNATOR_MM, PCB_COLOURS.componentLabel, scale);
-  if (t) out.push(t);
-  out.push(
+  const t = label(designator, c, size, PCB_COLOURS.componentLabel, scale, floor);
+  if (t) out.componentLabels.push(t);
+  out.origin.push(
     `<circle cx="${fmt(b.cx)}" cy="${fmt(b.cy)}" r="${fmt(Math.max(0.12, Math.min(b.w, b.h) * 0.08))}" ` +
       `fill="${PCB_COLOURS.origin}" />`,
   );
   return out;
+}
+
+/** Whether the named pad is on copper, svg-pcb's test for labelling it. Unknown pad means no. */
+function padOnCopper(fp: Footprint, name: string): boolean {
+  try {
+    return carriesCopper(padNamed(fp, name));
+  } catch {
+    return false;
+  }
+}
+
+/** One part as flat SVG in paint order, for the cut files which have no layer groups */
+export function partSvg(
+  fp: Footprint,
+  shape: ResistorShape,
+  designator: string,
+  opts?: { labels?: boolean; scale?: number; style?: PartStyle },
+): string[] {
+  const l = partLayers(fp, shape, designator, opts);
+  return [...l.copper, ...l.mask, ...l.drills, ...l.padLabels, ...l.componentLabels, ...l.origin];
 }

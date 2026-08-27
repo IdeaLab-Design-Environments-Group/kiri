@@ -4,6 +4,8 @@ import type { FoldNet, FoldScene, FoldSolver, SimMaterial } from "../sim/index.j
 import { kineticDamp, removeRigidBodyMotion } from "../sim/index.js";
 import { DEFAULT_MAX_SUBDIV, MAX_TILE_GAP, MIN_TILE_GAP, TILE_INSET_FRAC } from "../model/tile-subdiv.js";
 import type { AnchoredMesh } from "../model/trace-anchor.js";
+import { GND_COLOUR, PWR_COLOUR } from "../model/net-palette.js";
+import { SVGPCB_COLOURS } from "../model/part-render.js";
 import type { SimView } from "./sim-view.js";
 
 /**
@@ -41,15 +43,21 @@ const MAX_SETTLE_FRAMES = 240;
 /** Colour for declared net ids missing from the table, which would otherwise draw white like mark */
 const NET_COLOUR = 0x4a8fd8;
 
-/** Same colours as the 2D layout */
+/** "#rrggbb" to 0xrrggbb for the palette tables. Six-digit hex only */
+const hexColour = (css: string): number => Number.parseInt(css.slice(1), 16);
+
+/**
+ * 2D layout colours read from its palettes: rails from net-palette.ts, parts from SVGPCB_COLOURS.
+ * All pads take mask (svgpcb style shows mask over copper). led-body uses copper, under the pads.
+ */
 const OVERLAY_COLOURS: Record<AnchoredMesh["kind"], number> = {
-  pwr: 0xff0000,
-  gnd: 0x222222,
-  "led-pwr": 0xee3b30,
-  "led-gnd": 0x2b2f36,
-  "led-body": 0xd8b24a,
-  "batt-pwr": 0xee3b30,
-  "batt-gnd": 0x2b2f36,
+  pwr: hexColour(PWR_COLOUR),
+  gnd: hexColour(GND_COLOUR),
+  "led-pwr": hexColour(SVGPCB_COLOURS.mask),
+  "led-gnd": hexColour(SVGPCB_COLOURS.mask),
+  "led-body": hexColour(SVGPCB_COLOURS.copper),
+  "batt-pwr": hexColour(SVGPCB_COLOURS.mask),
+  "batt-gnd": hexColour(SVGPCB_COLOURS.mask),
   mark: 0xffffff,
 };
 
