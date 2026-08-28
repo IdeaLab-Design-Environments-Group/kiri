@@ -67,6 +67,10 @@ import { placement } from "../model/parts.js";
 import { type Footprint, terminals } from "../model/footprint.js";
 import type { Component } from "../model/footprint.js";
 import { R_1206, SW_SPDT } from "../model/library.js";
+import {
+  defaultElectronicsDesign,
+  type ElectronicsDesignAdapter,
+} from "../model/electronics-design.js";
 import { footprintById } from "../model/library.js";
 import {
   BLOCKED,
@@ -272,7 +276,10 @@ export class ElectronicsModal {
 
   private editHandler: (circuit: Circuit) => void = () => {};
 
-  constructor() {
+  constructor(
+    /** Routing, tape and cutter file work, injected so tests skip real routing */
+    private readonly design: ElectronicsDesignAdapter = defaultElectronicsDesign,
+  ) {
     this.trigger = document.createElement("button");
     this.trigger.type = "button";
     this.trigger.className = "sim-trigger";
@@ -1546,9 +1553,11 @@ export class ElectronicsModal {
       this.statusEl.textContent = "Nothing to export — place a battery and at least one LED, or draw a wire";
       return;
     }
-    const out = buildCopperSvgExport(
-      this.fold, traces, this.tapeW(), "kiri", this.routed.pads, this.mirror, this.sheetMm, this.routed.resistors, this.routed.switches, this.routedParts(),
-    );
+    const out = this.design.strips({
+      fold: this.fold, traces, tapeW: this.tapeW(), baseName: "kiri", pads: this.routed.pads,
+      mirror: this.mirror, sheetMm: this.sheetMm, resistors: this.routed.resistors,
+      switches: this.routed.switches, parts: this.routedParts(),
+    });
     this.download(out.filename, out.svg);
     const { pwr, gnd } = out.counts;
     const w = Math.round(out.widthMm * 100) / 100;
@@ -1856,7 +1865,9 @@ export class ElectronicsModal {
   /** Plan regardless of mode. Used by new pattern, Clear all and the Route button */
   private forceReplan(): void {
     this.routed = this.fold
-      ? planRoutes(this.faces, this.gaps, this.circuit, this.sheetMm, this.sheetSpec)
+      ? this.design.route({
+          faces: this.faces, gaps: this.gaps, circuit: this.circuit, sheetMm: this.sheetMm, sheet: this.sheetSpec,
+        })
       : EMPTY_ROUTE;
     this.stale = false;
   }
@@ -2138,11 +2149,12 @@ export class ElectronicsModal {
   /** Carrier frame and tabs from the export itself, preview world coords are the export's sheet coords */
   private carrierParts(): string[] {
     if (!this.fold) return [];
-    const out = buildCopperCarrierExport(
+    const out = this.design.carrier({
       // same traces as the carrier file, drawn wires included
-      this.fold, this.allTraces(), this.tapeW(), "kiri", this.keepOff(), this.mirror, this.sheetMm,
-      this.routed.pads, this.routed.resistors, this.routed.switches, this.routedParts(),
-    );
+      fold: this.fold, traces: this.allTraces(), tapeW: this.tapeW(), baseName: "kiri",
+      keepOff: this.keepOff(), mirror: this.mirror, sheetMm: this.sheetMm, pads: this.routed.pads,
+      resistors: this.routed.resistors, switches: this.routed.switches, parts: this.routedParts(),
+    });
     const ring = (r: { x0: number; y0: number; x1: number; y1: number }): string => {
       const c = [
         { x: r.x0, y: r.y0 }, { x: r.x1, y: r.y0 }, { x: r.x1, y: r.y1 }, { x: r.x0, y: r.y1 },
@@ -2185,10 +2197,11 @@ export class ElectronicsModal {
       return;
     }
     // carrier takes every trace whatever its net, unlike the strips file
-    const out = buildCopperCarrierExport(
-      this.fold, traces, this.tapeW(), "kiri", this.keepOff(), this.mirror, this.sheetMm,
-      this.routed.pads, this.routed.resistors, this.routed.switches, this.routedParts(),
-    );
+    const out = this.design.carrier({
+      fold: this.fold, traces, tapeW: this.tapeW(), baseName: "kiri", keepOff: this.keepOff(),
+      mirror: this.mirror, sheetMm: this.sheetMm, pads: this.routed.pads,
+      resistors: this.routed.resistors, switches: this.routed.switches, parts: this.routedParts(),
+    });
     this.download(out.filename, out.svg);
     const w = Math.round(out.widthMm * 100) / 100;
     let msg =
@@ -2236,17 +2249,19 @@ export class ElectronicsModal {
   /** Battery terminals, shared with the router so copper lands on the drawn squares */
   private defaultTerminals(c: Vec2, poly?: Vec2[]): Terminals {
     // must use the router's tape width, since terminal spacing derives from it
-    return batteryTerminals(c, this.diag(), poly, this.tapeW());
+    return this.design.batteryTerminals({ centre: c, diag: this.diag(), poly, tapeW: this.tapeW() });
   }
 
   /** Tape width, shared with the router so drawn strips match planned clearances */
   private tapeW(): number {
-    return tapeWidthFor(this.faces, this.sheetMm, this.sheetSpec, this.circuit);
+    const { faces, sheetMm, sheetSpec: sheet, circuit } = this;
+    return this.design.tapeWidth({ faces, sheetMm, sheet, circuit });
   }
 
   /** Tape width in mm. tapeW() / tapeMm() is this pattern's scale, TAPE_MM may be the wrong roll */
   private tapeMm(): number {
-    return tapeMmFor(this.faces, this.sheetMm, this.sheetSpec, this.circuit);
+    const { faces, sheetMm, sheetSpec: sheet, circuit } = this;
+    return this.design.tapeMm({ faces, sheetMm, sheet, circuit });
   }
 
   private diag(): number {
