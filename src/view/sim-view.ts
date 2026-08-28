@@ -11,6 +11,8 @@ export interface SimView {
   /** Copper pinned to the mesh, see trace-anchor */
   setOverlay(meshes: AnchoredMesh[]): void;
   setOverlayVisible(visible: boolean): void;
+  /** Fold status on change: mean tensile strain (0.01 = 1%), and held while the guide holds */
+  setStatusListener(fn: (s: { stretch: number; held: boolean }) => void): void;
   warmToTarget(): void;
   start(): void;
   stop(): void;

@@ -21,6 +21,11 @@ export const ORIGAMI_PARAMS: SolverParams = {
   kFace: 0.2,
   zeta: 0.85,
   beamDampingScale: 0.5,
+  // Soft guide toward the declared form. Below the axial bars (≈40–100) so bars and creases
+  // decide the shape, but enough to pick the right fold branch. Released once the fold lands.
+  kGoal: 4,
+  // seam springs (glued tab, taped edge), same order as the axial bars
+  kSeam: 20,
 };
 
 /**
@@ -179,7 +184,13 @@ function assembleModel(work: WorkFold, creaseParams: CreaseParams[], params: Sol
     n1: new Int32Array(nBeams),
     rest: new Float32Array(nBeams),
     k: new Float32Array(nBeams),
+    // 1 = bar on a free edge (boundary or cut lip), carries no compression (see forces.ts)
+    free: new Uint8Array(nBeams),
   };
+  for (let i = 0; i < ev.length; i++) {
+    const a = work.edges_assignment[i];
+    beams.free[i] = a === "B" || a === "C" || a === undefined ? 1 : 0;
+  }
   for (let i = 0; i < ev.length; i++) {
     beams.n0[i] = ev[i][0];
     beams.n1[i] = ev[i][1];
@@ -295,11 +306,13 @@ function beamStrainAt(model: BarHingeModel): number {
   return sum / Math.max(1, model.beams.count);
 }
 
-/**
- * Drive declared foldedForm + fkld:vertices_driven nodes to their goal, else fold free by crease
- * targets. Goal is aligned by centroid, targets come from the goal only where it is isometric.
- */
-function applyDeclaredGoal(fold: FoldFile, work: WorkFold, model: BarHingeModel): boolean {
+/** A declared folded form sets crease targets and a fading guide spring, printed mode hard-pins */
+function applyDeclaredGoal(
+  fold: FoldFile,
+  work: WorkFold,
+  model: BarHingeModel,
+  softGuide: boolean,
+): boolean {
   const f = fold as {
     file_frames?: Array<{ frame_classes?: string[]; vertices_coords?: number[][] }>;
     "fkld:vertices_driven"?: number[];
@@ -340,8 +353,16 @@ function applyDeclaredGoal(fold: FoldFile, work: WorkFold, model: BarHingeModel)
     model.goal[3 * n + 2] = gs[2] + t[2];
     if (drivenDecl[origin[n]]) {
       model.driven[n] = 1;
-      model.fixed[n] = 1; // force passes never move a driven node; the solver drives it kinematically
+      // vinyl is soft-guided, printed is hard-pinned and placed by the solver
+      if (!softGuide) model.fixed[n] = 1;
     }
+  }
+  // Soft guide: pinning every driven vertex turns the fold into a straight-line blend that
+  // stretches bars and skips collision. Positions must come out of the force passes.
+  if (softGuide) {
+    model.softDriven = true;
+    model.guideWeight = 1; // the viewer ramps this to 0 at the end of the fold
+    buildSeams(model);
   }
 
   // Measure design crease targets from the goal where it is trustworthy.
@@ -361,6 +382,75 @@ function applyDeclaredGoal(fold: FoldFile, work: WorkFold, model: BarHingeModel)
   }
   model.position.set(flat);
   return true;
+}
+
+/** Goal distance (relative to span) under which two nodes count as one joint */
+const SEAM_TOL_REL = 1e-3;
+
+/**
+ * Seams from the declared form: distinct nodes the goal puts at the same point (cut lips, glued
+ * tabs, cone apex). Pairs already joined by a bar are skipped. Grid hash keeps it linear.
+ */
+function buildSeams(model: BarHingeModel): void {
+  const g = model.goal;
+  let lo = Infinity;
+  let hi = -Infinity;
+  for (let i = 0; i < 3 * model.numNodes; i++) {
+    if (g[i] < lo) lo = g[i];
+    if (g[i] > hi) hi = g[i];
+  }
+  const span = hi - lo;
+  if (!(span > 0)) return;
+  const tol = SEAM_TOL_REL * span;
+
+  const bonded = new Set<number>();
+  for (let i = 0; i < model.beams.count; i++) {
+    const a = model.beams.n0[i];
+    const b = model.beams.n1[i];
+    bonded.add(a < b ? a * model.numNodes + b : b * model.numNodes + a);
+  }
+
+  const cell = new Map<string, number[]>();
+  const key = (x: number, y: number, z: number): string =>
+    `${Math.floor(x / tol)},${Math.floor(y / tol)},${Math.floor(z / tol)}`;
+  for (let i = 0; i < model.numNodes; i++) {
+    const k = key(g[3 * i], g[3 * i + 1], g[3 * i + 2]);
+    const bucket = cell.get(k);
+    if (bucket) bucket.push(i);
+    else cell.set(k, [i]);
+  }
+
+  const n0: number[] = [];
+  const n1: number[] = [];
+  const rest: number[] = [];
+  for (let i = 0; i < model.numNodes; i++) {
+    const gx = g[3 * i], gy = g[3 * i + 1], gz = g[3 * i + 2];
+    const cx = Math.floor(gx / tol), cy = Math.floor(gy / tol), cz = Math.floor(gz / tol);
+    // a point within tol can sit in a neighbouring cell
+    for (let dx = -1; dx <= 1; dx++)
+      for (let dy = -1; dy <= 1; dy++)
+        for (let dz = -1; dz <= 1; dz++) {
+          const bucket = cell.get(`${cx + dx},${cy + dy},${cz + dz}`);
+          if (!bucket) continue;
+          for (const j of bucket) {
+            if (j <= i) continue; // each pair once
+            if (bonded.has(i * model.numNodes + j)) continue;
+            const d = Math.hypot(gx - g[3 * j], gy - g[3 * j + 1], gz - g[3 * j + 2]);
+            if (d > tol) continue;
+            n0.push(i);
+            n1.push(j);
+            rest.push(d);
+          }
+        }
+  }
+  if (n0.length === 0) return;
+  model.seams = {
+    count: n0.length,
+    n0: Int32Array.from(n0),
+    n1: Int32Array.from(n1),
+    rest: Float32Array.from(rest),
+    k: model.params.kSeam ?? 0,
+  };
 }
 
 /** Renderer FoldNet from the model, re-tagging split cut lips back to "C" for display */
@@ -408,6 +498,8 @@ export interface BuildSceneOptions {
   splitCuts?: boolean;
   /** Printed mode: rigid tiles and thickness-limited closure. Default false (vinyl) */
   printed?: boolean;
+  /** Hard-pin declared goal vertices, only for the verify.ts transport audit */
+  pinDeclaredGoal?: boolean;
   /** Printed thickness/gap (mm); defaults to the file's meta or DEFAULT_PRINTED. */
   printedParams?: PrintedParams;
 }
@@ -442,7 +534,7 @@ export function buildSceneFromFold(
   const { fold: processed, creaseParams } = processFold(work, { splitCuts: opts.splitCuts ?? true });
   const model = assembleModel(processed, creaseParams, params);
   // drive a declared folded form if the file has one, else free fold
-  const driven = applyDeclaredGoal(fold, processed, model);
+  const driven = applyDeclaredGoal(fold, processed, model, !opts.printed && !opts.pinDeclaredGoal);
 
   // Printed: cap creases at θ_max and clamp targets. Driven files also relax the goal so
   // pinned hinges open no further than θ_max.

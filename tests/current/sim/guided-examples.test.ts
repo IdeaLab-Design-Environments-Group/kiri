@@ -1,12 +1,15 @@
-/** Guided fold (applyDeclaredGoal) on AKDE presets: cuts split, boundary driven, rises to a cone */
+/**
+ * Declared-goal guided fold (applyDeclaredGoal) on AKDE presets: the form sets crease targets and
+ * a soft guide, released at the end (see fold-realism.test.ts).
+ */
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { buildScene } from "../../../src/sim/scene.js";
 import type { FoldFile } from "../../../src/model/fold-file.js";
 
-/** Mean |l/l₀ − 1| over bars not between two driven nodes */
+/** Mean tensile strain over bars that must keep length, free edges and compression excluded */
 function freeBarStrain(model: {
-  beams: { count: number; n0: Int32Array; n1: Int32Array; rest: Float32Array };
+  beams: { count: number; n0: Int32Array; n1: Int32Array; rest: Float32Array; free?: Uint8Array };
   position: Float32Array;
   driven: Uint8Array;
 }): number {
@@ -15,13 +18,13 @@ function freeBarStrain(model: {
   for (let i = 0; i < model.beams.count; i++) {
     const a = model.beams.n0[i];
     const b = model.beams.n1[i];
-    if (model.driven[a] && model.driven[b]) continue;
+    if (model.beams.free?.[i]) continue;
     const l = Math.hypot(
       model.position[3 * a] - model.position[3 * b],
       model.position[3 * a + 1] - model.position[3 * b + 1],
       model.position[3 * a + 2] - model.position[3 * b + 2],
     );
-    s += Math.abs(l / model.beams.rest[i] - 1);
+    s += Math.max(0, l / model.beams.rest[i] - 1);
     n++;
   }
   return s / Math.max(1, n);

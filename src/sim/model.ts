@@ -29,6 +29,8 @@ export interface SolverParams {
   kBarrier?: number;
   /** Printed mode: brace facet diagonals so panels fold rigid and only M/V hinges bend. */
   rigidFacets?: boolean;
+  /** Seam spring constant, same order as the axial bars. */
+  kSeam?: number;
 }
 
 export const DEFAULT_PARAMS: SolverParams = {
@@ -62,6 +64,22 @@ export interface BarHingeModel {
   driven: Uint8Array;
   /** Printed mode: driven nodes follow a goal spring. Undefined = vinyl */
   softDriven?: boolean;
+  /** Guide strength 0 to 1, scales kGoal. Viewer holds at 1, then releases to 0. Undefined = 1. */
+  guideWeight?: number;
+
+  /**
+   * Seams: cut lips joined in the declared goal (same point there). Without them a cut pattern hangs open.
+   * Springs ramp in with foldPercent² so the guide can be released and the shape still stands.
+   */
+  seams?: {
+    count: number;
+    n0: Int32Array;
+    n1: Int32Array;
+    /** Separation in the declared goal (≈ 0 for a closed seam). */
+    rest: Float32Array;
+    /** Spring constant, shared (see `SolverParams.kSeam`). */
+    k: number;
+  };
 
   /** Self-collision state, undefined = off. Set via FoldSolver.enableCollision. */
   collide?: CollisionState;
@@ -72,6 +90,8 @@ export interface BarHingeModel {
     n1: Int32Array;
     rest: Float32Array; // l0
     k: Float32Array; // EA/l0
+    /** 1 = bar on a free edge (boundary or cut lip), goes slack in compression. */
+    free?: Uint8Array;
   };
 
   creases: {

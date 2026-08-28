@@ -20,6 +20,12 @@ const cross = (a: V3, b: V3): V3 => ({
 const dot = (a: V3, b: V3): number => a.x * b.x + a.y * b.y + a.z * b.z;
 const len = (a: V3): number => Math.hypot(a.x, a.y, a.z);
 
+/** Compression stiffness of free edges as a fraction of tensile, lets edges bow (Wagner) */
+const FREE_EDGE_SLACK = 0.05;
+
+/** Seam capture distance in model units (radius 1). Grip fades linearly to zero here. */
+const SEAM_CAPTURE = 0.35;
+
 /** Pass 1: unit face normals n = (b−a) × (c−a) */
 export function computeFaceNormals(m: BarHingeModel): void {
   const pos = m.position;
@@ -78,12 +84,13 @@ export function accumulateForces(m: BarHingeModel, lastTheta: Float32Array, fold
   for (let i = 0; i < m.beams.count; i++) {
     const a = m.beams.n0[i];
     const b = m.beams.n1[i];
-    const k = m.beams.k[i];
+    let k = m.beams.k[i];
     const l0 = m.beams.rest[i];
     const pa = get(pos, a);
     const pb = get(pos, b);
     const d = sub(pb, pa);
     const l = len(d) || 1e-9;
+    if (l < l0 && m.beams.free?.[i]) k *= FREE_EDGE_SLACK;
     const f = (k * (l - l0)) / l; // force magnitude / length → multiply by d
     // axial: pull both ends toward rest length
     F[3 * a] += f * d.x;
@@ -102,6 +109,41 @@ export function accumulateForces(m: BarHingeModel, lastTheta: Float32Array, fold
     F[3 * b] += c * (va.x - vb.x);
     F[3 * b + 1] += c * (va.y - vb.y);
     F[3 * b + 2] += c * (va.z - vb.z);
+  }
+
+  // seams: grip ramps in with foldPercent⁴ and fades out past SEAM_CAPTURE, so far pairs can't pick the branch
+  const seams = m.seams;
+  if (seams) {
+    const fp2 = foldPercent * foldPercent;
+    const kSeam = seams.k * fp2 * fp2;
+
+    for (let i = 0; i < seams.count; i++) {
+      const a = seams.n0[i];
+      const b = seams.n1[i];
+      const pa = get(pos, a);
+      const pb = get(pos, b);
+      const d = sub(pb, pa);
+      const l = len(d) || 1e-9;
+      if (l >= SEAM_CAPTURE) continue;
+      const grip = 1 - l / SEAM_CAPTURE; // a tab grips as it comes near its slot, not from across the room
+      const f = (kSeam * grip * (l - seams.rest[i])) / l;
+      F[3 * a] += f * d.x;
+      F[3 * a + 1] += f * d.y;
+      F[3 * a + 2] += f * d.z;
+      F[3 * b] -= f * d.x;
+      F[3 * b + 1] -= f * d.y;
+      F[3 * b + 2] -= f * d.z;
+      // critical damping like a bar, so a closing seam doesn't ring
+      const c = 2 * zeta * m.params.beamDampingScale * Math.sqrt(kSeam * grip * Math.min(m.mass[a], m.mass[b]));
+      const va = get(vel, a);
+      const vb = get(vel, b);
+      F[3 * a] += c * (vb.x - va.x);
+      F[3 * a + 1] += c * (vb.y - va.y);
+      F[3 * a + 2] += c * (vb.z - va.z);
+      F[3 * b] += c * (va.x - vb.x);
+      F[3 * b + 1] += c * (va.y - vb.y);
+      F[3 * b + 2] += c * (va.z - vb.z);
+    }
   }
 
   // crease torsion springs, spread over 4 nodes
@@ -204,9 +246,10 @@ export function accumulateForces(m: BarHingeModel, lastTheta: Float32Array, fold
     addScaled(F, ic, ncBC, -d1 + d2);
   }
 
-  // printed mode: driven nodes aren't pinned, a stiff spring pulls them to rest→goal·foldPercent
+  // soft goal spring toward rest→goal·foldPercent, weak vs bars so the pose stays an equilibrium;
+  // guideWeight scales it, 1 while driving and 0 once released (undefined = 1)
   if (m.softDriven) {
-    const kGoal = m.params.kGoal ?? 0;
+    const kGoal = (m.params.kGoal ?? 0) * (m.guideWeight ?? 1);
     for (let i = 0; i < m.numNodes; i++) {
       if (!m.driven[i]) continue;
       for (let d = 0; d < 3; d++) {
@@ -263,6 +306,14 @@ export function computeDt(m: BarHingeModel): number {
     for (let i = 0; i < m.numNodes; i++) if (m.mass[i] < mMin) mMin = m.mass[i];
     const w = Math.sqrt(m.collide.params.k / (mMin || 1));
     if (w > maxFreq) maxFreq = w;
+  }
+  // Seam springs are another spring on their two nodes, at full strength once foldPercent = 1.
+  if (m.seams) {
+    for (let i = 0; i < m.seams.count; i++) {
+      const mMin = Math.min(m.mass[m.seams.n0[i]], m.mass[m.seams.n1[i]]);
+      const w = Math.sqrt(m.seams.k / mMin);
+      if (w > maxFreq) maxFreq = w;
+    }
   }
   if (maxFreq <= 0) return 1e-3;
   return (1 / (2 * Math.PI * maxFreq)) * 0.9;

@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import type { FoldNet, FoldScene, FoldSolver, SimMaterial } from "../sim/index.js";
-import { kineticDamp, removeRigidBodyMotion } from "../sim/index.js";
+import { FoldRunner, FOLD_REACHED_EPS, meanTensileStrain } from "../sim/index.js";
 import { DEFAULT_MAX_SUBDIV, MAX_TILE_GAP, MIN_TILE_GAP, TILE_INSET_FRAC } from "../model/tile-subdiv.js";
 import type { AnchoredMesh } from "../model/trace-anchor.js";
 import { GND_COLOUR, PWR_COLOUR } from "../model/net-palette.js";
@@ -9,8 +9,8 @@ import { SVGPCB_COLOURS } from "../model/part-render.js";
 import type { SimView } from "./sim-view.js";
 
 /**
- * Three.js viewport for the forward fold, driving the CPU FoldSolver.
- * Otter quench plus freeze stop jitter at rest. Pyramid presets show only the shell at full fold.
+ * Three.js viewport for the forward fold: geometry, camera, materials, freezing.
+ * Fold cadence lives in sim/fold-run.ts FoldRunner. Mean bar strain goes out via setStatusListener.
  */
 const COLOR_FACE = 0xec008b;
 const COLOR_MOUNTAIN = 0xff3b30;
@@ -25,14 +25,6 @@ const COLOR_HINGE = 0xb08d57;
 const TILE_THICK_FRAC = 0.018;
 // `TILE_INSET_FRAC` (tile shrink toward centroid) is shared with the STL export via `tile-subdiv.ts`.
 
-const STEPS_PER_FRAME = 40;
-const GUIDED_STEPS_PER_FRAME = 80;
-/** Guided mode: per-frame easing of the applied fold toward the slider target. */
-const FOLD_EASE = 0.05;
-/** Free mode: gentler per-step easing toward the target. */
-const FREE_PER_STEP_EASE = 0.014;
-/** |targetFold − foldPercent| below this counts as "at the target fold". */
-const FOLD_REACHED_EPS = 1e-3;
 /** Freeze after this many consecutive frames whose max node motion is below the settle threshold. */
 const SETTLE_FRAMES = 10;
 /** Settle threshold as a fraction of camera reach */
@@ -102,12 +94,13 @@ export class SimCanvas implements SimView {
   private tileSign: Float32Array | null = null; // per-face ±1: extrude side, made consistent across mixed winding
   // per net-tri edge: pinch the midpoint open at interior edges and C cuts, corners stay as pivots
   private tileEdgePinch: boolean[][] | null = null;
-  private foldPercent = 0;
   // open flat (0) so the full sheet and its cuts show first
   private targetFold = 0;
   private running = false;
-  /** True when the scene drives boundary nodes to a goal mesh (AKDE pyramid). */
-  private guided = false;
+  /** Drives the solver over time, owns foldPercent and cadence. See sim/fold-run.ts */
+  private runner: FoldRunner | null = null;
+  private onStatus: ((s: { stretch: number; held: boolean }) => void) | null = null;
+  private lastReported = -1;
   /** Stop stepping once folded and settled, so the pose holds still */
   private frozen = false;
   /** Previous frame's node positions, for the position-delta settle test. */
@@ -116,8 +109,6 @@ export class SimCanvas implements SimView {
   private framesAtTarget = 0;
   /** Max per-frame node motion (model units) below which the fold counts as still. */
   private settleEps = 1e-3;
-  /** Kinetic energy tracker for the CPU Otter quench (GPU keeps its own) */
-  private prevKE = Infinity;
 
   constructor(container: HTMLElement) {
     const w = container.clientWidth || 480;
@@ -158,12 +149,11 @@ export class SimCanvas implements SimView {
     this.thickMesh = null; // disposeGeo()/group.clear() dropped the old tile mesh
     this.material = scene.material ?? "vinyl";
 
-    this.guided = anyDriven(model.driven);
-    this.foldPercent = 0;
+    this.runner = new FoldRunner(model, scene.solver);
+    this.lastReported = -1;
     this.frozen = false;
     this.settledFrames = 0;
     this.framesAtTarget = 0;
-    this.prevKE = Infinity;
     this.prevPos = model.position.slice();
 
     this.posAttr = new THREE.BufferAttribute(model.position, 3);
@@ -275,6 +265,12 @@ export class SimCanvas implements SimView {
     this.controls.update();
   }
 
+  /** Subscribe to fold status: mean tensile strain and whether the guide still holds */
+  setStatusListener(fn: (s: { stretch: number; held: boolean }) => void): void {
+    this.onStatus = fn;
+    this.lastReported = -1;
+  }
+
   /** Active solver backend, for status display. */
   backend(): "gpu" | "cpu" | "none" {
     return this.cpu ? "cpu" : "none";
@@ -282,9 +278,8 @@ export class SimCanvas implements SimView {
 
   /** Fast-forward a guided fold to the slider target. No-op at target 0 */
   warmToTarget(): void {
-    if (!this.fold || !this.guided || !this.cpu || this.targetFold < FOLD_REACHED_EPS) return;
-    this.cpu.solve(16000, this.targetFold);
-    this.foldPercent = this.targetFold;
+    if (!this.fold || !this.runner) return;
+    this.runner.warmToTarget();
     this.syncShellDisplay();
     this.flushGeometry();
     this.prevPos = this.fold.model.position.slice();
@@ -292,15 +287,20 @@ export class SimCanvas implements SimView {
 
   setFoldPercent(p: number): void {
     this.targetFold = Math.min(1, Math.max(0, p));
+    this.runner?.setTarget(this.targetFold);
     this.frozen = false; // scrubbing wakes a frozen fold
     this.settledFrames = 0;
     this.framesAtTarget = 0;
-    this.prevKE = Infinity;
     this.prevPos = this.fold?.model.position.slice() ?? null; // restart the settle test from here
   }
 
   getFoldPercent(): number {
     return this.targetFold;
+  }
+
+  /** Fold applied at this moment, lags the slider while easing */
+  private get foldPercent(): number {
+    return this.runner?.foldPercent ?? 0;
   }
 
   start(): void {
@@ -328,35 +328,20 @@ export class SimCanvas implements SimView {
   }
 
   private advance(): void {
-    if (!this.fold || this.frozen) return; // frozen: hold the pose, orbit only
-    const m = this.fold.model;
-
-    // quench only once the shape is reached, the driven boundary adds energy during the ramp
-    if (this.guided) {
-      this.foldPercent += (this.targetFold - this.foldPercent) * FOLD_EASE;
-      if (Math.abs(this.targetFold - this.foldPercent) < FOLD_REACHED_EPS) this.foldPercent = this.targetFold;
-      const atTarget = this.foldPercent === this.targetFold;
-      if (this.cpu) {
-        this.cpu.foldPercent = this.foldPercent;
-        for (let i = 0; i < GUIDED_STEPS_PER_FRAME; i++) {
-          this.cpu.step();
-          if (atTarget) this.prevKE = kineticDamp(m, this.prevKE);
-        }
-      }
-    } else if (this.cpu) {
-      // free fold: under-damped dynamics as in Origami Simulator, no quench
-      // quenching traps an underconstrained sheet flat before it buckles up into shape
-      for (let i = 0; i < STEPS_PER_FRAME; i++) {
-        this.foldPercent += (this.targetFold - this.foldPercent) * FREE_PER_STEP_EASE;
-        this.cpu.foldPercent = this.foldPercent;
-        this.cpu.step();
-        removeRigidBodyMotion(m);
-      }
-      if (Math.abs(this.targetFold - this.foldPercent) < FOLD_REACHED_EPS) this.foldPercent = this.targetFold;
-    }
-
+    if (!this.fold || this.frozen || !this.runner) return; // frozen: hold the pose, orbit only
+    this.runner.frame();
     this.flushGeometry();
+    this.reportStatus();
     this.maybeFreeze();
+  }
+
+  private reportStatus(): void {
+    if (!this.onStatus || !this.fold) return;
+    const stretch = meanTensileStrain(this.fold.model);
+    // skip unchanged values so the DOM isn't written every frame
+    if (Math.abs(stretch - this.lastReported) < 1e-4 && this.lastReported >= 0) return;
+    this.lastReported = stretch;
+    this.onStatus({ stretch, held: !(this.runner?.guideReleased() ?? true) });
   }
 
   /** Freeze once at the target and still for SETTLE_FRAMES frames, or at the hard cap */
@@ -374,7 +359,7 @@ export class SimCanvas implements SimView {
       this.prevPos = pos.slice();
     }
 
-    const atTarget = Math.abs(this.targetFold - this.foldPercent) < FOLD_REACHED_EPS;
+    const atTarget = this.runner?.settled() ?? false;
     if (!atTarget) {
       this.framesAtTarget = 0;
       this.settledFrames = 0;
@@ -707,9 +692,4 @@ function snapTipsToMean(pos: Float32Array, tips: number[]): void {
     pos[3 * i + 1] = y;
     pos[3 * i + 2] = z;
   }
-}
-
-function anyDriven(driven: Uint8Array): boolean {
-  for (let i = 0; i < driven.length; i++) if (driven[i]) return true;
-  return false;
 }

@@ -66,7 +66,10 @@ describe("sim/fold-adapter", () => {
     });
 
     expect(Array.from(model.driven)).toEqual([1, 0, 0, 1]);
-    expect(Array.from(model.fixed)).toEqual([1, 0, 0, 1]);
+    // guided by a force, nothing pinned, the transport audit pins via pinDeclaredGoal, checked below
+    expect(Array.from(model.fixed)).toEqual([0, 0, 0, 0]);
+    expect(model.softDriven).toBe(true);
+    expect(model.guideWeight).toBe(1);
     // goal frame maps by one uniform affine sim = mm·s + t, recover (s, t) from two vertices, check the rest
     const mm = [
       [0, 0, 1],
@@ -82,6 +85,22 @@ describe("sim/fold-adapter", () => {
       }
     }
     for (let i = 0; i < model.goal.length; i++) expect(Number.isFinite(model.goal[i])).toBe(true);
+  });
+
+  it("pins the declared form only when asked to, for the pipeline's transport audit", () => {
+    const fold = {
+      ...foldable,
+      file_frames: [
+        {
+          frame_classes: ["foldedForm"],
+          vertices_coords: [[0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]],
+        },
+      ],
+      "fkld:vertices_driven": [1, 0, 0, 1],
+    };
+    const { model } = buildSceneFromFold(fold, undefined, { pinDeclaredGoal: true });
+    expect(Array.from(model.fixed)).toEqual([1, 0, 0, 1]);
+    expect(model.softDriven).toBeUndefined();
   });
 
   it("throws on non-foldable input", () => {

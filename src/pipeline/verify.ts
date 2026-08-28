@@ -1,6 +1,6 @@
 /**
  * Sim verification (M5): fold the FKLD with the CPU bar-and-hinge solver and measure d_H to Q.
- * Drive all vertices flat to goal, then release and settle, equilibrium is secondary.
+ * Goal pinned for transport, then release and settle, equilibrium is secondary.
  */
 
 import { buildSceneFromFold, measureTheta, FoldSolver } from "../sim/index.js";
@@ -351,7 +351,7 @@ export function verifyFold(
   const { epsilonRel, iterations, strainTol, creaseTol, vents = [] } = { ...DEFAULT_VERIFY, ...opts };
 
   // build the rescaled flat scene first and take the mm to sim map from it
-  const flatScene = buildSceneFromFold(fkld, undefined, { splitCuts: false });
+  const flatScene = buildSceneFromFold(fkld, undefined, { splitCuts: false, pinDeclaredGoal: true });
   rescaleScene(flatScene);
   const scale = flatScene.net.meta.scale;
   const frames = fkld.file_frames as
@@ -447,7 +447,7 @@ export function verifyFold(
   flat.metrics.pathStrain = pathStrain;
 
   // --- 2. equilibrium (secondary) ---------------------------------------------
-  const eqScene = buildSceneFromFold(fkld, undefined, { splitCuts: false });
+  const eqScene = buildSceneFromFold(fkld, undefined, { splitCuts: false, pinDeclaredGoal: true });
   rescaleScene(eqScene);
   eqScene.model.position.set(eqScene.model.goal);
   eqScene.model.velocity.fill(0);

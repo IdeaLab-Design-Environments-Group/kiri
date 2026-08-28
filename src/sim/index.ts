@@ -18,6 +18,12 @@ export {
 
 export { FoldSolver, measureTheta } from "./solver.js";
 
+// fold cadence the viewer runs, shared with tests
+export { FoldRunner, FOLD_REACHED_EPS } from "./fold-run.js";
+
+// bar strain, Origami Simulator's globalError
+export { meanTensileStrain, maxTensileStrain } from "./strain.js";
+
 export { buildFoldScene, setupGuidedFold, singleHingeModel } from "./build.js";
 export type { FoldScene, SimMaterial } from "./build.js";
 

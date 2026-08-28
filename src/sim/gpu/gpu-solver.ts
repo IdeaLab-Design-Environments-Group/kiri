@@ -6,8 +6,8 @@ import { packModel, type PackedModel } from "./pack.js";
 import { POSITION_SHADER, VELOCITY_SHADER } from "./shaders.js";
 
 /**
- * GPU bar-and-hinge solver on GPUComputationRenderer, same API as FoldSolver plus readInto(model).
- * Needs WebGL2 float targets. create() returns null so callers can fall back to the CPU.
+ * GPU bar-and-hinge solver via GPUComputationRenderer, same surface as FoldSolver. null if unavailable.
+ * Unused: lacks soft guide release, seams, free-edge slack and collision.
  */
 export class GpuFoldSolver {
   readonly dt: number;
