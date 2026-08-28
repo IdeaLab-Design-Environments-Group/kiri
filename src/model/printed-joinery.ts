@@ -1,6 +1,6 @@
 /**
  * Printed tile geometry shared by the STL export and house generator, matching the sim render.
- * Each face becomes a hex tile, pinched at fold and cut edges, straight on F diagonals and the rim.
+ * Each face becomes a hex tile, pinched only where tiles meet on both sides (M/V folds, C slits).
  */
 export type V3 = [number, number, number];
 export type EdgeRole = "cut" | "merge" | "boundary";
@@ -12,12 +12,12 @@ const cross = (a: V3, b: V3): V3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[
 const dot = (a: V3, b: V3): number => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const len = (a: V3): number => Math.hypot(a[0], a[1], a[2]);
 
-/** Role of a face edge from its FOLD assignment and how many faces share it. */
+/** Edge role from FOLD assignment and face count. A C edge with one face is a free rim, so not pinched. */
 export function edgeRole(assignment: string | undefined, faceCount: number): EdgeRole {
-  if (assignment === "C") return "cut"; // cut, pinched open
   if (assignment === "F") return "boundary"; // F diagonal inside one polygon
   // not a joint, stays full so coplanar triangles form one rigid tile
-  if (faceCount <= 1) return "boundary"; // outer rim, incl. "B", stays straight
+  if (faceCount <= 1) return "boundary"; // outer rim or cut-open silhouette, straight
+  if (assignment === "C") return "cut"; // slit with tiles on both sides, pinched open
   return "merge"; // M/V fold, pinched open as the hinge
 }
 

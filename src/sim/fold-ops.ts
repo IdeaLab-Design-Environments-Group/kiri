@@ -73,6 +73,25 @@ function sortVerticesEdges(fold: WorkFold): void {
   }
 }
 
+/** Relabel "C" edges with fewer than two faces as "B", they are the sheet's own edge. */
+function demoteBoundaryCuts(fold: WorkFold): void {
+  const faceCount = new Map<string, number>();
+  for (const face of fold.faces_vertices) {
+    for (let i = 0; i < face.length; i++) {
+      const a = face[i];
+      const b = face[(i + 1) % face.length];
+      const key = a < b ? `${a}_${b}` : `${b}_${a}`;
+      faceCount.set(key, (faceCount.get(key) ?? 0) + 1);
+    }
+  }
+  for (let e = 0; e < fold.edges_vertices.length; e++) {
+    if (fold.edges_assignment[e] !== "C") continue;
+    const [a, b] = fold.edges_vertices[e];
+    const key = a < b ? `${a}_${b}` : `${b}_${a}`;
+    if ((faceCount.get(key) ?? 0) < 2) fold.edges_assignment[e] = "B";
+  }
+}
+
 function connectedByFace(fold: WorkFold, verticesFaces: number[], vert1: number, vert2: number): boolean {
   if (vert1 === vert2) return false;
   for (const fi of verticesFaces) {
@@ -82,7 +101,10 @@ function connectedByFace(fold: WorkFold, verticesFaces: number[], vert1: number,
   return false;
 }
 
-/** Split each "C" edge in two and duplicate vertices around the cut. Port of pattern.js:621. */
+/**
+ * Split each "C" edge in two and duplicate vertices around the cut. Port of pattern.js:621.
+ * One-faced C edges (seam lips) must be demoted to B first, or the split tears corners and creases.
+ */
 export function splitCuts(fold: WorkFold): void {
   edgesVerticesToVerticesVerticesUnsorted(fold);
   edgesVerticesToVerticesEdges(fold);
@@ -421,6 +443,8 @@ export function processFold(
   const split = opts.splitCuts ?? true;
   make3D(fold);
   fold.originOf = fold.vertices_coords.map((_v, i) => i); // identity until splitCuts duplicates
+  // demote outline "C" edges first, a sheet with no real cuts must skip splitCuts
+  if (split) demoteBoundaryCuts(fold);
   const hasCuts = split && fold.edges_assignment.some((a) => a === "C");
   if (hasCuts) {
     splitCuts(fold);

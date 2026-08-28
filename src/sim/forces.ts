@@ -21,10 +21,12 @@ const dot = (a: V3, b: V3): number => a.x * b.x + a.y * b.y + a.z * b.z;
 const len = (a: V3): number => Math.hypot(a.x, a.y, a.z);
 
 /** Compression stiffness of free edges as a fraction of tensile, lets edges bow (Wagner) */
-const FREE_EDGE_SLACK = 0.05;
+export const FREE_EDGE_SLACK = 0.05;
 
 /** Seam capture distance in model units (radius 1). Grip fades linearly to zero here. */
-const SEAM_CAPTURE = 0.35;
+export const SEAM_CAPTURE = 0.35;
+/** Seam closure, as a fraction of lip length, before its hinge carries moment. See accumulateForces. */
+export const SEAM_HINGE_CLOSE = 0.01;
 
 /** Pass 1: unit face normals n = (b−a) × (c−a) */
 export function computeFaceNormals(m: BarHingeModel): void {
@@ -90,7 +92,7 @@ export function accumulateForces(m: BarHingeModel, lastTheta: Float32Array, fold
     const pb = get(pos, b);
     const d = sub(pb, pa);
     const l = len(d) || 1e-9;
-    if (l < l0 && m.beams.free?.[i]) k *= FREE_EDGE_SLACK;
+    if (l < l0 && m.beams.free?.[i]) k *= m.params.freeEdgeSlack ?? FREE_EDGE_SLACK;
     const f = (k * (l - l0)) / l; // force magnitude / length → multiply by d
     // axial: pull both ends toward rest length
     F[3 * a] += f * d.x;
@@ -116,6 +118,7 @@ export function accumulateForces(m: BarHingeModel, lastTheta: Float32Array, fold
   if (seams) {
     const fp2 = foldPercent * foldPercent;
     const kSeam = seams.k * fp2 * fp2;
+    const capture = m.params.seamCapture ?? SEAM_CAPTURE;
 
     for (let i = 0; i < seams.count; i++) {
       const a = seams.n0[i];
@@ -124,8 +127,8 @@ export function accumulateForces(m: BarHingeModel, lastTheta: Float32Array, fold
       const pb = get(pos, b);
       const d = sub(pb, pa);
       const l = len(d) || 1e-9;
-      if (l >= SEAM_CAPTURE) continue;
-      const grip = 1 - l / SEAM_CAPTURE; // a tab grips as it comes near its slot, not from across the room
+      if (l >= capture) continue;
+      const grip = 1 - l / capture; // a tab grips as it comes near its slot, not from across the room
       const f = (kSeam * grip * (l - seams.rest[i])) / l;
       F[3 * a] += f * d.x;
       F[3 * a + 1] += f * d.y;
@@ -164,20 +167,40 @@ export function accumulateForces(m: BarHingeModel, lastTheta: Float32Array, fold
     const el = len(e) || 1e-9;
     const ehat = { x: e.x / el, y: e.y / el, z: e.z / el };
 
-    // moment arms h1,h2 = perpendicular distance from each wing vertex to the crease line
+    // seam hinge: face 2's couple must act on the far lip's nodes, else it leaves a net torque
+    const peer3 = m.creases.seamPeer3;
+    const m3i = peer3 && peer3[i] >= 0 ? peer3[i] : n3i;
+    const m4i = peer3 && peer3[i] >= 0 ? m.creases.seamPeer4![i] : n4i;
+    const p3b = m3i === n3i ? p3 : get(pos, m3i);
+    const p4b = m4i === n4i ? p4 : get(pos, m4i);
+    const eb = sub(p4b, p3b);
+    const elb = len(eb) || 1e-9;
+    const ehatb = { x: eb.x / elb, y: eb.y / elb, z: eb.z / elb };
+
+    // moment arms h1,h2 = perpendicular distance from each wing vertex to its own crease line
     const p1 = get(pos, n1i);
     const p2 = get(pos, n2i);
     const r1 = sub(p1, p3);
     const proj1 = dot(r1, ehat);
     const h1 = Math.max(Math.sqrt(Math.max(0, dot(r1, r1) - proj1 * proj1)), 1e-6);
     const coef1 = proj1 / el; // fraction along crease from n3 → n4
-    const r2 = sub(p2, p3);
-    const proj2 = dot(r2, ehat);
+    const r2 = sub(p2, p3b);
+    const proj2 = dot(r2, ehatb);
     const h2 = Math.max(Math.sqrt(Math.max(0, dot(r2, r2) - proj2 * proj2)), 1e-6);
-    const coef2 = proj2 / el;
+    const coef2 = proj2 / elb;
 
     const target = m.creases.targetTheta[i] * foldPercent;
     let angForce = m.creases.k[i] * (target - lastTheta[i]); // −k(θ − θ_target)
+
+    // seam hinges act only once the lips meet, open lips leave a net torque on the model;
+    // fade in cubically over the last SEAM_HINGE_CLOSE of a lip length
+    if (peer3 && peer3[i] >= 0) {
+      const gap = Math.max(m3i === n3i ? 0 : len(sub(p3b, p3)), m4i === n4i ? 0 : len(sub(p4b, p4)));
+      const close = SEAM_HINGE_CLOSE * el;
+      if (gap >= close) continue; // joint not made yet
+      const grip = 1 - gap / close;
+      angForce *= grip * grip * grip;
+    }
     // printed mode: one-sided barrier stops tile-side folding past θ_max, fabric side folds freely
     const tmax = m.creases.thetaMax;
     if (tmax) {
@@ -196,14 +219,20 @@ export function accumulateForces(m: BarHingeModel, lastTheta: Float32Array, fold
     // crease node reactions conserve linear momentum
     const a3_1 = (-angForce * (1 - coef1)) / h1;
     const a3_2 = (-angForce * (1 - coef2)) / h2;
-    F[3 * n3i] += a3_1 * normal1.x + a3_2 * normal2.x;
-    F[3 * n3i + 1] += a3_1 * normal1.y + a3_2 * normal2.y;
-    F[3 * n3i + 2] += a3_1 * normal1.z + a3_2 * normal2.z;
+    F[3 * n3i] += a3_1 * normal1.x;
+    F[3 * n3i + 1] += a3_1 * normal1.y;
+    F[3 * n3i + 2] += a3_1 * normal1.z;
+    F[3 * m3i] += a3_2 * normal2.x;
+    F[3 * m3i + 1] += a3_2 * normal2.y;
+    F[3 * m3i + 2] += a3_2 * normal2.z;
     const a4_1 = (-angForce * coef1) / h1;
     const a4_2 = (-angForce * coef2) / h2;
-    F[3 * n4i] += a4_1 * normal1.x + a4_2 * normal2.x;
-    F[3 * n4i + 1] += a4_1 * normal1.y + a4_2 * normal2.y;
-    F[3 * n4i + 2] += a4_1 * normal1.z + a4_2 * normal2.z;
+    F[3 * n4i] += a4_1 * normal1.x;
+    F[3 * n4i + 1] += a4_1 * normal1.y;
+    F[3 * n4i + 2] += a4_1 * normal1.z;
+    F[3 * m4i] += a4_2 * normal2.x;
+    F[3 * m4i + 1] += a4_2 * normal2.y;
+    F[3 * m4i + 2] += a4_2 * normal2.z;
   }
 
   // face interior-angle springs (paper §2.4)

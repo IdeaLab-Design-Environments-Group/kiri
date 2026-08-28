@@ -494,9 +494,10 @@ export class SimCanvas implements SimView {
     const isPinch = (u: number, w: number): boolean => {
       const key = u < w ? `${u}_${w}` : `${w}_${u}`;
       const a = assign.get(key);
-      if (a === "C") return true; // cut → the kirigami opening
       if (a === "F") return false; // flat facet (triangulation interior) → keep tiles merged, no fold here
-      return (edgeFaces.get(key) ?? 0) >= 2; // real interior fold (M/V) → hinge joint between two tiles
+      // FKLD "C" also marks a closed shape's silhouette cut. Only an edge with two faces is a joint
+      // pinching a lone rim would scallop the outline the SVG export cuts straight
+      return (edgeFaces.get(key) ?? 0) >= 2; // interior fold (M/V) or a true slit → hinge between tiles
     };
     this.tileSign = new Float32Array(nTris);
     this.tileEdgePinch = [];

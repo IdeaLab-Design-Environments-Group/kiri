@@ -32,7 +32,7 @@ function freeBarStrain(model: {
 
 describe("bundled AKDE guided examples cone cleanly (declared folded-form)", () => {
   for (const name of ["akde-decagon-pyramid", "akde-hex"]) {
-    it(`${name}: cuts split, guided, rises into a low-strain 3D cone`, { timeout: 60_000 }, () => {
+    it(`${name}: sheet left whole, guided, rises into a 3D cone`, { timeout: 60_000 }, () => {
       const fold = JSON.parse(readFileSync(`public/examples/${name}.fkld`, "utf8")) as FoldFile;
       const inV = fold.vertices_coords!.length;
       const built = buildScene(fold);
@@ -41,8 +41,16 @@ describe("bundled AKDE guided examples cone cleanly (declared folded-form)", () 
       expect(built!.sim).toBe("kirigami");
       const { model, solver } = built!.scene;
 
-      // Kirigami cuts were split, so the model has more nodes than the flat pattern.
-      expect(model.numNodes).toBeGreaterThan(inV);
+      // sheet not torn: same vertex count as the pattern, since every "C" here is the silhouette
+      expect(model.numNodes).toBe(inV);
+      // every M/V score line is a crease, no more and no fewer
+      const scored = (fold.edges_assignment as string[]).filter((a) => a === "M" || a === "V").length;
+      let mv = 0;
+      for (let i = 0; i < model.creases.count; i++) {
+        const a = model.creases.assignment[i];
+        if (a === "M" || a === "V") mv++;
+      }
+      expect(mv).toBe(scored);
       expect(Array.from(model.driven).some((d) => d === 1)).toBe(true);
 
       // every FKLD face survives splitCuts and removeRedundantVertices, dropped slivers leave holes

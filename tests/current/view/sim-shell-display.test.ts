@@ -10,15 +10,16 @@ function load(name: string): FoldFile {
 }
 
 describe("sim mesh display contract", () => {
-  // a declared footprint (akde-hex) takes the faithful path: full mesh with cuts split, meta.N = 0
-  it("akde-hex (declared footprint): faithful full mesh, cuts split, not a recomputed shell", () => {
+  // a declared footprint (akde-hex) takes the faithful path: full triangulated mesh, meta.N = 0
+  it("akde-hex (declared footprint): faithful full mesh, sheet whole, not a recomputed shell", () => {
     const fold = load("akde-hex.fkld");
     const inV = fold.vertices_coords!.length;
     const { net, model } = buildScene(fold)!.scene;
     expect(net.meta.N).toBe(0); // not a recomputed pyramid net → sim-canvas draws the full mesh
     expect(net.tips.length).toBe(0);
-    expect(model.numNodes).toBeGreaterThan(inV); // cuts were split open
-    // split cut lips (solver "B") are re-tagged "C" so they draw as cut lines
+    // every "C" is the sheet silhouette cut open to flatten, nothing is split so vertices match (see fold-ops.ts)
+    expect(model.numNodes).toBe(inV);
+    // still drawn as cut lines, the cutter cuts them
     expect(net.edges.some((e) => e.assignment === "C")).toBe(true);
   });
 

@@ -31,6 +31,10 @@ export interface SolverParams {
   rigidFacets?: boolean;
   /** Seam spring constant, same order as the axial bars. */
   kSeam?: number;
+  /** Seam capture distance in model units (radius 1), grip fades linearly to zero. Default SEAM_CAPTURE. */
+  seamCapture?: number;
+  /** Free edge compression stiffness as a fraction of tensile. Default FREE_EDGE_SLACK, 1 disables. */
+  freeEdgeSlack?: number;
 }
 
 export const DEFAULT_PARAMS: SolverParams = {
@@ -107,7 +111,13 @@ export interface BarHingeModel {
     assignment: EdgeAssignment[];
     /** Printed mode: per-crease max |fold angle|, θ_max = 2·atan(g/t). Undefined = vinyl. */
     thetaMax?: Float32Array;
+    /** Seam hinges only: far-lip node taped to n3/n4, or −1. Their gap gates the hinge moment. */
+    seamPeer3?: Int32Array;
+    seamPeer4?: Int32Array;
   };
+
+  /** Number of seam hinges at the end of the crease arrays. Undefined = none. */
+  seamCreases?: number;
 
   faces: {
     count: number;
