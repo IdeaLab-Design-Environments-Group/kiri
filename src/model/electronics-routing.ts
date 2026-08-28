@@ -56,30 +56,65 @@ import {
 } from "./trace-geometry.js";
 
 /** Re-exported so callers can keep importing geometry from here */
+import type {
+  Corridor,
+  ResistorSpan,
+  LedSeat,
+  PadField,
+  PadPair,
+  PartFit,
+  PartPlacement,
+  PartSpan,
+  Terminals,
+  Trace2D,
+} from "./trace-types.js";
+
+/** Plan types from trace-types.ts, re-exported */
+export type {
+  Corridor,
+  LedSeat,
+  PadField,
+  PadPair,
+  PartFit,
+  PartPlacement,
+  PartSpan,
+  ResistorSpan,
+  Terminals,
+  Trace2D,
+} from "./trace-types.js";
+
 export { crossesAny, patternDiag, ptKey, segsCross } from "./trace-geometry.js";
+import {
+  countAcuteJoins,
+  countNetCrossings,
+  countOverLed,
+  countUnderLed,
+  countUnderTerminal,
+  flawless,
+  lexLess,
+  overlapLength,
+  selfOverlapLength,
+  totalLength,
+  trimAtOwnJoins,
+  type PlanKey,
+} from "./route-metrics.js";
+
+/** Plan scoring from route-metrics.ts */
+export {
+  countAcuteJoins,
+  countNetCrossings,
+  countOverLed,
+  countUnderLed,
+  countUnderTerminal,
+  lexLess,
+  overlapLength,
+  selfOverlapLength,
+  totalLength,
+  trimAtOwnJoins,
+  type PlanKey,
+} from "./route-metrics.js";
 
 /** One strip of copper tape: centreline and net */
-export interface Trace2D {
-  pts: Vec2[];
-  /** Net id. "pwr"/"gnd" for the two-rail bus, a Net.id for planNets runs, so both routers share a type. */
-  net: string;
-  /** Width in pattern units when not ordinary tape, so lands under switch pads do not touch the next one */
-  width?: number;
-  /**
-   * Per-point width, index-aligned with pts. Overrides width.
-   * Set by planNets to taper a leg down to a part's pad width.
-   */
-  widths?: number[];
-}
-
-/** LED copper ends per net, aligned with circuit.leds. LedSeat.gap apart, legs sit outboard at pitch. */
-export interface PadPair {
-  pwr: Vec2;
-  gnd: Vec2;
-  /** Component.id seated here. Absent on a zeroed entry. */
-  component?: string;
-}
-
 export interface RoutedCircuit {
   traces: Trace2D[];
   /** Aligned with circuit.leds, unroutable ones get zeroed pads */
@@ -101,28 +136,6 @@ export interface RoutedCircuit {
 }
 
 /** Where a placed library part landed */
-export interface PartPlacement extends PartSpan {
-  /** Component.id it was placed from */
-  component: string;
-  /** Index into circuit.parts, translated from the per-group index */
-  source: number;
-}
-
-/** Gap a part bridges. a and b are the cut ends of the run where its contacts land. */
-export interface PartSpan {
-  a: Vec2;
-  b: Vec2;
-  /** Net it was placed on, so land copper joins it. See Trace2D.net. */
-  net: string;
-  /** Which side of the rail the live throw takes. Set at placement by idleSide and used everywhere. */
-  flip?: boolean;
-  /** Index of the placed part in breakRuns' input. Spans are not index-aligned, too-short runs drop parts. */
-  source: number;
-}
-
-/** @deprecated alias of PartSpan */
-export type ResistorSpan = PartSpan;
-
 export const EMPTY_ROUTE: RoutedCircuit = {
   traces: [], pads: [], unreachable: [], unseated: [], resistors: [], switches: [], parts: [], nets: [], netFaults: [],
 };
@@ -246,26 +259,10 @@ const LANE_TOLL = 3;
 const TERMINAL_TOLL = 400;
 
 
-// ---- small vector helpers ---------------------------------------------------
-
-
-
-
-
-
-
-
 // ---- battery ----------------------------------------------------------------
 
 /** Battery terminals either side of the face centroid. Shared by preview and router so they match. */
 /** Battery terminal positions and pad size */
-export interface Terminals {
-  pwr: Vec2;
-  gnd: Vec2;
-  /** Half-width of each pad after clamping to the tile */
-  half: number;
-}
-
 /** Bare gap between the two nets' copper under an LED, as a fraction of tape width */
 export const LED_GAP_FRAC = 0.35;
 
@@ -286,16 +283,6 @@ export const MIN_LAND_FRAC = 0.35;
 /** landingWidth from a separation. Shared by LED legs and multi-pin terminals. */
 export function landingWidthFor(sep: number, tapeW: number, weed?: number): number {
   return Math.max(tapeW * MIN_LAND_FRAC, Math.min(tapeW, padRoomFor(sep, tapeW, weed)));
-}
-
-/** A piece of part metal and how wide copper may be near it */
-export interface PadField {
-  /** Position in pattern units */
-  at: Vec2;
-  /** Max copper width at that point, landingWidthFor of the room around it */
-  safe: number;
-  /** Range in pattern units beyond which the field has no effect */
-  reach: number;
 }
 
 /** Copper width at p: base narrowed by every field it is in. Shared by LED legs and multi-pin pads. */
@@ -320,18 +307,6 @@ export const MIN_WEED_MM = minWebMm();
 export const DEFAULT_LED = "LED_1206";
 
 /** What an LED's footprint needs from the copper, in mm */
-export interface LedSeat {
-  /** Component.id it came from */
-  component: string;
-  footprint: Footprint;
-  /** Leg centre to centre */
-  pitch: number;
-  /** Length of that line one leg covers */
-  padW: number;
-  /** Bare pattern between the legs, the strip to weed. The two nets' copper ends are this far apart. */
-  gap: number;
-}
-
 /** LED seating from its own footprint, or null if the library lacks the part. Read per LED. */
 export function ledSeat(component: string = DEFAULT_LED): LedSeat | null {
   const footprint = footprintById(component);
@@ -645,7 +620,6 @@ export function planRoutes(
     }
     return { ...t, pts };
   };
-
 
 
   // memoise tours by pads, the descent revisits the same assignments
@@ -1303,19 +1277,6 @@ export const SWITCH_NECK_MM = neckFor({ pitch: SWITCH_PITCH_MM, pad: SPDT.pad })
 
 export const SWITCH_GAP_MM = SWITCH_ROW_MM + SWITCH_NECK_MM;
 
-/**
- * How a part meets the rail, read from its footprint. One row: rail runs along it, gap between the
- * outer pads. Two rows: rail steps across, gap is row separation plus a neck.
- */
-export interface PartFit {
-  rows: 1 | 2;
-  /** Copper removed, in mm */
-  gap: number;
-  /** Copper needed either side of the break centre, in mm */
-  before: number;
-  after: number;
-}
-
 export function partFit(fp: Footprint): PartFit {
   const across = acrossPart(fp);
   if (!across) {
@@ -1865,25 +1826,6 @@ function dodgeChips(pts: Vec2[], targets: Target[], onBody: (a: Vec2, b: Vec2) =
   return out;
 }
 
-/** Travel network: face centres joined to their hinge midpoints, so paths stay inside the silhouette. */
-export interface Corridor {
-  /** Per face: its edge midpoints, the ways in and out */
-  mids: Map<number, Vec2[]>;
-  /** Faces owning each midpoint. A shared-edge midpoint belongs to both tiles. */
-  faceOf: Map<string, number[]>;
-  point: Map<string, Vec2>;
-  /** Per face: midpoint pairs whose chord stays on the tile */
-  chords: Map<number, Set<string>>;
-  /** Extra cost to cross at this node: mountain fold, steep valley or cut */
-  cost: Map<string, number>;
-  /**
-   * Nodes copper may not use because the crease strain exceeds SheetSpec.strainLimit.
-   * Empty unless a limit is set. A cost means go round, this means no route.
-   */
-  refused: Set<string>;
-}
-
-/** Unordered key for the edge between two vertex ids */
 const edgeKeyOf = (a: number, b: number): string => (a < b ? `${a}_${b}` : `${b}_${a}`);
 
 /**
@@ -2174,314 +2116,3 @@ function twoOpt(order: number[], centre: Vec2, targets: Target[]): number[] {
   return order;
 }
 
-
-/**
- * Plan quality as a tuple ranked worst fault first, compared by lexLess. Lower is better.
- * No amount of a lower tier may outweigh a higher one. Index 3 is a sum, see planRoutes.
- */
-export type PlanKey = readonly [
-  chips: number,
-  terminals: number,
-  crossings: number,
-  defects: number,
-  length: number,
-];
-
-/**
- * Whether a is strictly better than b, lexicographically.
- * upto limits the compared entries, e.g. 4 to ignore length. Equal keys give false.
- */
-export function lexLess(a: PlanKey, b: PlanKey, upto: number = a.length): boolean {
-  for (let i = 0; i < upto; i++) {
-    if (a[i] !== b[i]) return a[i]! < b[i]!;
-  }
-  return false;
-}
-
-/** All entries zero, search can stop */
-function flawless(k: PlanKey): boolean {
-  return k.every((v) => v === 0);
-}
-
-/** Count proper PWR/GND crossings */
-export function countNetCrossings(traces: Trace2D[]): number {
-  let n = 0;
-  for (let i = 0; i < traces.length; i++) {
-    for (let j = i + 1; j < traces.length; j++) {
-      const A = traces[i]!, B = traces[j]!;
-      if (A.net === B.net) continue; // same net may overlap freely: single-sided tape, one potential
-      for (let a = 1; a < A.pts.length; a++) {
-        for (let b = 1; b < B.pts.length; b++) {
-          if (segsCross(A.pts[a - 1]!, A.pts[a]!, B.pts[b - 1]!, B.pts[b]!)) n++;
-        }
-      }
-    }
-  }
-  return n;
-}
-
-/** Count traces running over an LED body */
-export function countOverLed(traces: Trace2D[], pads: PadPair[]): number {
-  let n = 0;
-  for (const t of traces) {
-    for (const p of pads) {
-      if (p.pwr.x === 0 && p.pwr.y === 0 && p.gnd.x === 0 && p.gnd.y === 0) continue;
-      // landing on its own pad is fine
-      if (polyCrosses(t.pts, p.pwr, p.gnd)) n++;
-    }
-  }
-  return n;
-}
-
-/**
- * Chips with tape under them: centreline within clear of the body, own pad landing allowed.
- * countOverLed misses these since it ignores tape width. Still violated on bundled models.
- */
-export function countUnderLed(
-  traces: Trace2D[],
-  pads: PadPair[],
-  clear: number,
-  padR: number,
-): number {
-  let n = 0;
-  for (const pad of pads) {
-    if (isOrigin(pad.pwr) && isOrigin(pad.gnd)) continue;
-    let bad = false;
-    for (const t of traces) {
-      // pad this run may land on: its rail's own, none for a declared net
-      const own: Vec2 | null =
-        t.net === "pwr" ? pad.pwr : t.net === "gnd" ? pad.gnd : null;
-      for (let i = 1; i < t.pts.length && !bad; i++) {
-        const a = t.pts[i - 1]!, b = t.pts[i]!;
-        const L = len(sub(b, a));
-        const steps = Math.max(2, Math.ceil(L / (clear * 0.5)));
-        for (let k = 0; k <= steps; k++) {
-          const u = k / steps;
-          const m = { x: a.x + (b.x - a.x) * u, y: a.y + (b.y - a.y) * u };
-          if (own && len(sub(m, own)) <= padR) continue; // landing on its own pad is expected
-          if (segPointDist(pad.pwr, pad.gnd, m) < clear) { bad = true; break; }
-        }
-      }
-      if (bad) break;
-    }
-    if (bad) n++;
-  }
-  return n;
-}
-
-
-
-
-/** Runs passing under the other net's battery terminal, which shorts the battery */
-export function countUnderTerminal(
-  traces: Trace2D[],
-  term: PadPair,
-  clear: number,
-): number {
-  let n = 0;
-  for (const t of traces) {
-    // a rail clears the other rail's terminal, a declared net clears both
-    const forbidden =
-      t.net === "pwr" ? [term.gnd] : t.net === "gnd" ? [term.pwr] : [term.pwr, term.gnd];
-    for (let i = 1; i < t.pts.length; i++) {
-      const a = t.pts[i - 1]!, b = t.pts[i]!;
-      if (forbidden.some((f) => segPointDist(a, b, f) < clear)) {
-        n++;
-        break; // one fault per run is enough to report
-      }
-    }
-  }
-  return n;
-}
-
-/**
- * Length where PWR and GND lie on each other, sampled. Same-net overlap is fine.
- * Unsolved: both nets share one spine through the pattern.
- */
-export function overlapLength(traces: Trace2D[], tol: number): number {
-  // Each unordered pair of nets once. Counting per run would charge PWR/GND twice and change
-  // the score the bus router relies on.
-  const nets = [...new Set(traces.map((t) => t.net))];
-  const pairs: [string, string][] = [];
-  for (let i = 0; i < nets.length; i++) {
-    for (let j = i + 1; j < nets.length; j++) {
-      // PWR first for the rail pair so the sampled side stays the same
-      const [a, b] = [nets[i]!, nets[j]!];
-      pairs.push(b === "pwr" ? [b, a] : [a, b]);
-    }
-  }
-  let shared = 0;
-  for (const [from, to] of pairs) {
-  const gnd = traces.filter((t) => t.net === to);
-  for (const a of traces.filter((t) => t.net === from)) {
-    for (let i = 1; i < a.pts.length; i++) {
-      const p = a.pts[i - 1]!, q = a.pts[i]!;
-      const L = len(sub(q, p));
-      if (L < 1e-12) continue;
-      const steps = Math.max(2, Math.ceil(L / tol));
-      let hits = 0;
-      for (let k = 0; k < steps; k++) {
-        const u = (k + 0.5) / steps;
-        const m = { x: p.x + (q.x - p.x) * u, y: p.y + (q.y - p.y) * u };
-        if (gnd.some((b) => nearPolyline(b.pts, m) <= tol)) hits++;
-      }
-      shared += (L * hits) / steps;
-    }
-  }
-  }
-  return shared;
-}
-
-
-/** Length a net lays within tol of a non-adjacent part of itself. Adjacent segments are skipped. */
-export function selfOverlapLength(traces: Trace2D[], tol: number): number {
-  let sum = 0;
-  // every net present, so declared nets also pay for overlapping themselves
-  for (const net of new Set(traces.map((t) => t.net))) {
-    const mine = traces.filter((t) => t.net === net);
-    for (let ti = 0; ti < mine.length; ti++) {
-      const a = mine[ti]!;
-      for (let i = 1; i < a.pts.length; i++) {
-        const p = a.pts[i - 1]!, q = a.pts[i]!;
-        const L = len(sub(q, p));
-        if (L < 1e-12) continue;
-        const steps = Math.max(2, Math.ceil(L / tol));
-        let hits = 0;
-        for (let k = 0; k < steps; k++) {
-          const u = (k + 0.5) / steps;
-          const m = { x: p.x + (q.x - p.x) * u, y: p.y + (q.y - p.y) * u };
-          let near = false;
-          for (let tj = 0; tj < mine.length && !near; tj++) {
-            const b = mine[tj]!;
-            for (let j = 1; j < b.pts.length && !near; j++) {
-              if (tj === ti && Math.abs(j - i) <= 1) continue;
-              const c = b.pts[j - 1]!, d = b.pts[j]!;
-              // bounding-box reject before the distance test
-              if (m.x < Math.min(c.x, d.x) - tol || m.x > Math.max(c.x, d.x) + tol) continue;
-              if (m.y < Math.min(c.y, d.y) - tol || m.y > Math.max(c.y, d.y) + tol) continue;
-              if (sharesEnd(p, q, c, d)) continue;
-              if (segPointDist(c, d, m) <= tol) near = true;
-            }
-          }
-          if (near) hits++;
-        }
-        sum += (L * hits) / steps;
-      }
-    }
-  }
-  return sum;
-}
-
-
-/** Joins where two runs of one net leave a point at a sharp angle. The wedge tears on weeding. */
-export function countAcuteJoins(traces: Trace2D[], minAngle = Math.PI / 6): number {
-  let n = 0;
-  // every net present, for a bus circuit this is just {pwr, gnd}
-  for (const net of new Set(traces.map((t) => t.net))) {
-    const mine = traces.filter((t) => t.net === net);
-    const at = new Map<string, Vec2[]>();
-    for (const t of mine) {
-      for (let i = 0; i < t.pts.length; i++) {
-        const here = t.pts[i]!;
-        const away = t.pts[i === 0 ? 1 : i - 1];
-        if (!away) continue;
-        const k = ptKey(here);
-        at.set(k, [...(at.get(k) ?? []), { x: away.x - here.x, y: away.y - here.y }]);
-      }
-    }
-    for (const dirs of at.values()) {
-      for (let i = 0; i < dirs.length; i++) {
-        for (let j = i + 1; j < dirs.length; j++) {
-          const a = Math.atan2(dirs[i]!.y, dirs[i]!.x);
-          const b = Math.atan2(dirs[j]!.y, dirs[j]!.x);
-          let d = Math.abs(a - b);
-          if (d > Math.PI) d = 2 * Math.PI - d;
-          if (d < minAngle) n++;
-        }
-      }
-    }
-  }
-  return n;
-}
-
-/**
- * Where two runs of one net cross, cut the redundant tail at the crossing.
- * Tails carrying a pad or terminal stay. Parallel runs are not trimmed.
- */
-export function trimAtOwnJoins(traces: Trace2D[], required: Vec2[]): Trace2D[] {
-  const needed = new Set(required.map(ptKey));
-  const out = traces.map((t) => ({ ...t, pts: t.pts.slice() }));
-
-  // junctions are required too, cutting one strands the run attached there
-  const seen = new Map<string, number>();
-  for (const t of out) {
-    for (const k of new Set(t.pts.map(ptKey))) seen.set(k, (seen.get(k) ?? 0) + 1);
-  }
-  for (const [k, n] of seen) if (n > 1) needed.add(k);
-
-  // trim the longest redundant tail first, rechecking each round
-  for (;;) {
-    let best: { i: number; fromEnd: boolean; cut: { index: number; at: Vec2 }; saved: number } | null = null;
-    for (let i = 0; i < out.length; i++) {
-      const t = out[i]!;
-      const others = out.filter((o, k) => k !== i && o.net === t.net);
-      if (!others.length) continue;
-      for (const fromEnd of [true, false]) {
-        const cut = firstJoin(t.pts, others, fromEnd);
-        if (!cut) continue;
-        const tail = fromEnd ? t.pts.slice(cut.index + 1) : t.pts.slice(0, cut.index + 1);
-        if (!tail.length || tail.some((p) => needed.has(ptKey(p)))) continue;
-        const from = fromEnd ? cut.at : cut.at;
-        let saved = len(sub(tail[fromEnd ? 0 : tail.length - 1]!, from));
-        for (let k = 1; k < tail.length; k++) saved += len(sub(tail[k]!, tail[k - 1]!));
-        if (!best || saved > best.saved) best = { i, fromEnd, cut, saved };
-      }
-    }
-    if (!best) break;
-    const t = out[best.i]!;
-    t.pts = best.fromEnd
-      ? [...t.pts.slice(0, best.cut.index + 1), best.cut.at]
-      : [best.cut.at, ...t.pts.slice(best.cut.index + 1)];
-    // rebuild junctions each round as runs shorten
-    const again = new Map<string, number>();
-    for (const o of out) for (const k of new Set(o.pts.map(ptKey))) again.set(k, (again.get(k) ?? 0) + 1);
-    for (const [k, n] of again) if (n > 1) needed.add(k);
-  }
-
-  return out.filter((t) => t.pts.length >= 2);
-}
-
-
-
-/** Crossing nearest the chosen end of pts: segment index before it and the point */
-function firstJoin(
-  pts: Vec2[],
-  others: Trace2D[],
-  fromEnd: boolean,
-): { index: number; at: Vec2 } | null {
-  const order = fromEnd
-    ? [...Array(pts.length - 1).keys()].reverse()
-    : [...Array(pts.length - 1).keys()];
-  for (const i of order) {
-    const a = pts[i]!, b = pts[i + 1]!;
-    for (const o of others) {
-      for (let j = 1; j < o.pts.length; j++) {
-        const c = o.pts[j - 1]!, d = o.pts[j]!;
-        if (!segsCross(a, b, c, d)) continue;
-        const at = intersection(a, b, c, d);
-        if (at) return { index: i, at };
-      }
-    }
-  }
-  return null;
-}
-
-
-/** Total copper length */
-export function totalLength(traces: Trace2D[]): number {
-  let s = 0;
-  for (const t of traces) {
-    for (let i = 1; i < t.pts.length; i++) s += len(sub(t.pts[i]!, t.pts[i - 1]!));
-  }
-  return s;
-}
