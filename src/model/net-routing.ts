@@ -11,7 +11,9 @@ import {
   patternDiag,
   ptKey,
   searchCorridor,
+  narrowedTo,
   type Corridor,
+  type PadField,
   type Trace2D,
 } from "./electronics-routing.js";
 import { DEFAULT_SHEET, minWebMm, type SheetSpec } from "./fold-strain.js";
@@ -27,6 +29,13 @@ export interface RoutedNet {
   stranded: number[];
   /** User-facing reason when anything is stranded */
   why?: string;
+  /** Tap onto the same-id bus rail. Kept out of stranded since a failed tap strands no pad. */
+  railTap: "none" | "laid" | "failed";
+  /**
+   * Ratsnest lines for connections that were not made, absent when the net routed whole.
+   * Computed here since stranded indexes ResolvedNet.points, which the view lacks.
+   */
+  ratsnest?: [Vec2, Vec2][];
 }
 
 export interface NetRouting {
@@ -70,49 +79,230 @@ function spanningEdges(points: NetPoint[]): [number, number][] {
 }
 
 /** Segment to segment distance */
-function segSegDist(p: Vec2, q: Vec2, r: Vec2, s: Vec2): number {
-  const ptSeg = (a: Vec2, b: Vec2, c: Vec2): number => {
-    const dx = b.x - a.x, dy = b.y - a.y, L = dx * dx + dy * dy;
-    const t = L ? Math.max(0, Math.min(1, ((c.x - a.x) * dx + (c.y - a.y) * dy) / L)) : 0;
-    return Math.hypot(c.x - (a.x + t * dx), c.y - (a.y + t * dy));
+/**
+ * Closest approach of two segments: distance plus parameters t and u.
+ * Handles crossing segments, which a min over endpoint projections gets wrong. t, u give widths at that spot.
+ */
+function nearestOn(
+  p: Vec2, q: Vec2, r: Vec2, s: Vec2,
+): { d: number; t: number; u: number } {
+  const dx = q.x - p.x, dy = q.y - p.y;
+  const ex = s.x - r.x, ey = s.y - r.y;
+  const fx = p.x - r.x, fy = p.y - r.y;
+  const a = dx * dx + dy * dy, b = dx * ex + dy * ey, c = ex * ex + ey * ey;
+  const d = dx * fx + dy * fy, e = ex * fx + ey * fy;
+  const den = a * c - b * b;
+
+  let t: number, u: number;
+  if (den > 1e-18) {
+    // not parallel: unconstrained closest approach, clamped onto both segments
+    t = Math.max(0, Math.min(1, (b * e - c * d) / den));
+    u = Math.max(0, Math.min(1, (a * e - b * d) / den));
+    // clamping t moves the best u, so re-solve u for the clamped t and re-clamp
+    u = c > 1e-18 ? Math.max(0, Math.min(1, (b * t + e) / c)) : 0;
+    t = a > 1e-18 ? Math.max(0, Math.min(1, (b * u - d) / a)) : 0;
+  } else {
+    // parallel or degenerate: project endpoints and keep the nearest pairing
+    t = 0;
+    u = c > 1e-18 ? Math.max(0, Math.min(1, e / c)) : 0;
+    const alt = a > 1e-18 ? Math.max(0, Math.min(1, -d / a)) : 0;
+    const at = (tt: number, uu: number): number =>
+      Math.hypot(p.x + dx * tt - (r.x + ex * uu), p.y + dy * tt - (r.y + ey * uu));
+    if (at(alt, 0) < at(t, u)) { t = alt; u = 0; }
+  }
+  return {
+    d: Math.hypot(p.x + dx * t - (r.x + ex * u), p.y + dy * t - (r.y + ey * u)),
+    t,
+    u,
   };
-  return Math.min(ptSeg(p, q, r), ptSeg(p, q, s), ptSeg(r, s, p), ptSeg(r, s, q));
+}
+
+/** Distance only, from nearestOn */
+function segSegDist(p: Vec2, q: Vec2, r: Vec2, s: Vec2): number {
+  return nearestOn(p, q, r, s).d;
 }
 
 /** True if leg a-b stays at least min from every line. Clearance, since non-crossing runs can still touch. */
-function clearOf(a: Vec2, b: Vec2, lines: Laid[], min: number): boolean {
-  return blamedFor(a, b, lines, min) === null;
+function clearOf(
+  a: Vec2, b: Vec2, lines: Laid[], weed: number, wa: number, wb: number, full: number,
+): boolean {
+  return hitBy(a, b, lines, weed, wa, wb, full) === null;
 }
 
 /** Copper on the sheet and its net. null for the bus and hand wires, which can't be blamed. */
 interface Laid {
   net: string | null;
   pts: Vec2[];
+  /** Width at each point, aligned with pts. Absent means full tape width. */
+  widths?: number[];
+  /** Rail id when this run is a bus rail. net stays null (no blame), but a same-id net may tap it. */
+  rail?: string;
 }
 
 /** Net whose copper leg a-b comes too close to, or null if clear. Used to reorder. */
-function blamedFor(a: Vec2, b: Vec2, lines: Laid[], min: number): string | null {
+function blamedFor(
+  a: Vec2, b: Vec2, lines: Laid[], weed: number, wa: number, wb: number, full: number,
+): string | null {
+  return hitBy(a, b, lines, weed, wa, wb, full)?.net ?? null;
+}
+
+/**
+ * The run leg a-b comes too close to, or null if clear.
+ * Kept apart from blamedFor, whose null also meant a hit on unblamable copper and let it through.
+ */
+function hitBy(
+  a: Vec2, b: Vec2, lines: Laid[], weed: number,
+  /** Probe leg widths at each end, see widthAt */
+  wa: number, wb: number,
+  /** Full tape width, for runs without widths */
+  full: number,
+): Laid | null {
   for (const line of lines) {
     for (let i = 1; i < line.pts.length; i++) {
-      if (segSegDist(a, b, line.pts[i - 1]!, line.pts[i]!) < min) return line.net;
+      const near = nearestOn(a, b, line.pts[i - 1]!, line.pts[i]!);
+      // use each run's width at the closest approach, or pad-to-tape tapers get refused
+      const mine = wa + (wb - wa) * near.t;
+      const theirs = widthAt(line.widths, i, near.u, full);
+      if (near.d < gapNeeded(mine, theirs, weed)) return line;
     }
   }
   return null;
 }
 
-/**
- * Min spacing between nets in pattern units: a tape width, or the minWebMm weed floor if larger.
- * Floor only binds on thin film (about 0.15mm).
- */
-function clearanceFor(tapeW: number, tapeMm: number, sheet: SheetSpec): number {
+/** Narrowest weedable web in pattern units from minWebMm. Floor only, gapNeeded adds widths */
+function weedFloorFor(tapeW: number, tapeMm: number, sheet: SheetSpec): number {
   if (!(tapeW > 0)) return tapeW;
-  const webUnits = (minWebMm(sheet) * tapeW) / tapeMm;
-  return Math.max(tapeW, webUnits);
+  return (minWebMm(sheet) * tapeW) / tapeMm;
 }
+
+/**
+ * Required centreline spacing: max((wA + wB) / 2, weed). Equals tapeW for two full-width runs (tested).
+ * Strict rule would be (wA + wB) / 2 + weed. Not used since it would change reach everywhere.
+ */
+function gapNeeded(wA: number, wB: number, weed: number): number {
+  return Math.max((wA + wB) / 2, weed);
+}
+
+/** Run width at fraction t along the segment ending at i, or full if none given */
+function widthAt(widths: number[] | undefined, i: number, t: number, full: number): number {
+  if (!widths || !widths.length) return full;
+  const a = widths[i - 1] ?? widths[widths.length - 1] ?? full;
+  const b = widths[i] ?? a;
+  return a + (b - a) * t;
+}
+
+/**
+ * Candidate tap points onto the net's rail, cheapest first: every pad projected onto every rail segment.
+ * The nearest is often pinched against the other rail, so the caller takes the first that routes clear.
+ */
+function tapCandidates(points: NetPoint[], rails: Vec2[][]): { from: number; at: Vec2 }[] {
+  const out: { from: number; at: Vec2; d: number }[] = [];
+  points.forEach((p, i) => {
+    for (const line of rails) {
+      for (let k = 1; k < line.length; k++) {
+        const a = line[k - 1]!, b = line[k]!;
+        const dx = b.x - a.x, dy = b.y - a.y, L = dx * dx + dy * dy;
+        const t = L ? Math.max(0, Math.min(1, ((p.at.x - a.x) * dx + (p.at.y - a.y) * dy) / L)) : 0;
+        const at = { x: a.x + t * dx, y: a.y + t * dy };
+        out.push({ from: i, at, d: Math.hypot(p.at.x - at.x, p.at.y - at.y) });
+      }
+    }
+  });
+  // sort by distance, ties by position, so rail order can't move the tap
+  out.sort((x, y) => x.d - y.d || x.at.x - y.at.x || x.at.y - y.at.y || x.from - y.from);
+  return out.slice(0, TAP_TRIES).map(({ from, at }) => ({ from, at }));
+}
+
+/** Rail anchors to try before the tap fails. Each is one corridor search. */
+const TAP_TRIES = 12;
 
 /** Add a polyline's corridor nodes to the claimed set */
 function claim(pts: Vec2[], into: Set<string>): void {
   for (const p of pts) into.add(ptKey(p));
+}
+
+/**
+ * Leg widths per point, narrowed at an end on a real pad. outlineStrip tapers between points.
+ * undefined when neither end narrows.
+ */
+/**
+ * Add points where a leg passes near a part, so the width follows the part's pitch.
+ * Widths are per point, so a single hop from pad to face centre would smear into a wedge.
+ */
+function densifyNearFields(pts: Vec2[], tapeW: number, fields: PadField[]): Vec2[] {
+  if (!fields.length || pts.length < 2) return pts;
+  const step = tapeW / 2;
+  const out: Vec2[] = [pts[0]!];
+  for (let i = 1; i < pts.length; i++) {
+    const a = out[out.length - 1]!, b = pts[i]!;
+    const len = Math.hypot(b.x - a.x, b.y - a.y);
+    // only split segments within reach of some field
+    const near = fields.some((f) => ptSegDist(f.at, a, b) <= f.reach + tapeW);
+    if (near && len > step) {
+      // cap points per segment
+      const n = Math.min(Math.ceil(len / step), 64);
+      for (let k = 1; k < n; k++) {
+        out.push({ x: a.x + ((b.x - a.x) * k) / n, y: a.y + ((b.y - a.y) * k) / n });
+      }
+    }
+    out.push(b);
+  }
+  return out;
+}
+
+/** Distance from a point to a segment. */
+function ptSegDist(p: Vec2, a: Vec2, b: Vec2): number {
+  const ax = b.x - a.x, ay = b.y - a.y, l2 = ax * ax + ay * ay;
+  const t = l2 < 1e-18 ? 0 : Math.max(0, Math.min(1, ((p.x - a.x) * ax + (p.y - a.y) * ay) / l2));
+  return Math.hypot(p.x - (a.x + ax * t), p.y - (a.y + ay * t));
+}
+
+function legWidths(
+  pts: Vec2[], tapeW: number, startPad?: number, endPad?: number,
+  /** Metal near this leg, see PadField in electronics-routing.ts */
+  fields: PadField[] = [],
+): number[] | undefined {
+  const start = startPad !== undefined && startPad < tapeW ? startPad : null;
+  const end = endPad !== undefined && endPad < tapeW ? endPad : null;
+  // narrow every point by field distance so the leg stays narrow over the part
+  const ws = pts.map((p) => narrowedTo(tapeW, p, fields));
+  if (start !== null) ws[0] = Math.min(ws[0] ?? tapeW, start);
+  if (end !== null) ws[ws.length - 1] = Math.min(ws[ws.length - 1] ?? tapeW, end);
+  // no narrowing: return no widths so plain legs render as before
+  return ws.some((w) => w < tapeW) ? ws : undefined;
+}
+
+/**
+ * Ratsnest lines for one net: each stranded terminal to the nearest point on the net's own copper,
+ * else to the nearest reached terminal, else to any other terminal.
+ */
+function ratsnestFor(net: ResolvedNet, stranded: number[], laid: Trace2D[]): [Vec2, Vec2][] {
+  if (!stranded.length) return [];
+  const ptSeg = (p: Vec2, a: Vec2, b: Vec2): Vec2 => {
+    const ax = b.x - a.x, ay = b.y - a.y, l2 = ax * ax + ay * ay;
+    const t = l2 < 1e-18 ? 0 : Math.max(0, Math.min(1, ((p.x - a.x) * ax + (p.y - a.y) * ay) / l2));
+    return { x: a.x + ax * t, y: a.y + ay * t };
+  };
+  const out: [Vec2, Vec2][] = [];
+  const isStranded = new Set(stranded);
+  for (const i of stranded) {
+    const from = net.points[i]?.at;
+    if (!from) continue;
+    let best: Vec2 | null = null;
+    let bestD = Infinity;
+    const offer = (q: Vec2): void => {
+      const d = Math.hypot(q.x - from.x, q.y - from.y);
+      if (d > 1e-12 && d < bestD) { bestD = d; best = q; }
+    };
+    for (const t of laid) for (let k = 1; k < t.pts.length; k++) offer(ptSeg(from, t.pts[k - 1]!, t.pts[k]!));
+    if (!best) {
+      // net laid nothing: fall back to a terminal, preferring a reached one
+      net.points.forEach((p, j) => { if (j !== i && !isStranded.has(j)) offer(p.at); });
+      if (!best) net.points.forEach((p, j) => { if (j !== i) offer(p.at); });
+    }
+    if (best) out.push([from, best]);
+  }
+  return out;
 }
 
 /** Route one net through the corridor, clear of copper laid so far */
@@ -125,23 +315,34 @@ function routeOne(
   clearance: number,
   /** Owner net of each claimed corridor node, for blame */
   owner: Map<string, string>,
+  /** Tape width in pattern units, used wherever the leg isn't tapering */
+  tapeW: number,
+  /** Metal near these legs, so a run stays narrow while over a part */
+  fields: PadField[],
 ): {
   traces: Trace2D[];
   stranded: number[];
   used: Set<string>;
-  lines: Vec2[][];
+  /** Laid copper with widths, same objects as traces */
+  lines: Trace2D[];
   /** Nets blocking this net's unreached terminals, in blame order */
   blame: string[];
+  /** Whether there was a rail to tap and whether the tap leg reached it */
+  tapped: "none" | "laid" | "failed";
 } {
   const traces: Trace2D[] = [];
   const stranded: number[] = [];
   const used = new Set<string>();
-  const lines: Vec2[][] = [];
+  const lines: Trace2D[] = [];
   const blame: string[] = [];
   const accuse = (who: string | null): void => {
     if (who && who !== net.id && !blame.includes(who)) blame.push(who);
   };
   const faceOf = net.points.map((p) => faceOfPoint(faces, p.at));
+
+  // own rail is not an obstacle since the tap ends on it. Other rails still are.
+  const mine = theirs.filter((l) => l.rail === net.id).map((l) => l.pts);
+  const others = theirs.filter((l) => l.rail !== net.id);
 
   // pads off the material are stranded once
   faceOf.forEach((f, i) => { if (f < 0) stranded.push(i); });
@@ -162,13 +363,17 @@ function routeOne(
       for (const p of free) accuse(owner.get(ptKey(p)) ?? null);
       continue;
     }
-    // last hop onto pad b is appended after the search, so check it here
-    const pts = [a, ...mid, b];
+    // last hop onto pad b is appended after the search, so check it here.
+    // densify first so widths follow the part's pitch and the gate sees the copper that gets cut
+    const pts = densifyNearFields([a, ...mid, b], tapeW, fields);
+    // widths go into the gate, and the same array is what gets cut
+    const widths = legWidths(pts, tapeW, net.points[i]!.padWidth, net.points[j]!.padWidth, fields);
+    const wAt = (k: number): number => widths?.[k] ?? tapeW;
     let cuts: string | null = null;
     let hit = false;
     for (let k = 1; k < pts.length && !hit; k++) {
-      cuts = blamedFor(pts[k - 1]!, pts[k]!, theirs, clearance);
-      hit = cuts !== null || !clearOf(pts[k - 1]!, pts[k]!, theirs, clearance);
+      cuts = blamedFor(pts[k - 1]!, pts[k]!, others, clearance, wAt(k - 1), wAt(k), tapeW);
+      hit = cuts !== null || !clearOf(pts[k - 1]!, pts[k]!, others, clearance, wAt(k - 1), wAt(k), tapeW);
     }
     if (hit) {
       if (!stranded.includes(j)) stranded.push(j);
@@ -176,10 +381,47 @@ function routeOne(
       continue;
     }
     claim(pts, used);
-    lines.push(pts);
-    traces.push({ net: net.id, pts });
+    const trace: Trace2D = { net: net.id, pts, ...(widths ? { widths } : {}) };
+    lines.push(trace);
+    traces.push(trace);
   }
-  return { traces, stranded, used, lines, blame };
+
+  // tap: one more leg from a pad onto the net's own rail, same corridor and clearance. See tapCandidates.
+  const candidates = tapCandidates(net.points, mine);
+  let tapped: "none" | "laid" | "failed" = candidates.length ? "failed" : "none";
+  for (const tap of candidates) {
+    const from = faceOf[tap.from]!;
+    const onto = faceOfPoint(faces, tap.at);
+    if (from < 0 || onto < 0) continue;
+    const a = net.points[tap.from]!.at;
+    const mid =
+      from === onto
+        ? []
+        : searchCorridor(c, from, onto, blocked, new Map(), null, false, a, null, used, null);
+    if (from !== onto && !mid.length) continue;
+    const pts = densifyNearFields([a, ...mid, tap.at], tapeW, fields);
+    // only the pad end tapers, tap.at is on the rail
+    const widths = legWidths(pts, tapeW, net.points[tap.from]!.padWidth, undefined, fields);
+    const wAt = (k: number): number => widths?.[k] ?? tapeW;
+    // check clearance itself, since blamedFor returns no name for a rail
+    let cuts: string | null = null;
+    let hit = false;
+    for (let k = 1; k < pts.length && !hit; k++) {
+      cuts = blamedFor(pts[k - 1]!, pts[k]!, others, clearance, wAt(k - 1), wAt(k), tapeW);
+      hit = cuts !== null || !clearOf(pts[k - 1]!, pts[k]!, others, clearance, wAt(k - 1), wAt(k), tapeW);
+    }
+    if (hit) {
+      accuse(cuts);
+      continue;
+    }
+    claim(pts, used);
+    const trace: Trace2D = { net: net.id, pts, ...(widths ? { widths } : {}) };
+    lines.push(trace);
+    traces.push(trace);
+    tapped = "laid";
+    break;
+  }
+  return { traces, stranded, used, lines, blame, tapped };
 }
 
 /**
@@ -196,10 +438,17 @@ export function planNets(
   sheet: SheetSpec = DEFAULT_SHEET,
   /** Tape width in mm, from the same call as tapeW. See seatLed. */
   tapeMm: number = TAPE_MM,
+  /** Bus runs tagged by rail net. A matching net may tap its rail. Still passed in obstacles for other nets. */
+  rails: { net: string; pts: Vec2[]; widths?: number[] }[] = [],
+  /**
+   * Pad metal for every part, see PadField. Keeps legs narrow over parts so nets reach adjacent pins.
+   * Empty plans at full tape width. Append new params, never insert.
+   */
+  fields: PadField[] = [],
 ): NetRouting {
   if (!nets.length) return { nets: [], traces: [], orders: 0 };
   const c = buildCorridor(faces, gaps, patternDiag(faces) * FOLD_PENALTY_FRAC, tapeW, sheet, tapeMm);
-  const clearance = clearanceFor(tapeW, tapeMm, sheet);
+  const clearance = weedFloorFor(tapeW, tapeMm, sheet);
 
   const span = (n: ResolvedNet): number => {
     const xs = n.points.map((p) => p.at.x), ys = n.points.map((p) => p.at.y);
@@ -221,19 +470,30 @@ export function planNets(
     // node owner, so a failure can name the blocking net
     const owner = new Map<string, string>();
     // seed with immovable copper, net null since bus and hand wires can't be blamed
-    const laid: Laid[] = obstacles.map((pts) => ({ net: null, pts }));
+    const laid: Laid[] = [
+      ...obstacles.map((pts) => ({ net: null, pts })),
+      // rails keep their widths so nets can pass close where a rail pinches
+      ...rails.map((r) => ({
+        net: null,
+        pts: r.pts,
+        rail: r.net,
+        ...(r.widths ? { widths: r.widths } : {}),
+      })),
+    ];
     const out: RoutedNet[] = new Array(nets.length);
     const blame = new Map<number, string[]>();
     let stranded = 0, copper = 0;
     for (const idx of order) {
       const n = nets[idx]!;
-      const r = routeOne(n, faces, c, blocked, laid, clearance, owner);
+      const r = routeOne(n, faces, c, blocked, laid, clearance, owner, tapeW, fields);
       for (const k of r.used) {
         blocked.add(k);
         if (!owner.has(k)) owner.set(k, n.id);
       }
-      laid.push(...r.lines.map((pts) => ({ net: n.id, pts })));
-      stranded += r.stranded.length;
+      // push traces with widths
+      laid.push(...r.lines.map((t) => ({ net: n.id, pts: t.pts, ...(t.widths ? { widths: t.widths } : {}) })));
+      // failed tap scores as a stranded terminal but isn't added to stranded, see RoutedNet.railTap
+      stranded += r.stranded.length + (r.tapped === "failed" ? 1 : 0);
       if (r.blame.length) blame.set(idx, r.blame);
       for (const t of r.traces) {
         for (let k = 1; k < t.pts.length; k++) {
@@ -244,11 +504,21 @@ export function planNets(
       const inTheWay = r.blame
         .map((id) => nets.find((x) => x.id === id)?.name)
         .filter((x): x is string => !!x);
+      const tapWhy =
+        r.tapped === "failed"
+          ? `"${n.name}" could not be joined to the ${n.name} rail without crossing other copper. ` +
+            `The pads on it are wired to each other but not to the battery: move the part, or bridge it ` +
+            `to the rail by hand.`
+          : "";
+      const rats = ratsnestFor(n, r.stranded, r.lines);
       out[idx] = {
         id: n.id,
         name: n.name,
         traces: r.traces,
         stranded: r.stranded,
+        railTap: r.tapped,
+        ...(rats.length ? { ratsnest: rats } : {}),
+        ...(tapWhy && !r.stranded.length ? { why: tapWhy } : {}),
         ...(r.stranded.length
           ? {
               why:
@@ -257,7 +527,7 @@ export function planNets(
                   ? `without crossing ${inTheWay.length === 1 ? inTheWay[0] : inTheWay.join(" or ")}. `
                   : `without crossing another net. `) +
                 `Copper tape is single-sided, so there is no layer to cross on: move a part, or bridge ` +
-                `this net by hand.`,
+                `this net by hand.` + (tapWhy ? ` ${tapWhy}` : ""),
             }
           : {}),
       };

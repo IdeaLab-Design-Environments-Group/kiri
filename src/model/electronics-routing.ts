@@ -35,6 +35,11 @@ export interface Trace2D {
   net: string;
   /** Width in pattern units when not ordinary tape, so lands under switch pads do not touch the next one */
   width?: number;
+  /**
+   * Per-point width, index-aligned with pts. Overrides width.
+   * Set by planNets to taper a leg down to a part's pad width.
+   */
+  widths?: number[];
 }
 
 /** LED copper ends per net, aligned with circuit.leds. LedSeat.gap apart, legs sit outboard at pitch. */
@@ -279,9 +284,40 @@ export const LED_GAP_FRAC = 0.35;
 
 /** Tape width where it lands on pad, narrowed to leave the gap to mate, down to a cuttable floor */
 export function landingWidth(pad: Vec2, mate: Vec2, tapeW: number): number {
-  const sep = Math.hypot(pad.x - mate.x, pad.y - mate.y);
-  const room = sep - tapeW * LED_GAP_FRAC;
-  return Math.max(tapeW * 0.35, Math.min(tapeW, room));
+  return landingWidthFor(Math.hypot(pad.x - mate.x, pad.y - mate.y), tapeW);
+}
+
+/** Narrowest copper worth cutting, as a fraction of tape width. Equal to LED_GAP_FRAC by coincidence. */
+export const MIN_LAND_FRAC = 0.35;
+
+/** landingWidth from a separation. Shared by LED legs and multi-pin terminals. */
+export function landingWidthFor(sep: number, tapeW: number): number {
+  return Math.max(tapeW * MIN_LAND_FRAC, Math.min(tapeW, padRoomFor(sep, tapeW)));
+}
+
+/** A piece of part metal and how wide copper may be near it */
+export interface PadField {
+  /** Position in pattern units */
+  at: Vec2;
+  /** Max copper width at that point, landingWidthFor of the room around it */
+  safe: number;
+  /** Range in pattern units beyond which the field has no effect */
+  reach: number;
+}
+
+/** Copper width at p: base narrowed by every field it is in. Shared by LED legs and multi-pin pads. */
+export function narrowedTo(base: number, p: Vec2, fields: PadField[]): number {
+  let w = base;
+  for (const f of fields) {
+    if (Math.hypot(p.x - f.at.x, p.y - f.at.y) > f.reach) continue;
+    w = Math.min(w, f.safe);
+  }
+  return w;
+}
+
+/** Landing room before clamping, may be zero or negative. Use to report impossible landings. */
+export function padRoomFor(sep: number, tapeW: number): number {
+  return sep - tapeW * LED_GAP_FRAC;
 }
 
 /** Narrowest bare substrate strip the cutter can make, in mm. Same as TAPE_MM * LED_GAP_FRAC. */
@@ -420,6 +456,8 @@ export function planRoutes(
   sheetMm: number = PRINT_SHEET_MM,
   /** Substrate sheet: sets crease cost, max tape width and net clearance. See creaseFraction, fold-strain.ts */
   sheet: SheetSpec = DEFAULT_SHEET,
+  /** Crease price as a fraction of the bbox diagonal. 0 gives a length-only baseline. */
+  creasePenaltyFrac: number = FOLD_PENALTY_FRAC,
 ): RoutedCircuit {
   // append new optional params, never insert: an inserted one compiles and silently gets the wrong argument
   const pads: PadPair[] = circuit.leds.map(() => ({ pwr: { x: 0, y: 0 }, gnd: { x: 0, y: 0 } }));
@@ -479,7 +517,7 @@ export function planRoutes(
   }
 
   // Drop LEDs on islands the battery cannot reach. Crease crossing penalty scales with the diagonal.
-  const corridor = buildCorridor(faces, gaps, patternDiag(faces) * FOLD_PENALTY_FRAC, tapeW, sheet, tapeMm);
+  const corridor = buildCorridor(faces, gaps, patternDiag(faces) * creasePenaltyFrac, tapeW, sheet, tapeMm);
   const reach = reachableFaces(corridor, battery.face);
   for (let i = targets.length - 1; i >= 0; i--) {
     const t = targets[i]!;
@@ -1134,7 +1172,10 @@ export function tapeOnBody(faces: FlatFace[], tapeW: number, a: Vec2, b: Vec2): 
   return true;
 }
 
-/** Route declared nets, a tape width clear of the bus and each other. Bus copper counts as laid. */
+/**
+ * Route the author's declared nets clear of the bus and each other.
+ * Bus runs come tagged with their rail net, so a net named pwr or gnd taps that rail.
+ */
 function routeDeclaredNets(
   circuit: Circuit,
   faces: FlatFace[],
@@ -1145,9 +1186,16 @@ function routeDeclaredNets(
   tapeMm: number = TAPE_MM,
 ): { traces: Trace2D[]; nets: RoutedNet[]; faults: NetlistFault[] } {
   if (!circuit.nets?.length) return { traces: [], nets: [], faults: [] };
-  const { nets, faults } = resolveNetlist(circuit, tapeW, tapeMm);
+  // keep rail widths so nets clear the narrowed rail
+  const rails = bus.map((t) => ({
+    net: t.net,
+    pts: t.pts,
+    ...(t.widths ? { widths: t.widths } : t.width !== undefined ? { widths: t.pts.map(() => t.width!) } : {}),
+  }));
+  const { nets, faults, fields } = resolveNetlist(circuit, tapeW, tapeMm, new Set(rails.map((r) => r.net)));
   if (!nets.length) return { traces: [], nets: [], faults };
-  const routed = planNets(nets, faces, gaps, tapeW, bus.map((t) => t.pts), sheet, tapeMm);
+  // Bus goes in as rails only. Passed also as obstacles, the untagged copy blocks every tap.
+  const routed = planNets(nets, faces, gaps, tapeW, [], sheet, tapeMm, rails, fields);
   return { traces: routed.traces, nets: routed.nets, faults };
 }
 
@@ -1223,6 +1271,24 @@ function byComponent(parts: PlacedPart[]): [string, { part: PlacedPart; at: numb
     else by.set(part.component, [{ part, at }]);
   });
   return [...by];
+}
+
+/**
+ * Span of a free part: partFit.gap long, centred on the drop point, along rot. Flat pattern units.
+ * Follows the seated path's flip rule: in-line parts flip by reversing the span, two-row parts via acrossRun.
+ */
+export function freeSpan(
+  part: { x: number; y: number; rot?: number; flip?: boolean },
+  fp: Footprint,
+  tapeW: number,
+  tapeMm: number,
+): { a: Vec2; b: Vec2 } {
+  const half = ((partFit(fp).gap * tapeW) / tapeMm) / 2;
+  const th = ((part.rot ?? 0) * Math.PI) / 180;
+  const ux = Math.cos(th), uy = Math.sin(th);
+  const a = { x: part.x - ux * half, y: part.y - uy * half };
+  const b = { x: part.x + ux * half, y: part.y + uy * half };
+  return !acrossPart(fp) && part.flip ? { a: b, b: a } : { a, b };
 }
 
 /** Same part end for end */

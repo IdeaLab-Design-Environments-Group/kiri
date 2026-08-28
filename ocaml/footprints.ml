@@ -157,7 +157,7 @@ let emit_header () =
   print_string
     {|/**
  * Component library, generated from the vendored FabLib in footprints/fab/. Do not edit.
- * Placeable parts only, others in footprints.rest.generated.ts. Inches, y up. placement() decides fit.
+ * Holds parts placement() accepts, router and cut files resolve ids against this module only.
  */
 
 /** A hole through the board, as opposed to a pad on it. */
@@ -196,8 +196,8 @@ export interface Component {
 let emit_rest_header () =
   print_string
     {|/**
- * Rest of the component library: parts that can't go in series on a rail. Generated, do not edit.
- * Shown in the palette with the reason, load with dynamic import().
+ * Rest of the component library: parts with one terminal or four or more. Generated, do not edit.
+ * Loaded by dynamic import. Router and cut files only see the eager half (footprints.generated.ts).
  */
 import type { Component, Footprint } from "./footprints.generated.js";
 |}
@@ -255,7 +255,7 @@ let () =
       emit_rest_header ();
       List.iter emit_component rest;
       emit_catalogue "REST_COMPONENTS"
-        "Parts a rail cannot pass through, by id. Offered but unplaceable" rest
+        "Parts the router will not place in series, by id" rest
   | _ ->
       emit_header ();
       List.iter emit_component placeable;

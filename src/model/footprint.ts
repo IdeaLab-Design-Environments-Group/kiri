@@ -100,3 +100,32 @@ export function footprintSize(fp: Footprint): Box {
   if (!Number.isFinite(minX)) return { w: 0, h: 0 };
   return { w: maxX - minX, h: maxY - minY };
 }
+
+/**
+ * Distance to a terminal's nearest neighbour in mm, the room to land copper. Infinity for one terminal.
+ * Coincident pads (e.g. 1 and 1_1) are the same metal. Cached per footprint.
+ */
+const NEAREST_CACHE = new WeakMap<Footprint, Map<string, number>>();
+
+export function nearestTerminalMm(fp: Footprint, name: string): number {
+  let byName = NEAREST_CACHE.get(fp);
+  if (!byName) {
+    byName = new Map<string, number>();
+    const ts = terminals(fp).map(([n, p]) => [n, padAt(p)] as const);
+    for (const [n, at] of ts) {
+      let best = Infinity;
+      for (const [m, other] of ts) {
+        if (m === n) continue;
+        const sep = Math.hypot(at.x - other.x, at.y - other.y);
+        if (sep < COINCIDENT_MM) continue; // same metal named twice
+        best = Math.min(best, sep);
+      }
+      byName.set(n, best);
+    }
+    NEAREST_CACHE.set(fp, byName);
+  }
+  return byName.get(name) ?? Infinity;
+}
+
+/** Terminals closer than this are one piece of metal */
+const COINCIDENT_MM = 1e-6;

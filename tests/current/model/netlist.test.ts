@@ -1,10 +1,12 @@
 /** Netlist entries become router points or faults, never nothing */
 import { describe, expect, it } from "vitest";
-import { defaultTerminals, resolveNetlist, padPosition } from "../../../src/model/netlist.js";
-import type { Circuit } from "../../../src/model/electronics.js";
-import { TAPE_MM } from "../../../src/model/electronics-routing.js";
+import { resolveNetlist, padPosition } from "../../../src/model/netlist.js";
+import type { Circuit, Vec2 } from "../../../src/model/electronics.js";
+import { TAPE_MM, partFit } from "../../../src/model/electronics-routing.js";
 import { BatteryContact_Keystone_555, LED_1206, R_1206, SW_SPDT } from "../../../src/model/footprints.generated.js";
-import { padAt, terminals } from "../../../src/model/footprint.js";
+import { Module_XIAO_Generic_SocketSMD } from "../../../src/model/footprints.rest.generated.js";
+import { padAt, padNamed, padSize, terminals } from "../../../src/model/footprint.js";
+import { partShape } from "../../../src/model/copper-svg-export.js";
 
 /** Full 3.25mm tape, so pattern units are millimetres */
 const TAPE_W = TAPE_MM;
@@ -58,6 +60,9 @@ describe("model/netlist", () => {
     // And each point is where that pad actually is, not where the part's origin is.
     const first = nets[0]!.points[0]!;
     expect(first.at.x).toBeCloseTo(10 + padAt(R_1206["1"]!).x, 9);
+    // padWidth is the pad's smaller footprint dimension, scaled like its position
+    const size = padSize(R_1206["1"]!);
+    expect(first.padWidth).toBeCloseTo(Math.min(size.w, size.h), 9);
   });
 
   it("keeps the author's order, for nets and for the points within one", () => {
@@ -141,6 +146,22 @@ describe("model/netlist", () => {
       expect(f.some((x) => x.kind === "single-terminal-net" && x.why.includes("no terminals"))).toBe(true);
     });
 
+    it("keeps a one-terminal net when the bus has already laid its rail", () => {
+      // a single pad on a rail net is a tap request
+      const c = circuit({ terminals: [{ part: 0, pad: "1", net: "n1" }] });
+      const { nets, faults } = resolveNetlist(c, TAPE_W, TAPE_MM, new Set(["n1"]));
+      expect(nets.map((n) => n.name)).toEqual(["PWR"]);
+      expect(nets[0]!.points).toHaveLength(1);
+      expect(faults).toEqual([]);
+    });
+
+    it("still reports an empty net when its rail exists, because there is nothing to tap", () => {
+      // a rail net with no pads is still a fault
+      const c = circuit({ terminals: [] });
+      const f = resolveNetlist(c, TAPE_W, TAPE_MM, new Set(["n1"])).faults;
+      expect(f.some((x) => x.kind === "single-terminal-net" && x.why.includes("no terminals"))).toBe(true);
+    });
+
     it("keeps routing the good nets when another one is broken", () => {
       // A fault in one net must not cost the user the rest of the circuit.
       const c = circuit({
@@ -191,50 +212,53 @@ describe("model/netlist", () => {
     expect(padPosition({ component: "SW_SPDT", x: 0, y: 0 }, SW_SPDT, "2", TAPE_W, TAPE_MM)).not.toBeNull();
   });
 
+  describe("a free part on a two-row footprint", () => {
+    // padPosition must apply rot and the rowShape anchor pad like the canvas does
+    const fp = Module_XIAO_Generic_SocketSMD;
 
-  describe("defaults for a newly placed part", () => {
-    const RAILS = [{ id: "pwr" }, { id: "gnd" }];
+    /** Pad centre as the canvas draws it, same construction as freeParts() */
+    function drawnCentre(cx: number, cy: number, rot: number, flip: boolean | undefined, padName: string): Vec2 {
+      const half = ((partFit(fp).gap * TAPE_W) / TAPE_MM) / 2;
+      const th = (rot * Math.PI) / 180;
+      const ux = Math.cos(th), uy = Math.sin(th);
+      const a = { x: cx - ux * half, y: cy - uy * half };
+      const b = { x: cx + ux * half, y: cy + uy * half };
+      const shape = partShape(fp, a, b, flip)!;
+      const lead = shape.leads.find((l) => l.name === padName)!;
+      return { x: (lead.a.x + lead.b.x) / 2, y: (lead.a.y + lead.b.y) / 2 };
+    }
 
-    it("puts a two-pad part across the supply, one pad on each rail", () => {
-      // LED dropped on a tile gets PWR and GND terminals by default
-      const t = defaultTerminals(3, LED_1206, RAILS);
-      const names = terminals(LED_1206).map(([n]) => n);
-      expect(t).toEqual([
-        { part: 3, pad: names[0], net: "pwr" },
-        { part: 3, pad: names[1], net: "gnd" },
-      ]);
+    it.each([0, 90, 137, -40])("routes pad 1 to where it is drawn, turned %s°", (rot) => {
+      const part = { component: "Module_XIAO_Generic_SocketSMD", x: 5, y: -2, free: true, rot };
+      const routed = padPosition(part, fp, "1", TAPE_W, TAPE_MM)!;
+      const drawn = drawnCentre(5, -2, rot, undefined, "1");
+      expect(routed.x).toBeCloseTo(drawn.x, 6);
+      expect(routed.y).toBeCloseTo(drawn.y, 6);
     });
 
-    it("guesses nothing for a part with more than two pads", () => {
-      // no default terminals for three-pad parts, PWR/GND on two of them could be a short
-      expect(defaultTerminals(0, SW_SPDT, RAILS)).toEqual([]);
-      expect(terminals(SW_SPDT).length).toBeGreaterThan(2);
+    it("does not confuse pad 1 with pad 7 once rotated", () => {
+      // the reported symptom: unrotated pad "1" landed near drawn pad "7"
+      const part = { component: "Module_XIAO_Generic_SocketSMD", x: 0, y: 0, free: true, rot: 55 };
+      const pad1 = padPosition(part, fp, "1", TAPE_W, TAPE_MM)!;
+      const drawn7 = drawnCentre(0, 0, 55, undefined, "7");
+      expect(Math.hypot(pad1.x - drawn7.x, pad1.y - drawn7.y)).toBeGreaterThan(1);
+      const drawn1 = drawnCentre(0, 0, 55, undefined, "1");
+      expect(pad1.x).toBeCloseTo(drawn1.x, 6);
+      expect(pad1.y).toBeCloseTo(drawn1.y, 6);
     });
 
-    it("guesses nothing when the rails are gone, rather than naming a net that does not exist", () => {
-      // no defaults if the seeded rails are missing
-      expect(defaultTerminals(0, R_1206, [{ id: "sda" }, { id: "scl" }])).toEqual([]);
-      expect(defaultTerminals(0, R_1206, [{ id: "pwr" }])).toEqual([]);
-      expect(defaultTerminals(0, R_1206, [])).toEqual([]);
-    });
+    it("turns a seated part by its stored angle, and leaves one saved without an angle exactly where it was", () => {
+      // seated parts store the run angle (set by electronics-modal.ts on drop) and use rot like free parts
+      const turned = padPosition({ component: "Module_XIAO_Generic_SocketSMD", x: 0, y: 0, rot: 90 }, fp, "1", TAPE_W, TAPE_MM)!;
+      const upright = padPosition({ component: "Module_XIAO_Generic_SocketSMD", x: 0, y: 0, rot: 0 }, fp, "1", TAPE_W, TAPE_MM)!;
+      expect(Math.hypot(turned.x - upright.x, turned.y - upright.y)).toBeGreaterThan(0);
 
-    it("names pads the footprint really has, so the assignment resolves", () => {
-      // default pair read from the footprint, e.g. "1" and "1_1" on this contact
-      const odd = defaultTerminals(0, BatteryContact_Keystone_555, RAILS);
-      expect(odd.map((x) => x.pad)).toEqual(["1", "1_1"]);
-
-      const t = defaultTerminals(0, LED_1206, RAILS);
-      const real = new Set(terminals(LED_1206).map(([n]) => n));
-      for (const x of t) expect(real.has(x.pad)).toBe(true);
-      const circuit: Circuit = {
-        leds: [], battery: null,
-        nets: [{ id: "pwr", name: "PWR" }, { id: "gnd", name: "GND" }],
-        parts: [{ component: "LED_1206", x: 0, y: 0, free: true }],
-        terminals: defaultTerminals(0, LED_1206, RAILS),
-      };
-      // default resolves cleanly, one LED alone leaves only single-terminal-net faults
-      const faults = resolveNetlist(circuit, 1, TAPE_MM).faults;
-      expect(faults.map((f) => f.kind)).toEqual(["single-terminal-net", "single-terminal-net"]);
+      // circuits saved before seated parts had an angle keep their old placement
+      const legacy = padPosition({ component: "Module_XIAO_Generic_SocketSMD", x: 0, y: 0 }, fp, "1", TAPE_W, TAPE_MM)!;
+      const local = padAt(padNamed(fp, "1"));
+      expect(legacy.x).toBeCloseTo((local.x * TAPE_W) / TAPE_MM, 9);
+      expect(legacy.y).toBeCloseTo((local.y * TAPE_W) / TAPE_MM, 9);
     });
   });
+
 });

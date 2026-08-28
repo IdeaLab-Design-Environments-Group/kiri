@@ -67,7 +67,19 @@ export const SPDT = (() => {
 const ROW_TOL_MM = 0.05;
 
 /** Axis a part's terminals run along, read from the pads. Pin headers run down y. */
+const AXIS_CACHE = new WeakMap<Footprint, PadAxis>();
+const ACROSS_CACHE = new WeakMap<Footprint, { v: AcrossPart | null }>();
+
 export function padAxis(fp: Footprint): PadAxis {
+  const hit = AXIS_CACHE.get(fp);
+  if (hit) return hit;
+  const made = readPadAxis(fp);
+  AXIS_CACHE.set(fp, made);
+  return made;
+}
+
+/** Both readings cached per footprint object, since placement can't change them */
+function readPadAxis(fp: Footprint): PadAxis {
   const at = terminals(fp).map(([, p]) => padAt(p));
   // pick the axis giving fewer rows. Largest spread misreads two-row parts.
   const groups = (v: number[]): number => {
@@ -114,6 +126,15 @@ export interface AcrossPart {
 
 /** Across-part geometry from the footprint, or null for in-line parts. Router and export share it. */
 export function acrossPart(fp: Footprint): AcrossPart | null {
+  const hit = ACROSS_CACHE.get(fp);
+  if (hit) return hit.v;
+  const made = readAcrossPart(fp);
+  // boxed so a cached null counts as an answer, and most of the library is null
+  ACROSS_CACHE.set(fp, { v: made });
+  return made;
+}
+
+function readAcrossPart(fp: Footprint): AcrossPart | null {
   const ax = padAxis(fp);
   const rows = terminalRows(fp, ax);
   if (rows.length === 1) {
@@ -177,6 +198,35 @@ export function inlineTerminals(fp: Footprint): Pad[] {
 export function inlineNamedTerminals(fp: Footprint): [string, Pad][] {
   const ax = padAxis(fp);
   return terminals(fp).sort((a, b) => ax.along(a[1]) - ax.along(b[1]));
+}
+
+/**
+ * Signs for seating a two-row part: sC maps the footprint's across axis along the rail, sA its along axis
+ * across it. sA = sC keeps the placement a rotation, never a mirror.
+ * fabricated: acrossPart invented the second row, so sA keeps the old live-based reading.
+ */
+export interface SeatSigns {
+  /** The footprint's across-axis, onto the run. */
+  sC: number;
+  /** Its along-axis, onto the across-run direction. Equal to `sC` unless the second row is fabricated. */
+  sA: number;
+  /** Whether acrossPart invented the second row, see above */
+  fabricated: boolean;
+}
+
+/** The signs for this footprint, or `null` if the rail does not step across it. */
+export function seatSigns(fp: Footprint, g: AcrossPart | null = acrossPart(fp)): SeatSigns | null {
+  if (!g) return null;
+  const ax = padAxis(fp);
+  const common = padNamed(fp, g.names.common);
+  const live = padNamed(fp, g.names.live);
+  const dC = ax.across(live) - ax.across(common);
+  // same test rowLeads uses to refuse a fabricated row
+  if (Math.abs(dC) < 1e-9) {
+    return { sC: 1, sA: Math.sign(ax.along(live) - ax.along(common)) || 1, fabricated: true };
+  }
+  const sC = Math.sign(dC);
+  return { sC, sA: sC, fabricated: false };
 }
 
 /** Whether a part can sit in series on a rail, and why not. Same rule as acrossPart. */

@@ -778,8 +778,8 @@ body.is-electronics .app-legend {
 .el-body {
   display: flex;
   flex-direction: column;
-  gap: 0.8rem;
-  padding: 0.9rem 1.1rem 1rem;
+  gap: 0.6rem;
+  padding: 0.65rem 0.9rem 0.75rem;
   background: #fff;
   /* canvas grows to fill the page height */
   flex: 1 1 auto;
@@ -789,12 +789,12 @@ body.is-electronics .app-legend {
 .el-toolbar {
   display: flex;
   flex-direction: column;
-  gap: 0.55rem;
+  gap: 0.4rem;
 }
 .el-toolbar-row {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.5rem 0.35rem;
+  gap: 0.35rem 0.3rem;
   align-items: center;
 }
 .el-group {
@@ -812,8 +812,8 @@ body.is-electronics .app-legend {
   white-space: nowrap;
 }
 .el-group + .el-group {
-  margin-left: 0.5rem;
-  padding-left: 0.75rem;
+  margin-left: 0.35rem;
+  padding-left: 0.55rem;
   border-left: 1px solid var(--border, #e4e7ec);
 }
 /* Clear sits away from everything it would undo, at the far end of the row. */
@@ -844,12 +844,14 @@ body.is-electronics .app-legend {
 .el-view,
 .el-place,
 .el-mirror,
+.el-auto,
+.el-route,
 .el-zoom-in,
 .el-zoom-out,
 .el-fit {
   font: inherit;
-  font-size: 0.85rem;
-  padding: 0.3rem 0.7rem;
+  font-size: 0.82rem;
+  padding: 0.28rem 0.55rem;
   border: 1px solid var(--border, #e4e7ec);
   border-radius: var(--radius-sm, 8px);
   background: #fff;
@@ -870,24 +872,23 @@ body.is-electronics .app-legend {
 .el-view:hover,
 .el-place:hover,
 .el-mirror:hover,
+.el-auto:hover,
+.el-route:hover,
 .el-zoom-in:hover,
 .el-zoom-out:hover,
 .el-fit:hover { background: var(--surface-soft, #f3f5f9); border-color: #cdd3df; }
+/* Route action beside the Auto/Manual mode, amber when copper is stale against the parts */
+.el-route { margin-left: 0.4rem; }
+.el-route.is-stale {
+  color: #8a5a00;
+  border-color: #e3c07a;
+  background: #fff8e8;
+  font-weight: 600;
+}
+.el-route.is-stale:hover { background: #fdf0d3; border-color: #d6ad5c; }
 /* Clear discards work, so a muted red, must follow the shared hover rule */
 .el-clear { color: #a4404a; }
 .el-clear:hover { background: #fdf1f2; border-color: #e4b7bc; color: #8e2f39; }
-/* LED picker, kept out of the library picker since an LED bridges two nets across a hinge */
-.el-led-part {
-  font: inherit;
-  font-size: 0.85rem;
-  padding: 0.3rem 0.5rem;
-  border: 1px solid var(--border, #d7dbe4);
-  border-radius: 0.4rem;
-  background: var(--surface, #fff);
-  color: inherit;
-  max-width: 13rem;
-}
-.el-led-part:hover { background: var(--surface-soft, #f3f5f9); border-color: #cdd3df; }
 /* library picker, one control since the library keeps growing */
 .el-part-label {
   font-size: 0.75rem;
@@ -918,8 +919,8 @@ body.is-electronics .app-legend {
   background: var(--surface, #fff);
   color: inherit;
   cursor: pointer;
-  min-width: 14rem;
-  max-width: 20rem;
+  min-width: 11rem;
+  max-width: 16rem;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -1027,17 +1028,17 @@ body.is-electronics .app-legend {
   border-radius: 0.4rem;
   background: var(--surface, #fff);
   color: inherit;
-  width: 9rem;
+  width: 10.5rem;
 }
 .el-part-search:focus {
   outline: none;
   border-color: var(--accent, #1f6feb);
 }
-/* picker as a column: fields on one line, count below as a caption */
+/* picker on one line: two fields and a short count, hint lives in the placeholder */
 .el-part-picker {
   display: inline-flex;
-  flex-direction: column;
-  gap: 0.15rem;
+  align-items: center;
+  gap: 0.4rem;
 }
 .el-part-fields {
   display: inline-flex;
@@ -1048,14 +1049,12 @@ body.is-electronics .app-legend {
   font-size: 0.72rem;
   color: var(--muted, #98a2b3);
   line-height: 1.2;
-  /* one line for the sentence, capped so a long one wraps */
-  max-width: 26rem;
+  white-space: nowrap;
 }
 .el-view.is-active,
 .el-place.is-active,
 .el-mirror.is-active,
 .el-part.is-active,
-.el-led-part.is-active,
 .el-tool.is-active {
   background: var(--accent-soft, #eef3ff);
   color: var(--accent-strong, #1741c4);
@@ -1395,16 +1394,19 @@ body.is-electronics .app-legend {
   fill-rule: nonzero;
   opacity: 0.55;
 }
-/* part colours come inline from part-render.ts, this only adds a non-scaling halo under the text */
+/* part colours come inline from part-render.ts, so none here */
 .el-part-marks text {
+  pointer-events: none;
+}
+/* halo on designators only, since pin names sit on their own pad, non-scaling stroke */
+.el-component-labels text {
   paint-order: stroke;
   stroke: rgba(0, 0, 0, 0.65);
   stroke-width: 2;
   stroke-linejoin: round;
   vector-effect: non-scaling-stroke;
-  pointer-events: none;
 }
-/* legend: colour on the swatch only, part keys inline from PCB_COLOURS */
+/* legend: colour on the swatch only, part keys inline from SVGPCB_COLOURS */
 .el-key {
   display: inline-flex;
   align-items: center;
@@ -1444,6 +1446,19 @@ body.is-electronics .app-legend {
   vector-effect: non-scaling-stroke;
 }
 /* hand-drawn copper: tape outline rules, own colour since the router will not move it */
+/*
+ * Ratsnest: unreached terminal to its net. Blue, since red marks author errors.
+ * Dashed and non-scaling, width set inline by pcb-scene.ts, never in a cut file.
+ */
+.el-ratsnest {
+  fill: none;
+  stroke: #1f6feb;
+  stroke-opacity: 0.85;
+  stroke-dasharray: 4 3;
+  vector-effect: non-scaling-stroke;
+  pointer-events: none;
+}
+
 .el-wire-copper { fill: #c07a00; }
 /* wire tool overlay, repainted per pointer move, so nothing here may trigger a re-plan. No pointer events */
 .el-live { pointer-events: none; }

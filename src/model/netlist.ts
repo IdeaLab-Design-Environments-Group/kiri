@@ -3,9 +3,18 @@
  * Part x/y are pattern units, footprint pads are mm, converted via TAPE_MM and the tape width.
  */
 import type { Circuit, PlacedPart, Terminal, Vec2 } from "./electronics.js";
-import { isTerminal, padAt, terminals, type Footprint } from "./footprint.js";
+import {
+  isTerminal, nearestTerminalMm, padAt, terminals, type Footprint,
+} from "./footprint.js";
 import { componentById } from "./library.js";
-import { GND_NET_ID, PWR_NET_ID } from "./net-palette.js";
+import {
+  applyPlacement, padOf, placeComponent, placementOf, type PlacedComponent,
+} from "./electronics-parts.js";
+// circular import with electronics-routing.js, safe since only used inside function bodies.
+// reuse partFit so the gap matches freeParts()
+import {
+  landingWidthFor, MIN_LAND_FRAC, padRoomFor, type PadField,
+} from "./electronics-routing.js";
 
 /** One resolved terminal: part, pad, position and net */
 export interface NetPoint {
@@ -15,6 +24,8 @@ export interface NetPoint {
   pad: string;
   /** Pad position in pattern units */
   at: Vec2;
+  /** Pad's smaller dimension in pattern units, for narrowing a leg onto it. Absent lays full tape width. */
+  padWidth?: number;
 }
 
 /** One resolved net: points that must end up on the same copper */
@@ -32,7 +43,8 @@ export interface NetlistFault {
     | "no-such-net"
     | "unknown-component"
     | "duplicate-terminal"
-    | "single-terminal-net";
+    | "single-terminal-net"
+    | "pads-too-close";
   /** User-facing, specific enough to act on */
   why: string;
   part?: number;
@@ -43,6 +55,8 @@ export interface NetlistFault {
 export interface Netlist {
   nets: ResolvedNet[];
   faults: NetlistFault[];
+  /** Every terminal of every wired part, unwired pins included, as metal runs must clear. Derived per call. */
+  fields: PadField[];
 }
 
 /** Footprint mm to pattern units, same as the router's private toFlat */
@@ -50,7 +64,10 @@ function toFlat(mm: number, tapeW: number, tapeMm: number): number {
   return (mm * tapeW) / tapeMm;
 }
 
-/** Pad position on the flat pattern. flip is a half turn about the part origin (no mirroring). */
+/**
+ * Pad position on the flat pattern. flip is a half turn about the origin. Free parts also turn by rot,
+ * and two-row footprints anchor on the common pad as rowShape/freeParts draw them. Seated parts ignore rot.
+ */
 export function padPosition(
   part: PlacedPart,
   fp: Footprint,
@@ -61,23 +78,39 @@ export function padPosition(
   // only terminals: mounting pads and _1 repeats would give copper routed to a hole
   const pad = fp[padName];
   if (!pad || !isTerminal(padName, pad)) return null;
-  const local = padAt(pad);
-  const s = part.flip ? -1 : 1;
-  return {
-    x: part.x + toFlat(local.x * s, tapeW, tapeMm),
-    y: part.y + toFlat(local.y * s, tapeW, tapeMm),
-  };
+  // placementOf in electronics-parts.ts does the placement, tested against all library parts
+  return applyPlacement(placementOf(part, fp, tapeW, tapeMm), padAt(pad));
 }
 
 /**
  * Resolve the netlist into the points each net must join, in declaration order.
- * Nets under two terminals are reported and dropped.
+ * Nets under two terminals are dropped, except a single pad on a net in railNets, which gets tapped.
  */
-export function resolveNetlist(circuit: Circuit, tapeW: number, tapeMm: number): Netlist {
+export function resolveNetlist(
+  circuit: Circuit,
+  tapeW: number,
+  tapeMm: number,
+  /** Nets the bus already laid rails for, by Trace2D.net */
+  railNets: ReadonlySet<string> = new Set(),
+): Netlist {
   const faults: NetlistFault[] = [];
   const parts = circuit.parts ?? [];
   const byId = new Map((circuit.nets ?? []).map((n) => [n.id, n]));
   const points = new Map<string, NetPoint[]>();
+  /** Parts with a terminal on some net */
+  const wiredParts = new Set<number>();
+  /** Placement per part, cached so many-pad parts are transformed once */
+  const placed = new Map<number, PlacedComponent>();
+  const placeOnce = (i: number): PlacedComponent | undefined => {
+    const got = placed.get(i);
+    if (got) return got;
+    const part = parts[i];
+    const comp = part ? componentById(part.component) : undefined;
+    if (!part || !comp) return undefined;
+    const made = placeComponent(part, comp.footprint, tapeW, tapeMm, i);
+    placed.set(i, made);
+    return made;
+  };
   for (const n of circuit.nets ?? []) points.set(n.id, []);
 
   const seen = new Set<string>();
@@ -123,15 +156,41 @@ export function resolveNetlist(circuit: Circuit, tapeW: number, tapeMm: number):
       continue;
     }
     seen.add(key);
-    const at = padPosition(part, comp.footprint, t.pad, tapeW, tapeMm);
-    if (!at) continue; // unreachable: `terminals()` above has already accepted this pad name
-    points.get(t.net)!.push({ part: t.part, pad: t.pad, at });
+    wiredParts.add(t.part);
+    const here = placeOnce(t.part);
+    const placedPad = here ? padOf(here, t.pad) : undefined;
+    if (!placedPad) continue; // unreachable: `terminals()` above has already accepted this pad name
+    const at = placedPad.at;
+    // min of pad size and room to the neighbour pad, binds on 2.54mm headers. See nearestTerminalMm.
+    const sepMm = nearestTerminalMm(comp.footprint, t.pad);
+    // PlacedPad.size is already flat and run-normalised, min of extents needs no transpose
+    const padWidth = Math.min(
+      Math.min(placedPad.size.w, placedPad.size.h),
+      landingWidthFor(toFlat(sepMm, tapeW, tapeMm), tapeW),
+    );
+    // report when even the floor can't be weeded, but still route at floor width
+    if (padRoomFor(toFlat(sepMm, tapeW, tapeMm), tapeW) < tapeW * MIN_LAND_FRAC) {
+      const needMm = ((tapeW * MIN_LAND_FRAC * 2) * tapeMm) / tapeW;
+      faults.push({
+        kind: "pads-too-close",
+        why:
+          `${part.component} pad "${t.pad}" is ${sepMm.toFixed(2)}mm from its nearest neighbour. ` +
+          `${tapeMm.toFixed(2)}mm tape needs about ${needMm.toFixed(2)}mm between pad centres to land on ` +
+          `one and still leave a strip that can be weeded, and cannot be cut narrower than ` +
+          `${(tapeMm * MIN_LAND_FRAC).toFixed(2)}mm. This part cannot be broken out pad by pad on this ` +
+          `tape: use a larger pattern, a narrower tape, or bridge these pads by hand.`,
+        part: t.part,
+        pad: t.pad,
+        net: t.net,
+      });
+    }
+    points.get(t.net)!.push({ part: t.part, pad: t.pad, at, padWidth });
   }
 
   const nets: ResolvedNet[] = [];
   for (const n of circuit.nets ?? []) {
     const pts = points.get(n.id)!;
-    if (pts.length < 2) {
+    if (pts.length < 2 && !(pts.length === 1 && railNets.has(n.id))) {
       faults.push({
         kind: "single-terminal-net",
         why:
@@ -144,22 +203,27 @@ export function resolveNetlist(circuit: Circuit, tapeW: number, tapeMm: number):
     }
     nets.push({ id: n.id, name: n.name, points: pts });
   }
-  return { nets, faults };
+
+  // fields from every wired part, so unwired pins count too
+  const fields: PadField[] = [];
+  for (const idx of wiredParts) {
+    const here = placeOnce(idx);
+    if (!here) continue;
+    for (const pad of here.pads) {
+      const sep = toFlat(nearestTerminalMm(here.footprint, pad.name), tapeW, tapeMm);
+      // reach is the part's pitch: past it copper can widen to the tape
+      fields.push({ at: pad.at, safe: landingWidthFor(sep, tapeW), reach: Number.isFinite(sep) ? sep : 0 });
+    }
+  }
+  return { nets, faults, fields };
 }
 
-/** Default nets for a new two-terminal part: first pad on PWR, other on GND. Only returned */
-export function defaultTerminals(
-  partIndex: number,
-  fp: Footprint,
-  nets: { id: string }[],
-): Terminal[] {
-  const ts = terminals(fp);
-  if (ts.length !== 2) return [];
-  // only if both seeded rails still exist by id, else the default would raise no-such-net
-  const has = (id: string): boolean => nets.some((n) => n.id === id);
-  if (!has(PWR_NET_ID) || !has(GND_NET_ID)) return [];
-  return [
-    { part: partIndex, pad: ts[0]![0], net: PWR_NET_ID },
-    { part: partIndex, pad: ts[1]![0], net: GND_NET_ID },
-  ];
-}
+/**
+ * There is no default netlist for a newly placed part, and `defaultTerminals` is gone (2026-08-28).
+ *
+ * It wired a two-pad part's terminals onto PWR and GND as it was dropped. Only LEDs ever reached it — the
+ * editor gated it on the component being an LED — on the reasoning that an anode and a cathode have one
+ * pair they can light on. The trouble was that the guess was *stored*: the sidebar showed it as the
+ * author's own assignment, and an LED meant for a signal net had to be un-wired before it could be wired.
+ * Placing a part and wiring it are two decisions and this made one of them silently.
+ */

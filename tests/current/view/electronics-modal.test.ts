@@ -230,19 +230,16 @@ describe("view/electronics-modal", () => {
       seat.dispatch("click", {});
     }
 
-    it("lands with its pads already on PWR and GND, the LED's own way round", () => {
-      // a free LED lands wired by default, editable in the pads panel
+    it("lands unwired, because placing a part and wiring it are two decisions", () => {
+      // a free LED lands unwired: a stored default PWR/GND looked like the author's choice
       const { modal } = openOn(grid2x2());
       armFreeLed(modal);
       tapFlat(modal, { x: 0.5, y: 0.5 });
 
       expect(modal.circuit.parts).toHaveLength(1);
-      const wired = modal.circuit.terminals.filter((t: any) => t.part === 0);
-      expect(wired, "the LED landed unwired").toHaveLength(2);
-      expect(wired.map((t: any) => t.net)).toEqual(["pwr", "gnd"]);
-      // anode to PWR: pads come in pad-number order and pad 1 is the anode
-      const pads = terminals(modal.armedLed().footprint).map(([name]) => name);
-      expect(wired.map((t: any) => t.pad)).toEqual([pads[0], pads[1]]);
+      expect(modal.circuit.terminals ?? [], "the LED arrived already wired").toHaveLength(0);
+      // its pads are still there to wire
+      expect(terminals(componentById("LED_1206")!.footprint).length).toBe(2);
     });
 
     it("stores nothing for an LED on a hinge, whose polarity is the router's to decide", () => {
@@ -258,32 +255,8 @@ describe("view/electronics-modal", () => {
       expect(sent.terminals ?? [], "terminals for a hinge LED reached the store").toHaveLength(0);
     });
 
-    it("wires the second one to its own pads, not the first one's", () => {
-      // Terminal.part is an index, so a later LED must not wire to part 0
-      const { modal } = openOn(grid2x2());
-      armFreeLed(modal);
-      tapFlat(modal, { x: 0.5, y: 0.5 });
-      tapFlat(modal, { x: 1.5, y: 0.5 });
-
-      expect(modal.circuit.parts).toHaveLength(2);
-      expect(modal.circuit.terminals.map((t: any) => t.part).sort()).toEqual([0, 0, 1, 1]);
-    });
-
-    it("leaves the pads unwired when the rails it would use are gone", () => {
-      // if PWR was deleted, do not recreate it or point at a missing net
-      const { modal } = openOn(grid2x2());
-      const pwr = modal.circuit.nets.findIndex((n: any) => n.id === "pwr");
-      modal.overlay.querySelectorAll(".el-net-del")[pwr].dispatch("click", {});
-      expect(modal.circuit.nets.map((n: any) => n.id)).not.toContain("pwr");
-
-      armFreeLed(modal);
-      tapFlat(modal, { x: 0.5, y: 0.5 });
-      expect(modal.circuit.parts).toHaveLength(1);
-      expect(modal.circuit.terminals, "wired to a net that does not exist").toHaveLength(0);
-    });
-
-    it("defaults nothing for a part that is not an LED", () => {
-      // free resistor has no polarity, so no default PWR/GND
+    it("defaults nothing for a part from the palette either, by the other placement path", () => {
+      // no part gets a default netlist. Covers the palette path, which writes circuit.parts separately
       const { modal } = openOn(grid2x2());
       modal.selectTool("battery");
       tapFlat(modal, { x: 0.5, y: 0.5 });
@@ -374,7 +347,7 @@ describe("view/electronics-modal", () => {
         const closed = html.lastIndexOf("</span>", at);
         return opened !== -1 && opened > closed;
       };
-      for (const cls of ["el-tool", "el-place", "el-view", "el-mirror"]) {
+      for (const cls of ["el-tool", "el-place", "el-view", "el-mirror", "el-auto"]) {
         const found = [...html.matchAll(new RegExp(`class="${cls}"`, "g"))];
         expect(found.length, `no .${cls} buttons at all`).toBeGreaterThan(0);
         for (const m of found) {
@@ -393,6 +366,83 @@ describe("view/electronics-modal", () => {
         .map((l: any) => String(l.textContent).trim())
         .filter((t: string) => t.length > 0);
       expect(new Set(labels).size, `duplicate group captions: ${labels.join(", ")}`).toBe(labels.length);
+    });
+  });
+
+  describe("when the copper is re-planned", () => {
+    /** The grid with an LED placed, so there is copper to go stale */
+    function withCopper(): { modal: any; edits: unknown[] } {
+      const got = openOn(grid2x2());
+      got.modal.selectTool("battery");
+      tapFlat(got.modal, { x: 0.5, y: 0.5 });
+      got.modal.selectTool("led");
+      tapFlat(got.modal, { x: 1, y: 0.5 });
+      return got;
+    }
+
+    /** Press a toolbar button by class */
+    function press(modal: any, cls: string, i = 0): void {
+      modal.overlay.querySelectorAll(`.${cls}`)[i].dispatch("click", {});
+    }
+
+    it("re-plans on every edit by default, as it always has", () => {
+      const { modal } = withCopper();
+      const before = modal.routed.traces.length;
+      expect(before).toBeGreaterThan(0);
+      modal.selectTool("led");
+      tapFlat(modal, { x: 0.5, y: 1 }); // a second hinge
+      expect(modal.routed.traces.length).not.toBe(before);
+      expect(modal.stale).toBe(false);
+    });
+
+    it("leaves the copper alone under Manual, and says the drawing is out of date", () => {
+      // Manual keeps the old plan and marks it stale in the status line and Route button
+      const { modal } = withCopper();
+      const kept = modal.routed;
+      press(modal, "el-auto", 1); // Manual
+      modal.selectTool("led");
+      tapFlat(modal, { x: 0.5, y: 1 });
+      expect(modal.circuit.leds).toHaveLength(2); // the edit landed
+      expect(modal.routed, "the plan is the one from before the edit").toBe(kept);
+      expect(modal.stale).toBe(true);
+      expect(modal.statusEl.textContent).toContain("out of date");
+      expect(modal.overlay.querySelector(".el-route").classList.contains("is-stale")).toBe(true);
+    });
+
+    it("plans on request, without calling that an edit", () => {
+      // Route changes no circuit, so no edit goes to the store
+      const { modal, edits } = withCopper();
+      press(modal, "el-auto", 1);
+      modal.selectTool("led");
+      tapFlat(modal, { x: 0.5, y: 1 });
+      const n = edits.length;
+      press(modal, "el-route");
+      expect(modal.stale).toBe(false);
+      expect(modal.routed.traces.length).toBeGreaterThan(0);
+      expect(edits).toHaveLength(n);
+      expect(modal.statusEl.textContent).not.toContain("out of date");
+    });
+
+    it("re-plans the moment Auto is turned back on", () => {
+      // otherwise the mode claims live copper while the screen shows stale copper
+      const { modal } = withCopper();
+      press(modal, "el-auto", 1);
+      modal.selectTool("led");
+      tapFlat(modal, { x: 0.5, y: 1 });
+      expect(modal.stale).toBe(true);
+      press(modal, "el-auto", 0); // Auto
+      expect(modal.stale).toBe(false);
+      expect(modal.autoRoute).toBe(true);
+    });
+
+    it("clears the copper on Clear all whatever the mode says", () => {
+      // Clear removes the copper too
+      const { modal } = withCopper();
+      press(modal, "el-auto", 1);
+      press(modal, "el-clear");
+      expect(modal.circuit.leds).toEqual([]);
+      expect(modal.routed.traces).toEqual([]);
+      expect(modal.stale).toBe(false);
     });
   });
 
@@ -471,8 +521,8 @@ describe("view/electronics-modal", () => {
 
     expect(edits).toHaveLength(base + 1);
     expect((edits[base] as any).leds).toHaveLength(1);
-    // Two real pads, in the PCB palette's copper and mask, inside the parts group.
-    expect(modal.svg.innerHTML).toContain("el-part-marks");
+    // two pads in PCB copper and mask, inside the copper layer
+    expect(modal.svg.innerHTML).toContain('<g id="F.Cu">');
     expect(modal.svg.innerHTML).toContain(PCB_COLOURS.mask);
     expect(modal.drawnParts().map((d: any) => d.component)).toEqual(["LED_1206"]);
     expect(modal.drawnParts()[0].shape.leads).toHaveLength(2);
@@ -744,7 +794,7 @@ describe("view/electronics-modal", () => {
       expect(edits.length).toBeGreaterThan(base);
       expect(circuit.resistors).toHaveLength(1);
       // On screen, not merely in the circuit: nothing else re-renders the modal.
-      expect(modal.svg.innerHTML).toContain("el-part-marks");
+      expect(modal.svg.innerHTML).toContain('<g id="F.Cu">');
       expect(modal.svg.innerHTML).toContain(PCB_COLOURS.copper);
     });
 
@@ -886,7 +936,7 @@ describe("view/electronics-modal", () => {
 
       // On the canvas, not merely in the circuit.
       expect(modal.svg.innerHTML).not.toBe(before);
-      expect(modal.svg.innerHTML).toContain("el-part-marks");
+      expect(modal.svg.innerHTML).toContain('<g id="F.Cu">');
       // drawn from its own footprint: 26 terminals, 26 contacts
       const drawn = modal.routedParts().find((p: any) => p.source === 0);
       expect(drawn).toBeDefined();
@@ -1044,15 +1094,18 @@ describe("view/electronics-modal", () => {
       // Including the parts that were refused before...
       for (const id of ["R_1206", "C_1206", "SW_SPDT"]) expect(offered).toContain(id);
       expect(offered.some((id: string) => /USB_C/.test(id)), "no USB socket on offer").toBe(true);
-      // except the three parts the fixed tools place
-      for (const id of ["LED_1206", "LED_0603", "BAT_COIN_20"]) expect(offered).not.toContain(id);
+      // LEDs are offered too, the LED tool still places one across a hinge
+      for (const id of ["LED_1206", "LED_0603"]) expect(offered).toContain(id);
+      // the battery is the one fixed part, it pins to a face
+      expect(offered).not.toContain("BAT_COIN_20");
       // a single control for the whole library
       const tools = modal.overlay.querySelectorAll(".el-tool").map((b: any) => b.dataset.tool);
       expect(tools.filter((t: string) => offered.includes(t))).toEqual([]);
     });
 
     /** Parts placed by the fixed tools, never offered by the library picker */
-    const FIXED = new Set(["LED_1206", "LED_0603", "BAT_COIN_20"]);
+    // only the battery, LEDs are ordinary parts
+    const FIXED = new Set(["BAT_COIN_20"]);
 
     /** Library picker rows: value, text, disabled */
     function rows(modal: any): { value: string; text: string; disabled: boolean }[] {
@@ -1170,16 +1223,19 @@ describe("view/electronics-modal", () => {
       modal.selectPlaceMode("free");
       pick(modal, "C_1206");
       const select = modal.overlay.querySelector(".el-part");
-      select.value = "LED_1206"; // placed by the LED tool, never by the library picker
+      // the battery, since arming an LED is legitimate
+      select.value = "BAT_COIN_20"; // placed by the battery tool, never by the library picker
       select.dispatch("change", {});
       expect(modal.tool).toBe("C_1206");
     });
 
     it("says how many parts are on offer, and counts the hits while searching", () => {
-      // the count line gives how many parts are offered and that typing finds them
+      // the count line says how many parts are offered. The search hint is the box's placeholder
       const { modal } = openOn(grid2x2());
       const count = modal.overlay.querySelector(".el-part-count");
-      expect(count.textContent).toBe(`${rows(modal).length} parts — search by name or package`);
+      expect(count.textContent).toBe(`${rows(modal).length} parts`);
+      expect(modal.overlay.querySelector(".el-part-search").getAttribute("placeholder"))
+        .toBe("Search by name or package");
 
       search(modal, "resistor");
       expect(count.textContent).toContain(`${rows(modal).length} match`);
@@ -1308,7 +1364,7 @@ describe("view/electronics-modal", () => {
       const moved = Math.hypot(modal.circuit.parts[0].x - off.x, modal.circuit.parts[0].y - off.y);
       expect(moved, "stored the raw click, not the snap").toBeGreaterThan(1e-9);
       // on screen too, nothing else re-renders the modal
-      expect(modal.svg.innerHTML).toContain("el-part-marks");
+      expect(modal.svg.innerHTML).toContain('<g id="F.Cu">');
       expect(modal.svg.innerHTML).toContain(PCB_COLOURS.mask);
     });
 
@@ -1323,7 +1379,10 @@ describe("view/electronics-modal", () => {
       expect(sent.parts).toEqual(modal.circuit.parts);
       expect(sent.parts, "the clone shares the array with the modal's own circuit").not.toBe(modal.circuit.parts);
       expect(sent.parts[0], "the clone shares a part object").not.toBe(modal.circuit.parts[0]);
-      expect(sent.parts[0]).toEqual({ component: "R_2010", x: expect.any(Number), y: expect.any(Number) });
+      // rot must survive the clone: a seated part takes its run's angle at drop time (placementOf)
+      expect(sent.parts[0]).toEqual({
+        component: "R_2010", x: expect.any(Number), y: expect.any(Number), rot: expect.any(Number),
+      });
     });
 
     it("selects a placed part when it is tapped again, and removes it on Delete", () => {
@@ -1415,6 +1474,37 @@ describe("view/electronics-modal", () => {
       const kept = { ...modal.circuit.parts[0] };
       (globalThis as any).document.dispatch("keydown", { key: "Delete" });
       expect(modal.circuit.parts).toEqual([kept]);
+    });
+
+    it("puts a picked part down on the next tap instead of dropping another copy", () => {
+      // placing is always armed, so tapping away from a selected part must not place another
+      const { modal } = withRails();
+      modal.selectPlaceMode("free");
+      pick(modal, "C_1206");
+      const run = modal.routed.traces.find((t: any) => t.net === "pwr");
+      tapFlat(modal, alongRun(run, 0.25));
+      expect(modal.circuit.parts).toHaveLength(1);
+
+      tapFlat(modal, modal.circuit.parts[0]); // pick it up
+      expect(modal.selected).toEqual({ kind: "part", index: 0 });
+
+      tapFlat(modal, alongRun(run, 0.75)); // and tap away
+      expect(modal.circuit.parts, "the tap that deselects placed a part").toHaveLength(1);
+      expect(modal.selected).toBeNull();
+
+      // the next tap places, only one tap is swallowed
+      tapFlat(modal, alongRun(run, 0.75));
+      expect(modal.circuit.parts).toHaveLength(2);
+    });
+
+    it("keeps placing on tap after tap, because placing does not count as picking one up", () => {
+      // a selection made by placing swallows nothing
+      const { modal } = withRails();
+      modal.selectPlaceMode("free");
+      pick(modal, "C_1206");
+      const run = modal.routed.traces.find((t: any) => t.net === "pwr");
+      for (const u of [0.2, 0.5, 0.8]) tapFlat(modal, alongRun(run, u));
+      expect(modal.circuit.parts).toHaveLength(3);
     });
 
     it("turns a selected part round on R, and hands the choice back on a second press", () => {
@@ -1821,15 +1911,21 @@ describe("view/electronics-modal", () => {
       // LED shares the group, so count the capacitor alone
       const drawn = modal.drawnParts().filter((d: any) => d.component === "C_1206");
       expect(drawn).toHaveLength(1);
-      const group = /<g class="el-part-marks">([\s\S]*?)<\/g>/.exec(html);
-      expect(group, "the parts are not drawn in their own group").toBeTruthy();
-      const marks = group![1]!;
+      // grouped by layer across the board like svg-pcb, so read pads from the layer groups
+      const groupOf = (id: string): string => {
+        const m = new RegExp(`<g id="${id}"[^>]*>([\\s\\S]*?)</g>`).exec(html);
+        expect(m, `the board has no ${id} layer`).toBeTruthy();
+        return m![1]!;
+      };
+      const marks = groupOf("F.Cu") + groupOf("F.Mask") + groupOf("origins");
       // one copper and one mask path per footprint terminal, counted from the library
       const pins = terminals(drawn[0].footprint).length;
       expect(pins).toBe(2); // a 1206 capacitor
       expect(drawn[0].shape.leads).toHaveLength(pins);
       // counted over the whole group, LED pads included
       const all = modal.drawnParts().reduce((n: number, d: any) => n + terminals(d.footprint).length, 0);
+      // copper has no stroke, the opaque mask covers it
+      expect(groupOf("F.Cu"), "the pads still carry the kiri rim").not.toContain("stroke-width");
       const copper = marks.match(new RegExp(`fill="${PCB_COLOURS.copper}"`, "g")) ?? [];
       const mask = marks.match(new RegExp(`fill="${PCB_COLOURS.mask}"`, "g")) ?? [];
       expect(copper).toHaveLength(all);
@@ -1947,68 +2043,54 @@ describe("view/electronics-modal", () => {
   });
 
 
+  it("lands a net's copper on the pad the canvas draws, in the canvas's own flipped frame", () => {
+    // tp() maps y to maxY - y, so the canvas frame is mirrored and an across-run perpendicular flips sign
+    // partShape must use flat units like placementOf. Only a test through tp() sees this
+    const { modal } = openOn(grid2x2());
+    const f = modal.faces;
+    modal.circuit = {
+      ...modal.circuit,
+      parts: [
+        { component: "Module_XIAO_Generic_SocketSMD", x: f[0].centroid.x, y: f[0].centroid.y, free: true, rot: 0 },
+        { component: "C_1206", x: f[3].centroid.x, y: f[3].centroid.y, free: true, rot: 0 },
+      ],
+      terminals: [{ part: 0, pad: "1", net: "pwr" }, { part: 1, pad: "1", net: "pwr" }],
+    };
+    modal.render();
+
+    const xiao = modal.drawnParts().find((d: any) => d.component.startsWith("Module_XIAO"));
+    expect(xiao, "the socket was not drawn at all").toBeTruthy();
+    const traces = modal.routed.traces.filter((t: any) => t.net === "pwr");
+    expect(traces.length, "the net laid no copper to land anywhere").toBeGreaterThan(0);
+    // every endpoint of the net's copper, in the drawn frame
+    const ends = traces
+      .flatMap((t: any) => [t.pts[0], t.pts[t.pts.length - 1]])
+      .map((p: any) => modal.tp(p));
+    const reach = (name: string): number => {
+      const l = xiao.shape.leads.find((q: any) => q.name === name);
+      const c = { x: (l.a.x + l.b.x) / 2, y: (l.a.y + l.b.y) / 2 };
+      return Math.min(...ends.map((e: any) => Math.hypot(e.x - c.x, e.y - c.y)));
+    };
+
+    expect(reach("1"), "no copper ends on the pad the canvas labels 1").toBeLessThan(1e-6);
+    // pad 5 is where the mirrored frame put it
+    expect(reach("5"), "copper ends on drawn pad 5 — the frame's reflection is back").toBeGreaterThan(5);
+  });
+
   describe("which LED", () => {
-    /** The LED tool's own package picker */
-    function ledPicker(modal: any): any {
-      return modal.overlay.querySelector(".el-led-part");
-    }
-
-    /** Choose an LED package through that picker */
-    function pickLed(modal: any, id: string): void {
-      const select = ledPicker(modal);
-      select.value = id;
-      select.dispatch("change", {});
-    }
-
-    it("offers both LED packages on a control of its own, and starts on the 1206", () => {
-      // LEDs stay out of the library picker, on a rail both pads would land on one net
-      const { modal } = openOn(grid2x2());
-      const options = ledPicker(modal).querySelectorAll("option");
-      expect(options.map((o: any) => o.value)).toEqual(["LED_1206", "LED_0603"]);
-      // each row names its part
-      expect(options.map((o: any) => o.textContent).join(" ")).toContain("LED SMD 0603");
-      // And the default is the part every LED was before there was a choice.
-      expect(ledPicker(modal).value).toBe("LED_1206");
-      // a single picker for packages
-      const tools = modal.overlay.querySelectorAll(".el-tool").map((b: any) => b.dataset.tool);
-      for (const id of ["LED_1206", "LED_0603"]) expect(tools).not.toContain(id);
-    });
-
-    it("arms the LED tool when a package is chosen", () => {
-      // choosing a package arms the LED tool
-      const { modal } = openOn(grid2x2());
-      modal.selectTool("battery");
-      pickLed(modal, "LED_0603");
-      expect(modal.tool).toBe("led");
-      expect(ledPicker(modal).classList.contains("is-active")).toBe(true);
-    });
-
-    it("writes the chosen package onto the LED, and the default as an absence", () => {
-      // component absent means LED_1206, so old circuits load unchanged and serialise the same
-      const { modal, edits } = openOn(grid2x2());
-      modal.selectTool("led");
-      tapFlat(modal, modal.gaps[0].point);
-      expect(modal.circuit.leds[0]).toEqual({ a: modal.circuit.leds[0].a, b: modal.circuit.leds[0].b });
-      expect(modal.circuit.leds[0].component).toBeUndefined();
-
-      pickLed(modal, "LED_0603");
-      tapFlat(modal, modal.gaps[1].point);
-      expect(modal.circuit.leds[1].component).toBe("LED_0603");
-
-      // component survives the clone into the store
-      const sent = edits[edits.length - 1] as any;
-      expect(sent.leds.map((l: any) => l.component)).toEqual([undefined, "LED_0603"]);
-    });
-
     it("draws each LED from its own footprint, so two packages on one circuit differ", () => {
-      // each LED uses its own footprint
+      // saved circuits may name either package, so each LED uses its own footprint
       const { modal } = openOn(grid2x2());
       modal.selectTool("battery");
       tapFlat(modal, { x: 0.5, y: 0.5 });
       modal.selectTool("led");
       tapFlat(modal, modal.gaps[0].point);
-      pickLed(modal, "LED_0603");
       tapFlat(modal, modal.gaps[1].point);
+      // The second is a 0603, the way a file that carries one says so.
+      modal.circuit = {
+        ...modal.circuit,
+        leds: modal.circuit.leds.map((l: any, i: number) => (i === 1 ? { ...l, component: "LED_0603" } : l)),
+      };
 
       const leds = modal.drawnParts().filter((d: any) => d.component.startsWith("LED_"));
       expect(leds.map((d: any) => d.component)).toEqual(["LED_1206", "LED_0603"]);
@@ -2025,22 +2107,80 @@ describe("view/electronics-modal", () => {
       expect(leds[0].shape.leads.map((l: any) => l.name)).toEqual(["1", "2"]);
     });
 
+    it("places a hinge LED as the default package, naming it by leaving the field out", () => {
+      // no LED package picker in the toolbar. component stays absent so old and new circuits serialise alike
+      const { modal, edits } = openOn(grid2x2());
+      expect(modal.overlay.querySelector(".el-led-part"), "the LED package picker is still in the toolbar")
+        .toBe(null);
+
+      modal.selectTool("led");
+      tapFlat(modal, modal.gaps[0].point);
+      expect(modal.circuit.leds).toEqual([{ a: modal.gaps[0].faceA, b: modal.gaps[0].faceB }]);
+      // survives the clone with no invented field
+      const sent = edits[edits.length - 1] as any;
+      expect(sent.leds.map((l: any) => l.component)).toEqual([undefined]);
+    });
+
     it("keeps the hinge pick radius off the LED's size", () => {
       // pick radius depends on the pattern size
       const { modal } = openOn(grid2x2());
-      const before = modal.pickRadius();
-      pickLed(modal, "LED_0603");
-      expect(modal.pickRadius()).toBe(before);
       const diag = Math.hypot(
         modal.bounds.maxX - modal.bounds.minX, modal.bounds.maxY - modal.bounds.minY,
       );
-      expect(before).toBe(Math.max(2, diag * 0.06));
-      // And a 0603 still lands on the hinge it was tapped at.
-      modal.selectTool("led");
-      tapFlat(modal, modal.gaps[0].point);
-      expect(modal.circuit.leds).toEqual([
-        { a: modal.gaps[0].faceA, b: modal.gaps[0].faceB, component: "LED_0603" },
-      ]);
+      expect(modal.pickRadius()).toBe(Math.max(2, diag * 0.06));
+    });
+
+    it("paints a declared net's copper in the colour the author gave it, not in GND black", () => {
+      // fill= loses to any CSS rule, so net colour must be emitted as style to beat .el-tape-gnd
+      const { modal } = openOn(grid2x2());
+      modal.circuit = {
+        ...modal.circuit,
+        nets: [{ id: "sig", name: "SIG", color: "#16a34a" }],
+        parts: [
+          { component: "R_1206", x: modal.faces[0].centroid.x, y: modal.faces[0].centroid.y, free: true },
+          { component: "R_1206", x: modal.faces[1].centroid.x, y: modal.faces[1].centroid.y, free: true },
+        ],
+        terminals: [{ part: 0, pad: "1", net: "sig" }, { part: 1, pad: "1", net: "sig" }],
+      };
+      modal.render();
+
+      const html = modal.svg.innerHTML as string;
+      if (html.includes("el-tape el-tape-gnd")) {
+        // net colour as inline style so a class cannot override it
+        expect(html).toContain("style=\"fill:#16a34a\"");
+        expect(html).not.toMatch(/class="el-tape el-tape-gnd" fill="#16a34a"/);
+      }
+    });
+
+    it("draws a line from a terminal the router could not reach to the copper it belongs on, and none once the net is whole", () => {
+      // stranded pads get a line on the canvas, and it goes once copper joins them
+      const { modal } = openOn(grid2x2());
+
+      // net with pads on faces the router cannot join: no battery, no copper
+      modal.circuit = {
+        ...modal.circuit,
+        nets: [{ id: "x1", name: "X1", color: "#1f6feb" }],
+        parts: [
+          { component: "R_1206", x: modal.faces[0].centroid.x, y: modal.faces[0].centroid.y, free: true },
+          // off the material, faceOfPoint returns -1 so it can never be reached
+          { component: "R_1206", x: 100, y: 100, free: true },
+        ],
+        terminals: [
+          { part: 0, pad: "1", net: "x1" },
+          { part: 1, pad: "1", net: "x1" },
+        ],
+      };
+      modal.render();
+
+      const stranded = (modal.routed.nets ?? []).reduce(
+        (a: number, n: any) => a + n.stranded.length, 0);
+      expect(stranded, "the fixture is meant to strand a terminal").toBeGreaterThan(0);
+      expect(modal.svg.innerHTML).toContain("el-ratsnest");
+
+      // no netlist, nothing missing
+      modal.circuit = { ...modal.circuit, nets: [], terminals: [] };
+      modal.render();
+      expect(modal.svg.innerHTML).not.toContain("el-ratsnest");
     });
 
     it("rings an LED the copper never reached, and the one that is selected", () => {
@@ -2086,8 +2226,8 @@ describe("view/electronics-modal", () => {
       tapFlat(modal, { x: 0.3, y: 0.3 });
       expect(modal.wire.drawing()).toBe(true);
 
-      // switching tools drops a half-drawn wire
-      toolBtn(modal, "led").click();
+      // switching tools drops a half-drawn wire. Any tool works, battery is used
+      toolBtn(modal, "battery").click();
       expect(modal.wire.drawing()).toBe(false);
       expect(modal.circuit.wires ?? []).toHaveLength(0);
     });

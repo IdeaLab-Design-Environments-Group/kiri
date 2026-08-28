@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { flatFaces, gapGraph, ledOf, type Circuit, type Vec2 } from "../../../src/model/electronics.js";
 import { DEFAULT_SHEET, minWebMm } from "../../../src/model/fold-strain.js";
 import { planNets } from "../../../src/model/net-routing.js";
-import { TAPE_MM, planRoutes, tapeWidthFor } from "../../../src/model/electronics-routing.js";
+import { TAPE_MM, planRoutes, tapeWidthFor, type Trace2D } from "../../../src/model/electronics-routing.js";
 import type { ResolvedNet } from "../../../src/model/netlist.js";
 
 const EXAMPLES = new URL("../../../public/examples/", import.meta.url).pathname;
@@ -31,8 +31,14 @@ function nearestBetweenNets(traces: { net: string; pts: Vec2[] }[]): number {
     const t = L ? Math.max(0, Math.min(1, ((c.x - a.x) * dx + (c.y - a.y) * dy) / L)) : 0;
     return Math.hypot(c.x - (a.x + t * dx), c.y - (a.y + t * dy));
   };
+  // a crossing is distance zero, the four-projection minimum alone misses it (see net-routing.ts nearestOn)
+  const crosses = (a: Vec2, b: Vec2, c: Vec2, d: Vec2): boolean => {
+    const o = (p: Vec2, q: Vec2, r: Vec2): number =>
+      (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x);
+    return ((o(a, b, c) > 0) !== (o(a, b, d) > 0)) && ((o(c, d, a) > 0) !== (o(c, d, b) > 0));
+  };
   const segSeg = (p: Vec2, q: Vec2, r: Vec2, s: Vec2): number =>
-    Math.min(ptSeg(p, q, r), ptSeg(p, q, s), ptSeg(r, s, p), ptSeg(r, s, q));
+    crosses(p, q, r, s) ? 0 : Math.min(ptSeg(p, q, r), ptSeg(p, q, s), ptSeg(r, s, p), ptSeg(r, s, q));
   let min = Infinity;
   for (let i = 0; i < traces.length; i++) {
     for (let j = i + 1; j < traces.length; j++) {
@@ -92,6 +98,42 @@ describe("model/net-routing", () => {
       }
       expect(len).toBeGreaterThan(0);
     }
+  });
+
+  it("narrows a leg onto a pad's own width, but not onto one that never said its size", () => {
+    // a leg's ends narrow to the NetPoint padWidth, its middle and unsized ends stay tape width
+    const { faces, gaps, tapeW } = load("house.fkld");
+    const narrow = tapeW * 0.2;
+    const withWidth: ResolvedNet = {
+      id: "n1", name: "PWR",
+      points: [
+        { part: 0, pad: "1", at: faces[0]!.centroid, padWidth: narrow },
+        { part: 1, pad: "1", at: faces[4]!.centroid }, // no padWidth: an ordinary pad
+      ],
+    };
+    const r = planNets([withWidth], faces, gaps, tapeW);
+    expect(r.nets[0]!.stranded).toEqual([]);
+    expect(r.traces).toHaveLength(1);
+    const t = r.traces[0]!;
+    // the face 0 end narrows, the far end stays full tape
+    const nearFace0 = (p: Vec2): boolean =>
+      Math.hypot(p.x - faces[0]!.centroid.x, p.y - faces[0]!.centroid.y) < 1e-6;
+    const widths = t.widths;
+    expect(widths).toBeDefined();
+    expect(widths![0]).toBeCloseTo(nearFace0(t.pts[0]!) ? narrow : tapeW, 9);
+    expect(widths![widths!.length - 1]!).toBeCloseTo(
+      nearFace0(t.pts[t.pts.length - 1]!) ? narrow : tapeW, 9,
+    );
+    // only the two ends narrow
+    for (let i = 1; i < widths!.length - 1; i++) expect(widths![i]).toBeCloseTo(tapeW, 9);
+  });
+
+  it("leaves a leg between two ordinary pads with no widths array at all", () => {
+    // no padWidth on either end means no widths field at all
+    const { faces, gaps, tapeW } = load("house.fkld");
+    const r = planNets([netOn("n1", "PWR", faces, [0, 4])], faces, gaps, tapeW);
+    expect(r.traces).toHaveLength(1);
+    expect(r.traces[0]!.widths).toBeUndefined();
   });
 
   describe("the no-overlap condition", () => {
@@ -156,10 +198,10 @@ describe("model/net-routing", () => {
   });
 
   it("reaches most of the netlist, not merely a clear part of it", () => {
-    // pinned connection counts per example, so stranding more is caught as a regression
+    // pinned connections per example, check crossings before raising one
     for (const [name, want] of [
       ["house.fkld", 7],
-      ["church.fkld", 7],
+      ["church.fkld", 5],
       ["akde-hex.fkld", 7],
     ] as [string, number][]) {
       const { faces, gaps, tapeW } = load(name);
@@ -175,7 +217,9 @@ describe("model/net-routing", () => {
       const r = planNets(nets, faces, gaps, tapeW);
       const reached = 9 - r.nets.reduce((a, x) => a + x.stranded.length, 0);
       expect(reached, `${name} terminals reached`).toBeGreaterThanOrEqual(want);
+      // nearestBetweenNets returns 0 for a crossing, so a short now fails this
       expect(nearestBetweenNets(r.traces), `${name} clearance`).toBeGreaterThanOrEqual(tapeW);
+      expect(nearestBetweenNets(r.traces), `${name} has a net-to-net crossing`).toBeGreaterThan(0);
     }
   });
 
@@ -273,6 +317,88 @@ describe("model/net-routing", () => {
     expect(nearestAcross(netRuns, others), "netlist against bus").toBeGreaterThanOrEqual(tapeW);
   });
 
+  describe("tapping the bus rail", () => {
+    /** house with battery, one hinge LED, and a part on face `on` with pad 1 on net `id` */
+    function tapped(id: string, on = 9): { plain: ReturnType<typeof planRoutes>; r: ReturnType<typeof planRoutes>; bus: Trace2D[]; tapeW: number } {
+      const fold = JSON.parse(readFileSync(`${EXAMPLES}house.fkld`, "utf8"));
+      const faces = flatFaces(fold);
+      const gaps = gapGraph(fold, faces).gaps;
+      const led = ledOf(gaps[0]!.faceA, gaps[0]!.faceB);
+      const bus: Circuit = { leds: [led], battery: { face: 0 } };
+      const r = planRoutes(faces, gaps, {
+        ...bus,
+        parts: [{ component: "R_1206", x: faces[on]!.centroid.x, y: faces[on]!.centroid.y }],
+        nets: [{ id: "pwr", name: "PWR" }, { id: "gnd", name: "GND" }],
+        terminals: [{ part: 0, pad: "1", net: id }],
+      });
+      // bus as laid in this plan, since seating the part can break a run, net runs come from `nets`
+      const netted = new Set(r.nets.flatMap((n) => n.traces));
+      return { plain: planRoutes(faces, gaps, bus), r, bus: r.traces.filter((t) => !netted.has(t)), tapeW: tapeWidthFor(faces) };
+    }
+
+    it("wires a lone pad on PWR to the rail instead of calling it a fault", () => {
+      // a single PWR pad was reported single-terminal-net while the sidebar showed PWR as wired
+      const { r } = tapped("pwr");
+      expect(r.netFaults.map((f) => f.net)).not.toContain("pwr");
+      const pwr = r.nets.find((n) => n.id === "pwr")!;
+      expect(pwr.railTap).toBe("laid");
+      expect(pwr.stranded).toEqual([]);
+      expect(pwr.traces.length).toBe(1); // one pad, so the tap leg is the whole of this net's copper
+    });
+
+    it("lands the tap ON the rail, not near it", () => {
+      // the tap must reach the rail, so the net's own rail is excluded from the clearance gate
+      const { r, bus, tapeW } = tapped("pwr");
+      const rail = bus.filter((t) => t.net === "pwr");
+      const tap = r.nets.find((n) => n.id === "pwr")!.traces;
+      expect(nearestAcross(tap, rail)).toBeLessThan(tapeW * 1e-6);
+    });
+
+    it("keeps a tap clear of the other rail", () => {
+      // PWR may touch PWR but not GND
+      const { r, bus, tapeW } = tapped("pwr");
+      const gnd = bus.filter((t) => t.net === "gnd");
+      const tap = r.nets.find((n) => n.id === "pwr")!.traces;
+      expect(tap.length).toBeGreaterThan(0);
+      expect(nearestAcross(tap, gnd), "PWR tap against the GND rail").toBeGreaterThanOrEqual(tapeW);
+    });
+
+    it("reports a tap it cannot lay clear rather than laying it across the other rail", () => {
+      // face 5 on PWR has no room for a third strip beside the pinched rails, so it must strand
+      const { r, bus, tapeW } = tapped("pwr", 5);
+      const pwr = r.nets.find((n) => n.id === "pwr")!;
+      expect(pwr.railTap).toBe("failed");
+      expect(pwr.traces).toEqual([]);
+      expect(pwr.why, "and says what to do about it").toMatch(/rail/);
+      expect(nearestAcross(pwr.traces, bus.filter((t) => t.net === "gnd")))
+        .toBeGreaterThanOrEqual(tapeW); // vacuous, nothing was laid
+    });
+
+    it("leaves a net with no rail of its own exactly as it was", () => {
+      // only the two bus ids get a tap, a single pad on a user net is still a fault
+      const fold = JSON.parse(readFileSync(`${EXAMPLES}house.fkld`, "utf8"));
+      const faces = flatFaces(fold);
+      const gaps = gapGraph(fold, faces).gaps;
+      const led = ledOf(gaps[0]!.faceA, gaps[0]!.faceB);
+      const r = planRoutes(faces, gaps, {
+        leds: [led],
+        battery: { face: 0 },
+        parts: [{ component: "R_1206", x: faces[5]!.centroid.x, y: faces[5]!.centroid.y }],
+        nets: [{ id: "s", name: "SIG" }],
+        terminals: [{ part: 0, pad: "1", net: "s" }],
+      });
+      expect(r.netFaults.map((f) => f.kind)).toContain("single-terminal-net");
+      expect(r.nets.map((n) => n.id)).not.toContain("s");
+    });
+
+    it("does not tap a rail that is not there", () => {
+      // planNets alone has no rail to tap
+      const { faces, gaps, tapeW } = load("house.fkld");
+      const r = planNets([netOn("pwr", "PWR", faces, [0, 4])], faces, gaps, tapeW);
+      expect(r.nets[0]!.railTap).toBe("none");
+    });
+  });
+
   it("reports a malformed netlist through planRoutes rather than dropping it", () => {
     // net faults must reach the app
     const fold = JSON.parse(readFileSync(`${EXAMPLES}house.fkld`, "utf8"));
@@ -303,8 +429,8 @@ describe("model/net-routing", () => {
   describe("how far apart the sheet makes them stay", () => {
     it("holds nets further apart on a sheet too thin to weed at a tape width, and pays for it", () => {
       // clearance is the larger of a tape width and the web the substrate needs (2.8 tapes on 0.05mm film)
-      // four nets on house, where the ordinary rule comes closer than the film allows
-      const { faces, gaps, tapeW } = load("house.fkld");
+      // akde-hex since house never comes within 2.8 tapes
+      const { faces, gaps, tapeW } = load("akde-hex.fkld");
       const nets = [0, 1, 2, 3].map((n) => ({
         id: `n${n}`,
         name: `N${n}`,

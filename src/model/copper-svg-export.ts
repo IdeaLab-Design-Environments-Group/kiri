@@ -2,10 +2,10 @@
 import type { FoldFile } from "./fold-file.js";
 import type { Vec2 } from "./electronics.js";
 // DEFAULT_LED comes from the router so there's one definition
-import { DEFAULT_LED, type Trace2D, acrossRun, landingWidth } from "./electronics-routing.js";
+import { DEFAULT_LED, type Trace2D, acrossRun, landingWidth, narrowedTo } from "./electronics-routing.js";
 import { printScale } from "./print-scale.js";
 import { type Box, type Footprint, type Pad, holes, MM_PER_INCH, padAt, padSize, terminals } from "./footprint.js";
-import { type AcrossPart, acrossPart, inlineNamedTerminals, padAxis, padRunBox } from "./parts.js";
+import { type AcrossPart, acrossPart, inlineNamedTerminals, padAxis, padRunBox, seatSigns } from "./parts.js";
 import { R_1206, SW_SPDT } from "./footprints.generated.js";
 import { footprintById } from "./library.js";
 import { designators, partSvg } from "./part-render.js";
@@ -200,13 +200,13 @@ export function stripOutline(
   tapeW: number,
   pads: LedPads[] = [],
 ): Vec2[] {
-  // part lands carry their own width, plain tape uses tapeW
-  return outlineStrip(t.pts, widthsFor(t, t.width ?? tapeW, pads));
+  // part-pad legs carry per-point widths, lands one narrow width, plain tape uses tapeW
+  return outlineStrip(t.pts, t.widths ?? widthsFor(t, t.width ?? tapeW, pads));
 }
 
 /** Narrowest cut width of this trace in pattern units. Reads widthsFor, same as the outline. */
 export function narrowestWidth(t: Trace2D, tapeW: number, pads: LedPads[] = []): number {
-  const ws = widthsFor(t, t.width ?? tapeW, pads);
+  const ws = t.widths ?? widthsFor(t, t.width ?? tapeW, pads);
   return ws.length ? Math.min(...ws) : tapeW;
 }
 
@@ -227,20 +227,22 @@ function narrowestMmOf(
   return Number.isFinite(min) ? min * scale : nominalMm;
 }
 
-/** Tape width per run point: full, narrowed at LED pads close enough that full width would short the chip. */
+/** Tape width per run point, narrowed at LED pads close enough to short. Rule is in narrowedTo. */
 function widthsFor(t: Trace2D, tapeW: number, pads: LedPads[]): number[] {
   const last = t.pts.length - 1;
+  // reach tapeW: past a tape width the pad has no effect
+  const fields = pads.map((pad) => {
+    const own = t.net === "pwr" ? pad.pwr : pad.gnd;
+    const mate = t.net === "pwr" ? pad.gnd : pad.pwr;
+    return { at: own, safe: landingWidth(own, mate, tapeW), reach: tapeW, mate };
+  });
   return t.pts.map((p, i) => {
-    let w = tapeW;
-    for (const pad of pads) {
-      const own = t.net === "pwr" ? pad.pwr : pad.gnd;
-      const mate = t.net === "pwr" ? pad.gnd : pad.pwr;
-      if (Math.hypot(p.x - own.x, p.y - own.y) > tapeW) continue; // not landing here
-      // a run ending square to the leg axis keeps the pad gap, only sideways passes get narrowed
-      if ((i === 0 || i === last) && squareToAxis(t.pts, i, own, mate)) continue;
-      w = Math.min(w, landingWidth(own, mate, tapeW));
-    }
-    return w;
+    // run ends square to the leg axis aren't narrowed, exempt per (point, pad) before narrowedTo
+    const here =
+      i === 0 || i === last
+        ? fields.filter((f) => !squareToAxis(t.pts, i, f.at, f.mate))
+        : fields;
+    return narrowedTo(tapeW, p, here);
   });
 }
 
@@ -610,7 +612,14 @@ export interface ResistorShape {
  * Draw a library part on the break it bridges, `a` and `b` being the cut ends in sheet coords.
  * The form comes from acrossPart, which the router also uses. Sizes from the footprint.
  */
-export function partShape(fp: Footprint, a: Vec2, b: Vec2, flip?: boolean): ResistorShape | null {
+export function partShape(
+  fp: Footprint, a: Vec2, b: Vec2, flip?: boolean,
+  /**
+   * Set when the frame of `a` and `b` reverses orientation (see frameMirrored). Sheet frames flip Y,
+   * so a perpendicular flips too and the part would come out mirrored vs placementOf.
+   */
+  frameFlipped?: boolean,
+): ResistorShape | null {
   const ts = inlineNamedTerminals(fp);
   if (ts.length < 2) return null;
   const dx = b.x - a.x, dy = b.y - a.y;
@@ -619,19 +628,28 @@ export function partShape(fp: Footprint, a: Vec2, b: Vec2, flip?: boolean): Resi
   const ux = dx / L, uy = dy / L;
   const across = acrossPart(fp);
   return across
-    ? rowShape(fp, across, a, ux, uy, flip)
-    : inlineShape(fp, ts, a, b, ux, uy, dx, dy);
+    ? rowShape(fp, across, a, ux, uy, flip, frameFlipped)
+    : inlineShape(fp, ts, a, b, ux, uy, dx, dy, frameFlipped);
+}
+
+/** Whether a flat-to-sheet transform reverses orientation, found by sampling three points. */
+export function frameMirrored(T: (p: Vec2) => Vec2): boolean {
+  const o = T({ x: 0, y: 0 }), x = T({ x: 1, y: 0 }), y = T({ x: 0, y: 1 });
+  return (x.x - o.x) * (y.y - o.y) - (y.x - o.x) * (x.y - o.y) < 0;
 }
 
 /** In-line form: all terminals at part pitch centred on the break, end leads a pad past each cut end. */
 function inlineShape(
   fp: Footprint, ts: [string, Pad][],
   a: Vec2, b: Vec2, ux: number, uy: number, dx: number, dy: number,
+  frameFlipped?: boolean,
 ): ResistorShape {
   const ax = padAxis(fp);
   const pad = padSize(ts[0]![1]);
   const L = Math.hypot(dx, dy);
-  const px = -uy, py = ux;               // across the run
+  // across the run, corrected for a mirrored frame
+  const fs = frameFlipped ? -1 : 1;
+  const px = -uy * fs, py = ux * fs;     // across the run
   const over = ax.alongIsY ? pad.h : pad.w;  // contact length along the run, the pad's own
   const bodyW = (ax.alongIsY ? pad.w : pad.h) * 0.85;  // the body, a little inside its contacts
   // body spans the break and laps onto each contact
@@ -686,6 +704,8 @@ function rowLeads(
   names: { common: string; live: string; idle: string },
   a: Vec2, ux: number, uy: number, px: number, py: number,
   pad: (c: Vec2, size?: Box) => { a: Vec2; b: Vec2; width: number },
+  flip?: boolean,
+  frameFlipped?: boolean,
 ): { a: Vec2; b: Vec2; width: number; name: string }[] | null {
   const ax = padAxis(fp);
   const ts = terminals(fp);
@@ -697,14 +717,20 @@ function rowLeads(
   const dC = ax.across(live) - c0;
   if (Math.abs(dC) < 1e-9) return null; // one row: the separation is fabricated, not measured
 
-  // signs only, live must land on the far row on the router's chosen side
-  const sC = Math.sign(dC);
-  const sA = Math.sign(ax.along(live) - a0) || 1;
+  // Signs from parts.ts seatSigns. A local copy read sA off `live` and mirrored 60 of 87 parts.
+  const seat = seatSigns(fp);
+  if (!seat) return null;
+  const { sC, sA } = seat;
+  // a rotation, so flip is a half-turn negating both signs. px/py still place body, pegs and fallback
+  const turn = flip ? -1 : 1;
+  // reversed when alongIsY swaps the footprint axes, same as placementOf
+  const fs = frameFlipped ? -1 : 1;
+  const qx = (ax.alongIsY ? -uy : uy) * fs, qy = (ax.alongIsY ? ux : -ux) * fs;
 
   return ts.map(([name, t]) => {
-    const along = (ax.across(t) - c0) * sC;   // the part's row axis runs along the rail
-    const across = (ax.along(t) - a0) * sA;   // and its pad axis runs across it
-    const c = { x: a.x + ux * along + px * across, y: a.y + uy * along + py * across };
+    const along = (ax.across(t) - c0) * sC * turn;   // the part's row axis runs along the rail
+    const across = (ax.along(t) - a0) * sA * turn;   // and its pad axis runs across it
+    const c = { x: a.x + ux * along + qx * across, y: a.y + uy * along + qy * across };
     // pad sizes normalised to the run axes, see padRunBox
     return { ...pad(c, padRunBox(ax, t)), name };
   });
@@ -712,10 +738,12 @@ function rowLeads(
 
 function rowShape(
   fp: Footprint, g: AcrossPart, a: Vec2, ux: number, uy: number, flip?: boolean,
+  frameFlipped?: boolean,
 ): ResistorShape {
-  // across the run toward the live throw, on the side the router chose
+  // toward the live throw, router's side was chosen in flat units so correct for a mirrored frame
+  const fs = frameFlipped ? -1 : 1;
   const across = acrossRun({ x: ux, y: uy }, flip);
-  const px = across.x, py = across.y;
+  const px = across.x * fs, py = across.y * fs;
   // common on the near edge, throws a pitch either side on the far edge. Only one gets a land
   const names = g.names;
   const p0 = g.pad;
@@ -748,7 +776,7 @@ function rowShape(
     };
   });
   return {
-    leads: rowLeads(fp, names, a, ux, uy, px, py, pad) ?? [
+    leads: rowLeads(fp, names, a, ux, uy, px, py, pad, flip, frameFlipped) ?? [
       { ...pad(idle), name: names.idle },
       { ...pad(common), name: names.common },
       { ...pad(live), name: names.live },
@@ -762,13 +790,13 @@ function rowShape(
 }
 
 /** 1206 chip resistor on its break. */
-export function resistorShape(a: Vec2, b: Vec2): ResistorShape | null {
-  return partShape(R_1206, a, b);
+export function resistorShape(a: Vec2, b: Vec2, frameFlipped?: boolean): ResistorShape | null {
+  return partShape(R_1206, a, b, undefined, frameFlipped);
 }
 
 /** SPDT slide switch on its break. */
-export function switchShape(a: Vec2, b: Vec2, flip?: boolean): ResistorShape | null {
-  return partShape(SW_SPDT, a, b, flip);
+export function switchShape(a: Vec2, b: Vec2, flip?: boolean, frameFlipped?: boolean): ResistorShape | null {
+  return partShape(SW_SPDT, a, b, flip, frameFlipped);
 }
 
 /** One placed part drawn like a PCB tool, via partSvg. This file only owns placement. */
@@ -787,7 +815,8 @@ export interface PlacedPartMark {
 /** partShape for a placed part, or null if its component isn't in the library. */
 function partShapeOf(r: PlacedPartMark, T: (p: Vec2) => Vec2): ResistorShape | null {
   const fp = footprintById(r.component);
-  return fp ? partShape(fp, T(r.a), T(r.b), r.flip) : null;
+  // T flips Y, so pass the orientation in
+  return fp ? partShape(fp, T(r.a), T(r.b), r.flip, frameMirrored(T)) : null;
 }
 
 /** A part to draw: footprint, component id, and the break. */
