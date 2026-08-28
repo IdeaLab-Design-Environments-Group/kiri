@@ -60,13 +60,7 @@ import {
 import {
   SVGPCB_COLOURS, designators, partLayers, partSvg, type PartLayers,
 } from "../model/part-render.js";
-import {
-  GND_NET_ID,
-  PWR_NET_ID,
-  netColour,
-  nextNetColour,
-  withDefaultNets,
-} from "../model/net-palette.js";
+import { netColour, nextNetColour, withDefaultNets } from "../model/net-palette.js";
 import { printScale } from "../model/print-scale.js";
 import { DEFAULT_SHEET, type SheetSpec } from "../model/fold-strain.js";
 import { placement } from "../model/parts.js";
@@ -90,6 +84,37 @@ import {
 } from "./electronics-palette.js";
 export { UNSHELVED, shelfFor } from "./electronics-palette.js";
 import {
+  type NetPanelRow,
+  type NetRow,
+  buildNetRows,
+  buildPadRows,
+  buildPartRows,
+  netPanelRows,
+  netTally,
+  netlistTrouble,
+  partsTally,
+  statusLine,
+} from "./electronics-presenters.js";
+// re-export the presenters so callers holding the modal can reach them
+export {
+  type NetPanelRow,
+  type NetRow,
+  type PadPanel,
+  type PadPanelRow,
+  type PartPanelRow,
+  type StatusInput,
+  buildNetRows,
+  buildPadRows,
+  buildPartRows,
+  derivedNetRows,
+  netPanelRows,
+  netTally,
+  netlistTrouble,
+  partsTally,
+  statusLine,
+  strandedOn,
+} from "./electronics-presenters.js";
+import {
   type RoutedCircuit,
   type Terminals,
   type Trace2D,
@@ -103,7 +128,6 @@ import {
 } from "../model/electronics-routing.js";
 import { TILE_INSET_FRAC } from "../model/tile-subdiv.js";
 import { type ManualWire, type WireContext, manualTraces } from "../model/manual-wire.js";
-import { ERRORS } from "../model/wire-rules.js";
 import { WireTool, type WireHost } from "./wire-tool.js";
 // scene emitter for the ratsnest overlay, see draw()
 import { sceneSvg, type SceneItem } from "./pcb-scene.js";
@@ -133,16 +157,6 @@ type PartKind = "part" | "resistor" | "switch";
 
 /** A selection known to be one of those. */
 type PartSelection = { kind: PartKind; index: number };
-
-/** A row under a net in the panel. Derived rows come from the bus router and are never stored */
-interface NetRow {
-  net: string;
-  /** Display label, `R1 · 2` or `Battery +` */
-  label: string;
-  derived: boolean;
-  part?: number;
-  pad?: string;
-}
 
 /** Circuit field for each rail part kind, LEDs are handled separately */
 const PART_FIELD = { part: "parts", resistor: "resistors", switch: "switches" } as const;
@@ -1119,10 +1133,9 @@ export class ElectronicsModal {
   private renderNets(): void {
     this.netList.innerHTML = "";
     const nets = this.nets();
-    // count panel rows, so router-wired battery and LEDs show up, see derivedRows
-    const wired = this.panelRows();
-    this.netTally.textContent = String(nets.length);
-    this.netTally.title = `${nets.length} net${nets.length === 1 ? "" : "s"} declared`;
+    const tally = netTally(this.circuit);
+    this.netTally.textContent = tally.text;
+    this.netTally.title = tally.title;
     if (nets.length === 0) {
       // empty-state message
       const empty = document.createElement("p");
@@ -1132,39 +1145,29 @@ export class ElectronicsModal {
       this.renderSide();
       return;
     }
-    nets.forEach((net, i) => {
-      const on = wired.filter((t) => t.net === net.id);
-      const open = this.openNets.has(net.id);
-      const colour = netColour(net, i);
-
+    for (const net of buildNetRows(this.circuit, this.routed, this.openNets)) {
       const row = document.createElement("div");
       row.className = "el-net";
       row.setAttribute("role", "treeitem");
-      row.setAttribute("aria-expanded", open ? "true" : "false");
+      row.setAttribute("aria-expanded", net.open ? "true" : "false");
 
-      // disabled when empty so the rows stay aligned
       const twist = document.createElement("button");
       twist.type = "button";
       twist.className = "el-net-twist";
-      twist.textContent = on.length === 0 ? "·" : open ? "▾" : "▸";
-      twist.disabled = on.length === 0;
-      twist.setAttribute(
-        "aria-label",
-        on.length === 0 ? `${net.name} has no pads` : open ? `Collapse ${net.name}` : `Expand ${net.name}`,
-      );
-      twist.title = on.length === 0
-        ? "No pads on this net yet"
-        : open ? "Hide this net's pads" : "Show this net's pads";
+      twist.textContent = net.twist.glyph;
+      twist.disabled = net.twist.disabled;
+      twist.setAttribute("aria-label", net.twist.label);
+      twist.title = net.twist.title;
       twist.addEventListener("click", () => this.toggleNetOpen(net.id));
 
       // native colour input
       const swatch = document.createElement("input");
       swatch.type = "color";
       swatch.className = "el-net-colour";
-      swatch.value = colour;
+      swatch.value = net.colour;
       swatch.dataset.net = net.id;
-      swatch.title = `Colour for ${net.name}`;
-      swatch.setAttribute("aria-label", `Colour for net ${net.name}`);
+      swatch.title = net.colourTitle;
+      swatch.setAttribute("aria-label", net.colourLabel);
       swatch.addEventListener("change", () => this.recolourNet(net.id, swatch.value));
 
       // editable name for inline rename
@@ -1173,35 +1176,45 @@ export class ElectronicsModal {
       name.className = "el-net-name";
       name.value = net.name;
       name.dataset.net = net.id;
-      name.setAttribute("aria-label", `Net name: ${net.name}`);
+      name.setAttribute("aria-label", net.nameLabel);
       name.addEventListener("change", () => this.renameNet(net.id, name.value));
 
-      const tally = document.createElement("span");
-      tally.className = "el-net-count";
-      tally.textContent = String(on.length);
-      tally.title = `${on.length} pad${on.length === 1 ? "" : "s"} on this net`;
+      const count = document.createElement("span");
+      count.className = "el-net-count";
+      count.textContent = net.tally.text;
+      count.title = net.tally.title;
 
-      // show where the router could not finish this net, from planNets' stranded list
-      const short = this.strandedOn(net.id);
+      const short = this.strandedMark(net);
 
       const del = document.createElement("button");
       del.type = "button";
       del.className = "el-net-del";
       del.textContent = "×";
-      del.title = `Delete the net ${net.name}, and unwire its pads`;
+      del.title = net.deleteTitle;
       del.addEventListener("click", () => this.deleteNet(net.id));
 
       row.appendChild(twist);
       row.appendChild(swatch);
       row.appendChild(name);
-      row.appendChild(tally);
+      row.appendChild(count);
       if (short) row.appendChild(short);
       row.appendChild(del);
       this.netList.appendChild(row);
 
-      if (open && on.length) this.netList.appendChild(this.netChildren(on, colour));
-    });
+      if (net.open && net.pads.length) this.netList.appendChild(this.netChildren(net.pads, net.colour));
+    }
     this.renderSide();
+  }
+
+  /** Count marker for a net the router could not finish, or null. strandedOn decides, this draws */
+  private strandedMark(net: NetPanelRow): HTMLElement | null {
+    if (!net.stranded) return null;
+    const warn = document.createElement("span");
+    warn.className = "el-net-short";
+    warn.textContent = String(net.stranded.count);
+    warn.title = net.stranded.why;
+    warn.setAttribute("aria-label", warn.title);
+    return warn;
   }
 
   /** A net's pads as child rows, labelled by designator and pad like `R1 · 2` */
@@ -1275,54 +1288,46 @@ export class ElectronicsModal {
    */
   private renderParts(): void {
     this.partList.innerHTML = "";
-    const parts = this.circuit.parts ?? [];
-    if (parts.length === 0) {
+    const rows = buildPartRows(this.circuit, this.partSelection());
+    if (rows.length === 0) {
       this.partsGroup.hidden = true;
       return;
     }
     this.partsGroup.hidden = false;
-    this.partsTally.textContent = String(parts.length);
-    this.partsTally.title = `${parts.length} part${parts.length === 1 ? "" : "s"} placed`;
-    const tags = designators(parts);
-    const sel = this.partSelection();
-    parts.forEach((part, i) => {
-      const comp = PART_BY_ID.get(part.component);
-      const pads = comp ? terminals(comp.footprint).length : 0;
-      const on = this.netTerminals().filter((t) => t.part === i).length;
-
+    const tally = partsTally(this.circuit);
+    this.partsTally.textContent = tally.text;
+    this.partsTally.title = tally.title;
+    for (const part of rows) {
       const row = document.createElement("button");
       row.type = "button";
       // el-placed so it does not collide with the palette's .el-part-row
       row.className = "el-placed-row";
       row.setAttribute("role", "listitem");
-      row.dataset.part = String(i);
-      // row and canvas selection stay in sync both ways
-      const active = sel?.kind === "part" && sel.index === i;
-      row.classList.toggle("is-active", active);
-      row.setAttribute("aria-pressed", active ? "true" : "false");
+      row.dataset.part = String(part.index);
+      row.classList.toggle("is-active", part.active);
+      row.setAttribute("aria-pressed", part.active ? "true" : "false");
 
       const tag = document.createElement("span");
       tag.className = "el-placed-tag";
-      tag.textContent = tags[i] ?? `part ${i + 1}`;
+      tag.textContent = part.tag;
 
       const note = document.createElement("span");
       note.className = "el-placed-note";
-      note.textContent = comp ? comp.note || comp.id : part.component;
+      note.textContent = part.note;
 
       const count = document.createElement("span");
       count.className = "el-placed-wired";
-      count.textContent = `${on}/${pads}`;
-      count.title = `${on} of ${pads} pad${pads === 1 ? "" : "s"} on a net`;
-      // flag parts with nothing wired
-      count.classList.toggle("is-unassigned", pads > 0 && on === 0);
+      count.textContent = part.wired.text;
+      count.title = part.wired.title;
+      count.classList.toggle("is-unassigned", part.unassigned);
 
-      row.title = `${tags[i] ?? `part ${i + 1}`} — ${comp?.note || part.component}`;
-      row.addEventListener("click", () => this.selectPart(i));
+      row.title = part.title;
+      row.addEventListener("click", () => this.selectPart(part.index));
       row.appendChild(tag);
       row.appendChild(note);
       row.appendChild(count);
       this.partList.appendChild(row);
-    });
+    }
   }
 
   /** Select a placed part from the list, same as a canvas click */
@@ -1337,64 +1342,57 @@ export class ElectronicsModal {
   private renderPads(): void {
     this.padList.innerHTML = "";
     const sel = this.partSelection();
-    const part = sel?.kind === "part" ? (this.circuit.parts ?? [])[sel.index] : undefined;
-    const comp = part ? PART_BY_ID.get(part.component) : undefined;
-    if (!sel || !part || !comp) {
+    const panel = buildPadRows(this.circuit, sel);
+    if (!sel || !panel) {
       this.padsGroup.hidden = true;
       return;
     }
     this.padsGroup.hidden = false;
-    this.padPart.textContent = `${comp.id} pads`;
+    this.padPart.textContent = panel.heading;
 
     // shared datalist of net names, suggested while typing
     const list = document.createElement("datalist");
     list.id = `el-nets-${sel.index}`;
-    for (const net of this.nets()) {
+    for (const name of panel.suggestions) {
       const opt = document.createElement("option");
-      opt.value = net.name;
+      opt.value = name;
       list.appendChild(opt);
     }
     this.padList.appendChild(list);
 
-    const pads = terminals(comp.footprint);
-    pads.forEach(([padName], i) => {
-      const on = this.padNet(sel.index, padName);
-      const net = this.nets().find((n) => n.id === on);
-
+    for (const pad of panel.rows) {
       const row = document.createElement("div");
       row.className = "el-pad";
       row.setAttribute("role", "treeitem");
-      // The last row closes the guide line, exactly as a file tree closes a branch.
-      if (i === pads.length - 1) row.classList.add("is-last");
+      if (pad.last) row.classList.add("is-last");
 
       const tag = document.createElement("span");
       tag.className = "el-pad-name";
-      tag.textContent = padName;
-      tag.title = `Pad ${padName}`;
+      tag.textContent = pad.pad;
+      tag.title = pad.padTitle;
 
-      // net colour dot, kept at zero size when unassigned so names stay aligned
       const dot = document.createElement("i");
       dot.className = "el-pad-dot";
-      // setAttribute since the test DOM has no .style
-      if (net) dot.setAttribute("style", `background:${netColour(net, this.nets().indexOf(net))}`);
+      // setAttribute since the test DOM has no .style. Zero size when unassigned so names stay aligned
+      if (pad.colour) dot.setAttribute("style", `background:${pad.colour}`);
       else dot.classList.add("is-empty");
 
       const name = document.createElement("input");
       name.type = "text";
       name.className = "el-pad-net";
-      name.value = net?.name ?? "";
+      name.value = pad.netName;
       name.placeholder = "—";
-      name.dataset.pad = padName;
+      name.dataset.pad = pad.pad;
       name.setAttribute("list", list.id);
-      name.setAttribute("aria-label", `Net for pad ${padName}`);
+      name.setAttribute("aria-label", `Net for pad ${pad.pad}`);
       name.title = "Type a net name. A name that is not yet a net declares it; empty takes the pad off.";
-      name.addEventListener("change", () => this.wirePad(sel.index, padName, name.value));
+      name.addEventListener("change", () => this.wirePad(sel.index, pad.pad, name.value));
 
       row.appendChild(tag);
       row.appendChild(dot);
       row.appendChild(name);
       this.padList.appendChild(row);
-    });
+    }
   }
 
   /** Put a pad on the named net, declaring it if needed. Empty clears it. Case-insensitive, see nameTaken */
@@ -1500,79 +1498,14 @@ export class ElectronicsModal {
 
   /** New parts start with no nets on their pads, LEDs included. Placing and wiring are separate steps */
 
-  /**
-   * Battery and hinge LED membership of PWR and GND, derived from this.routed each render and never stored.
-   * LED polarity is a routing output. Unreached copper gets no row.
-   */
-  private derivedRows(): NetRow[] {
-    const have = new Set(this.nets().map((n) => n.id));
-    if (!have.has(PWR_NET_ID) || !have.has(GND_NET_ID)) return [];
-    if (!this.routed.traces.length) return []; // nothing has been routed; claim nothing
-    const rows: NetRow[] = [];
-    if (this.circuit.battery) {
-      rows.push({ net: PWR_NET_ID, label: "Battery +", derived: true });
-      rows.push({ net: GND_NET_ID, label: "Battery −", derived: true });
-    }
-    this.circuit.leds.forEach((_led, i) => {
-      if (this.routed.unreachable.includes(i)) return;
-      const pads = this.routed.pads[i];
-      if (!pads || (isZero(pads.pwr) && isZero(pads.gnd))) return;
-      rows.push({ net: PWR_NET_ID, label: `LED ${i + 1} +`, derived: true });
-      rows.push({ net: GND_NET_ID, label: `LED ${i + 1} −`, derived: true });
-    });
-    return rows;
-  }
-
-  /** All net rows, wired and derived. Kept out of netTerminals so derived rows never get stored */
+  /** All net rows, wired and derived, from netPanelRows. Derived rows read this.routed */
   private panelRows(): NetRow[] {
-    const tags = designators(this.circuit.parts ?? []);
-    const stored = this.netTerminals().map((t) => ({
-      net: t.net,
-      label: `${tags[t.part] ?? `part ${t.part}`} · ${t.pad}`,
-      derived: false,
-      part: t.part,
-      pad: t.pad,
-    }));
-    return [...stored, ...this.derivedRows()];
+    return netPanelRows(this.circuit, this.routed);
   }
 
-  /** Count marker for a net the router could not finish, or null */
-  private strandedOn(netId: string): HTMLElement | null {
-    const routed = (this.routed.nets ?? []).find((n) => n.id === netId);
-    if (!routed || !routed.stranded.length) return null;
-    const warn = document.createElement("span");
-    warn.className = "el-net-short";
-    warn.textContent = String(routed.stranded.length);
-    warn.title = routed.why ?? `${routed.stranded.length} terminals could not be reached`;
-    warn.setAttribute("aria-label", warn.title);
-    return warn;
-  }
-
-  /** Netlist faults from resolveNetlist (via planRoutes netFaults) as one sentence */
+  /** Netlist faults as one sentence, see electronics-presenters.ts */
   private netlistTrouble(): string {
-    // an empty net is not a fault, only a net with one pad. Seeded PWR and GND start empty
-    const wired = new Set(this.netTerminals().map((t) => t.net));
-    const faults = (this.routed.netFaults ?? []).filter(
-      (f) => !(f.kind === "single-terminal-net" && f.net != null && !wired.has(f.net)),
-    );
-    const stranded = (this.routed.nets ?? []).reduce((a, n) => a + n.stranded.length, 0);
-    const parts: string[] = [];
-    if (faults.length) {
-      parts.push(
-        `${faults.length} netlist fault${faults.length === 1 ? "" : "s"}: ${faults[0]!.why}`,
-      );
-    }
-    if (stranded) {
-      parts.push(
-        `${stranded} terminal${stranded === 1 ? "" : "s"} could not be reached without crossing another net`,
-      );
-    }
-    return parts.length ? ` · ${parts.join(" · ")}` : "";
-  }
-
-  /** Net a pad is on, "" if unassigned */
-  private padNet(part: number, pad: string): string {
-    return this.netTerminals().find((t) => t.part === part && t.pad === pad)?.net ?? "";
+    return netlistTrouble(this.circuit, this.routed);
   }
 
   /** Selection if it is a part on a rail, else null */
@@ -2319,70 +2252,29 @@ export class ElectronicsModal {
     return Math.hypot(this.bounds.maxX - this.bounds.minX, this.bounds.maxY - this.bounds.minY) || 1;
   }
 
+  /** Write the status line from statusLine, adding live wire faults and the stale Route button state */
   private renderStatus(): void {
-    const n = this.circuit.leds.length;
-    const batt = this.circuit.battery ? "battery set" : "no battery";
-    let msg = `${n} LED${n === 1 ? "" : "s"} · ${batt}`;
-    if (!this.circuit.battery && n > 0) msg += " · add a battery";
-    // report unreachable and unseated LEDs separately, the fixes differ
-    const unseated = (this.routed.unseated ?? []).length;
-    const un = this.routed.unreachable.length - unseated;
-    if (un > 0 && this.circuit.battery) msg += ` · ${un} unreachable`;
-    if (unseated > 0) {
-      msg += ` · ${unseated} ${unseated === 1 ? "LED does" : "LEDs do"} not fit on ${unseated === 1 ? "its" : "their"} hinge`;
-    }
-    // router drops parts that do not fit, report them
-    const short = [
-      ["switch", (this.circuit.switches ?? []).length - this.routed.switches.length],
-      ["resistor", (this.circuit.resistors ?? []).length - this.routed.resistors.length],
-      ["part", (this.circuit.parts ?? []).length - this.routedParts().length],
-    ] as const;
-    for (const [what, missing] of short) {
-      if (missing > 0) {
-        msg += ` · ${missing} ${what}${missing === 1 ? "" : "s"} did not fit — that run is too short for the part`;
-      }
-    }
-    // hand wire count, plus faults on the wire being drawn
-    const wires = this.wires().length;
-    if (wires > 0) msg += ` · ${wires} hand wire${wires === 1 ? "" : "s"}`;
-    if (this.tool === "wire") {
-      // errors: cannot be cut. Warnings: can, at a cost. Rules from wire-rules.ts to match isBuildable
-      const faults = this.wire.faults();
-      const bad = faults.filter((f) => ERRORS.has(f.kind));
-      msg += bad.length
-        ? ` · this wire cannot be cut: ${bad[0]!.why}`
-        : faults.length
-          ? ` · ${faults.length} warning${faults.length === 1 ? "" : "s"}, still cuttable: ${faults[0]!.why}`
-          : this.wire.drawing()
-            ? " · tap to lay a point, tap the last one or press Enter to finish"
-            : " · tap the pattern to start a wire";
-    }
-    msg += this.netlistTrouble();
-    // stale warning before the selection hint since it is about the whole drawing
-    this.routeBtn?.classList.toggle("is-stale", this.stale);
-    if (this.stale) msg += " · copper is out of date — press Route";
-    else if (!this.autoRoute) msg += " · routing on request";
-    const sel = this.selected;
     const selPart = this.partSelection();
-    const picked = sel
-      ? selPart
-        ? this.listFor(selPart.kind).items[selPart.index]
-        : this.circuit.leds[sel.index]
-      : undefined;
-    if (sel && picked) {
-      const what = sel.kind === "led"
-        ? "LED"
-        : sel.kind === "part"
-          ? PART_BY_ID.get((this.circuit.parts ?? [])[sel.index]!.component)?.note ?? "Part"
-          : sel.kind === "resistor" ? "Resistor" : "Switch";
-      msg += ` · ${what} ${sel.index + 1} selected — R to turn it round, Delete to remove`;
-      msg += picked.flip !== undefined
-        ? " (orientation fixed — R again to let the router choose)"
-        : " (router chooses)";
-    } else if (n > 0 || this.placedCount() > 0) {
-      msg += " · click a component to select it";
-    }
-    this.statusEl.textContent = msg;
+    const sel = this.selected;
+    this.routeBtn?.classList.toggle("is-stale", this.stale);
+    this.statusEl.textContent = statusLine({
+      circuit: this.circuit,
+      routed: this.routed,
+      routedPartCount: this.routedParts().length,
+      wireCount: this.wires().length,
+      wiring: this.tool === "wire",
+      wireFaults: this.wire.faults(),
+      wireDrawing: this.wire.drawing(),
+      stale: this.stale,
+      autoRoute: this.autoRoute,
+      placedCount: this.placedCount(),
+      selected: sel ?? null,
+      picked: sel
+        ? selPart
+          ? this.listFor(selPart.kind).items[selPart.index]
+          : this.circuit.leds[sel.index]
+        : undefined,
+    });
   }
 }
 

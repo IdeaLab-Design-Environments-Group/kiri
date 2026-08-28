@@ -1,0 +1,350 @@
+/** DOM-free, this-free presenters for the electronics side panels and status line, from plain data */
+import type { Circuit } from "../model/electronics.js";
+import type { RoutedCircuit } from "../model/electronics-routing.js";
+import type { Vec2 } from "../model/electronics.js";
+import { GND_NET_ID, PWR_NET_ID, netColour } from "../model/net-palette.js";
+import { designators } from "../model/part-render.js";
+import { terminals } from "../model/footprint.js";
+import { PART_BY_ID } from "./electronics-palette.js";
+import { ERRORS } from "../model/wire-rules.js";
+
+const isZero = (p: Vec2): boolean => p.x === 0 && p.y === 0;
+
+/** A row under a net in the panel. Derived rows come from the bus router and are never stored */
+export interface NetRow {
+  net: string;
+  /** Display label, `R1 · 2` or `Battery +` */
+  label: string;
+  derived: boolean;
+  part?: number;
+  pad?: string;
+}
+
+/**
+ * Battery and hinge LED membership of PWR and GND, derived from routed each render and never stored.
+ * LED polarity is a routing output. Unreached copper gets no row.
+ */
+export function derivedNetRows(circuit: Circuit, routed: RoutedCircuit): NetRow[] {
+  const nets = circuit.nets ?? [];
+  const have = new Set(nets.map((n) => n.id));
+  if (!have.has(PWR_NET_ID) || !have.has(GND_NET_ID)) return [];
+  if (!routed.traces.length) return []; // nothing has been routed; claim nothing
+  const rows: NetRow[] = [];
+  if (circuit.battery) {
+    rows.push({ net: PWR_NET_ID, label: "Battery +", derived: true });
+    rows.push({ net: GND_NET_ID, label: "Battery −", derived: true });
+  }
+  circuit.leds.forEach((_led, i) => {
+    if (routed.unreachable.includes(i)) return;
+    const pads = routed.pads[i];
+    if (!pads || (isZero(pads.pwr) && isZero(pads.gnd))) return;
+    rows.push({ net: PWR_NET_ID, label: `LED ${i + 1} +`, derived: true });
+    rows.push({ net: GND_NET_ID, label: `LED ${i + 1} −`, derived: true });
+  });
+  return rows;
+}
+
+/** All net rows, wired and derived. Kept out of circuit.terminals so derived rows never get stored */
+export function netPanelRows(circuit: Circuit, routed: RoutedCircuit): NetRow[] {
+  const tags = designators(circuit.parts ?? []);
+  const stored = (circuit.terminals ?? []).map((t) => ({
+    net: t.net,
+    label: `${tags[t.part] ?? `part ${t.part}`} · ${t.pad}`,
+    derived: false,
+    part: t.part,
+    pad: t.pad,
+  }));
+  return [...stored, ...derivedNetRows(circuit, routed)];
+}
+
+/** Count marker for a net the router could not finish, or null */
+export function strandedOn(routed: RoutedCircuit, netId: string): { count: number; why: string } | null {
+  const on = (routed.nets ?? []).find((n) => n.id === netId);
+  if (!on || !on.stranded.length) return null;
+  return {
+    count: on.stranded.length,
+    why: on.why ?? `${on.stranded.length} terminals could not be reached`,
+  };
+}
+
+/** A net's tree row and its child rows */
+export interface NetPanelRow {
+  id: string;
+  name: string;
+  /** Net colour, resolved with the palette index fallback */
+  colour: string;
+  open: boolean;
+  /** Child rows, stored pads and derived router rows */
+  pads: NetRow[];
+  /** Twisty glyph, disabled state and screen reader text */
+  twist: { glyph: string; disabled: boolean; label: string; title: string };
+  tally: { text: string; title: string };
+  stranded: { count: number; why: string } | null;
+  colourTitle: string;
+  colourLabel: string;
+  nameLabel: string;
+  deleteTitle: string;
+}
+
+/** Header count of declared nets */
+export function netTally(circuit: Circuit): { text: string; title: string } {
+  const n = (circuit.nets ?? []).length;
+  return { text: String(n), title: `${n} net${n === 1 ? "" : "s"} declared` };
+}
+
+/**
+ * Nets tree entries in declaration order. Counts include derived rows, see derivedNetRows.
+ * stranded shows where the router could not finish the net.
+ */
+export function buildNetRows(
+  circuit: Circuit,
+  routed: RoutedCircuit,
+  openNets: ReadonlySet<string>,
+): NetPanelRow[] {
+  const wired = netPanelRows(circuit, routed);
+  return (circuit.nets ?? []).map((net, i) => {
+    const on = wired.filter((t) => t.net === net.id);
+    const open = openNets.has(net.id);
+    return {
+      id: net.id,
+      name: net.name,
+      colour: netColour(net, i),
+      open,
+      pads: on,
+      // disabled when empty so the rows stay aligned
+      twist: {
+        glyph: on.length === 0 ? "·" : open ? "▾" : "▸",
+        disabled: on.length === 0,
+        label: on.length === 0
+          ? `${net.name} has no pads`
+          : open ? `Collapse ${net.name}` : `Expand ${net.name}`,
+        title: on.length === 0
+          ? "No pads on this net yet"
+          : open ? "Hide this net's pads" : "Show this net's pads",
+      },
+      tally: {
+        text: String(on.length),
+        title: `${on.length} pad${on.length === 1 ? "" : "s"} on this net`,
+      },
+      stranded: strandedOn(routed, net.id),
+      colourTitle: `Colour for ${net.name}`,
+      colourLabel: `Colour for net ${net.name}`,
+      nameLabel: `Net name: ${net.name}`,
+      deleteTitle: `Delete the net ${net.name}, and unwire its pads`,
+    };
+  });
+}
+
+/** A placed library part's row in the parts panel */
+export interface PartPanelRow {
+  index: number;
+  /** Designator shown on the canvas, like `R1` */
+  tag: string;
+  /** Part note, else its id, else the raw component id for unknown parts */
+  note: string;
+  /** Terminals on a net out of the part's total */
+  wired: { on: number; pads: number; text: string; title: string };
+  /** Nothing wired, flagged like an unassigned pad */
+  unassigned: boolean;
+  /** Row and canvas selection stay in sync both ways */
+  active: boolean;
+  title: string;
+}
+
+/**
+ * One row per placed library part, with how many of its terminals are on a net.
+ * No delete here, removal goes through removeSelected and reindexTerminals.
+ */
+export function buildPartRows(
+  circuit: Circuit,
+  selected: { kind: string; index: number } | null,
+): PartPanelRow[] {
+  const parts = circuit.parts ?? [];
+  const tags = designators(parts);
+  const stored = circuit.terminals ?? [];
+  return parts.map((part, i) => {
+    const comp = PART_BY_ID.get(part.component);
+    const pads = comp ? terminals(comp.footprint).length : 0;
+    const on = stored.filter((t) => t.part === i).length;
+    const tag = tags[i] ?? `part ${i + 1}`;
+    return {
+      index: i,
+      tag,
+      note: comp ? comp.note || comp.id : part.component,
+      wired: {
+        on,
+        pads,
+        text: `${on}/${pads}`,
+        title: `${on} of ${pads} pad${pads === 1 ? "" : "s"} on a net`,
+      },
+      unassigned: pads > 0 && on === 0,
+      active: selected?.kind === "part" && selected.index === i,
+      title: `${tag} — ${comp?.note || part.component}`,
+    };
+  });
+}
+
+/** Header count of placed parts */
+export function partsTally(circuit: Circuit): { text: string; title: string } {
+  const n = (circuit.parts ?? []).length;
+  return { text: String(n), title: `${n} part${n === 1 ? "" : "s"} placed` };
+}
+
+/** A pad row under the selected part */
+export interface PadPanelRow {
+  pad: string;
+  /** Net name, "" when unassigned */
+  netName: string;
+  /** Net colour, null when unassigned (dot kept at zero size) */
+  colour: string | null;
+  padTitle: string;
+  /** Last row closes the guide line */
+  last: boolean;
+}
+
+/** Pads panel data, or null when there is nothing to show */
+export interface PadPanel {
+  /** Panel heading naming the part */
+  heading: string;
+  /** Declared net names for the datalist */
+  suggestions: string[];
+  rows: PadPanelRow[];
+}
+
+/**
+ * Selected part's pads with their nets. Null for LEDs, legacy parts and stale indices.
+ * Names come from terminals(fp), so mounting pegs are not offered.
+ */
+export function buildPadRows(
+  circuit: Circuit,
+  selected: { kind: string; index: number } | null,
+): PadPanel | null {
+  const part = selected?.kind === "part" ? (circuit.parts ?? [])[selected.index] : undefined;
+  const comp = part ? PART_BY_ID.get(part.component) : undefined;
+  if (!selected || !part || !comp) return null;
+  const nets = circuit.nets ?? [];
+  const stored = circuit.terminals ?? [];
+  const pads = terminals(comp.footprint);
+  return {
+    heading: `${comp.id} pads`,
+    suggestions: nets.map((n) => n.name),
+    rows: pads.map(([padName], i) => {
+      const on = stored.find((t) => t.part === selected.index && t.pad === padName)?.net ?? "";
+      const at = nets.findIndex((n) => n.id === on);
+      const net = at < 0 ? undefined : nets[at]!;
+      return {
+        pad: padName,
+        netName: net?.name ?? "",
+        // net colour dot, null when unassigned so names stay aligned
+        colour: net ? netColour(net, at) : null,
+        padTitle: `Pad ${padName}`,
+        last: i === pads.length - 1,
+      };
+    }),
+  };
+}
+
+/** Netlist faults from resolveNetlist (via planRoutes netFaults) as one sentence */
+export function netlistTrouble(circuit: Circuit, routed: RoutedCircuit): string {
+  // an empty net is not a fault, only a net with one pad. Seeded PWR and GND start empty
+  const wired = new Set((circuit.terminals ?? []).map((t) => t.net));
+  const faults = (routed.netFaults ?? []).filter(
+    (f) => !(f.kind === "single-terminal-net" && f.net != null && !wired.has(f.net)),
+  );
+  const stranded = (routed.nets ?? []).reduce((a, n) => a + n.stranded.length, 0);
+  const parts: string[] = [];
+  if (faults.length) {
+    parts.push(
+      `${faults.length} netlist fault${faults.length === 1 ? "" : "s"}: ${faults[0]!.why}`,
+    );
+  }
+  if (stranded) {
+    parts.push(
+      `${stranded} terminal${stranded === 1 ? "" : "s"} could not be reached without crossing another net`,
+    );
+  }
+  return parts.length ? ` · ${parts.join(" · ")}` : "";
+}
+
+/** Status line inputs. routedPartCount and wire fields come from the plan and the live WireTool */
+export interface StatusInput {
+  circuit: Circuit;
+  routed: RoutedCircuit;
+  /** routedParts().length, what the plan placed */
+  routedPartCount: number;
+  /** Hand-drawn wire count */
+  wireCount: number;
+  /** Wire tool has the canvas, its hints only apply then */
+  wiring: boolean;
+  wireFaults: readonly { kind: string; why: string }[];
+  wireDrawing: boolean;
+  stale: boolean;
+  autoRoute: boolean;
+  /** Parts on rails, see placedCount */
+  placedCount: number;
+  selected: { kind: "led" | "part" | "resistor" | "switch"; index: number } | null;
+  /** Selected item, undefined if the index is stale */
+  picked: { flip?: boolean } | undefined;
+}
+
+/** Full status line. Order: counts, netlist faults, stale copper, selection hint */
+export function statusLine(input: StatusInput): string {
+  const { circuit, routed } = input;
+  const n = circuit.leds.length;
+  const batt = circuit.battery ? "battery set" : "no battery";
+  let msg = `${n} LED${n === 1 ? "" : "s"} · ${batt}`;
+  if (!circuit.battery && n > 0) msg += " · add a battery";
+  // report unreachable and unseated LEDs separately, the fixes differ
+  const unseated = (routed.unseated ?? []).length;
+  const un = routed.unreachable.length - unseated;
+  if (un > 0 && circuit.battery) msg += ` · ${un} unreachable`;
+  if (unseated > 0) {
+    msg += ` · ${unseated} ${unseated === 1 ? "LED does" : "LEDs do"} not fit on ${unseated === 1 ? "its" : "their"} hinge`;
+  }
+  // router drops parts that do not fit, report them
+  const short = [
+    ["switch", (circuit.switches ?? []).length - routed.switches.length],
+    ["resistor", (circuit.resistors ?? []).length - routed.resistors.length],
+    ["part", (circuit.parts ?? []).length - input.routedPartCount],
+  ] as const;
+  for (const [what, missing] of short) {
+    if (missing > 0) {
+      msg += ` · ${missing} ${what}${missing === 1 ? "" : "s"} did not fit — that run is too short for the part`;
+    }
+  }
+  // hand wire count, plus faults on the wire being drawn
+  const wires = input.wireCount;
+  if (wires > 0) msg += ` · ${wires} hand wire${wires === 1 ? "" : "s"}`;
+  if (input.wiring) {
+    // errors: cannot be cut. Warnings: can, at a cost. Rules from wire-rules.ts to match isBuildable
+    const faults = input.wireFaults;
+    const bad = faults.filter((f) => ERRORS.has(f.kind as never));
+    msg += bad.length
+      ? ` · this wire cannot be cut: ${bad[0]!.why}`
+      : faults.length
+        ? ` · ${faults.length} warning${faults.length === 1 ? "" : "s"}, still cuttable: ${faults[0]!.why}`
+        : input.wireDrawing
+          ? " · tap to lay a point, tap the last one or press Enter to finish"
+          : " · tap the pattern to start a wire";
+  }
+  msg += netlistTrouble(circuit, routed);
+  // stale warning before the selection hint since it is about the whole drawing
+  if (input.stale) msg += " · copper is out of date — press Route";
+  else if (!input.autoRoute) msg += " · routing on request";
+  const sel = input.selected;
+  const picked = input.picked;
+  if (sel && picked) {
+    const what = sel.kind === "led"
+      ? "LED"
+      : sel.kind === "part"
+        ? PART_BY_ID.get((circuit.parts ?? [])[sel.index]!.component)?.note ?? "Part"
+        : sel.kind === "resistor" ? "Resistor" : "Switch";
+    msg += ` · ${what} ${sel.index + 1} selected — R to turn it round, Delete to remove`;
+    msg += picked.flip !== undefined
+      ? " (orientation fixed — R again to let the router choose)"
+      : " (router chooses)";
+  } else if (n > 0 || input.placedCount > 0) {
+    msg += " · click a component to select it";
+  }
+  return msg;
+}
