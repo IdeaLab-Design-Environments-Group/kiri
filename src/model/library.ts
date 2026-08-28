@@ -6,6 +6,9 @@ import { COMPONENTS, type Component } from "./footprints.generated.js";
 import { REST_COMPONENTS } from "./footprints.rest.generated.js";
 import type { Footprint } from "./footprint.js";
 
+/** Default battery, resistor and switch for the toolbar. Re-exported so all part lookups go through here. */
+export { BAT_COIN_20, R_1206, SW_SPDT } from "./footprints.generated.js";
+
 /** Every part, both generated halves */
 export const LIBRARY: Component[] = [...COMPONENTS, ...REST_COMPONENTS];
 
