@@ -84,6 +84,44 @@ export type {
 } from "./trace-types.js";
 
 export { crossesAny, patternDiag, ptKey, segsCross } from "./trace-geometry.js";
+import { batteryTerminals, ledSeat, seatLed } from "./pad-landing.js";
+
+/** Landings, LED seats and battery terminals from pad-landing.ts */
+export {
+  DEFAULT_LED,
+  batteryTerminals,
+  landingWidth,
+  landingWidthFor,
+  ledSeat,
+  narrowedTo,
+  padRoomFor,
+  seatLed,
+  terminalHalfWidth,
+} from "./pad-landing.js";
+import {
+  FOLD_PENALTY_FRAC,
+  LED_GAP_FRAC,
+  MIN_LAND_FRAC,
+  MIN_WEED_MM,
+  PRINT_SHEET_MM,
+  TAPE_MM,
+  tapeMmFor,
+  tapeWidthFor,
+  weedGapFor,
+} from "./tape-width.js";
+
+/** Tape width and weeding floor from tape-width.ts */
+export {
+  FOLD_PENALTY_FRAC,
+  LED_GAP_FRAC,
+  MIN_LAND_FRAC,
+  MIN_WEED_MM,
+  PRINT_SHEET_MM,
+  TAPE_MM,
+  tapeMmFor,
+  tapeWidthFor,
+  weedGapFor,
+} from "./tape-width.js";
 import {
   countAcuteJoins,
   countNetCrossings,
@@ -146,98 +184,7 @@ const OCCUPIED_TOLL = 500;
 /** Crossing points along a shared edge, symmetric and away from the chip at the midpoint */
 const EDGE_CROSSINGS = [1 / 4, 3 / 4];
 
-/**
- * Cost of crossing a mountain, cut or valley past 170 degrees, as a fraction of the bbox diagonal.
- * Half of Nakaya et al.'s full diagonal. At the saturation knee for 1.5mm tape, see crease-price.test.ts.
- */
-export const FOLD_PENALTY_FRAC = 0.5;
-
-/** Toll per previous use of a waypoint by the other net, so the nets take different routes */
 const SHARED_TOLL = 2;
-
-/**
- * Copper tape width in mm. All router clearances, preview and export derive from it.
- * Absolute, so patterns must be at real scale. 1.5mm is a stocked roll width.
- */
-export const TAPE_MM = 1.5;
-
-/** Sheet size assumed for scale-less patterns, same as the STL export's DEFAULT_PRINT_SIZE */
-export const PRINT_SHEET_MM = DEFAULT_PRINT_SIZE;
-
-/**
- * Tape width in pattern units. Scale-less patterns are read as cut at PRINT_SHEET_MM.
- * Pass circuit whenever there is one, or canvas, preview and cut file can disagree on width.
- */
-export function tapeWidthFor(
-  faces: FlatFace[],
-  sheetMm: number = PRINT_SHEET_MM,
-  sheet: SheetSpec = DEFAULT_SHEET,
-  circuit?: Circuit,
-): number {
-  return tapeMmFor(faces, sheetMm, sheet, circuit) * unitsPerMm(faces, sheetMm);
-}
-
-/** Tape width in mm. Always use together with tapeWidthFor for mm to pattern unit conversion. */
-export function tapeMmFor(
-  faces: FlatFace[],
-  sheetMm: number = PRINT_SHEET_MM,
-  sheet: SheetSpec = DEFAULT_SHEET,
-  circuit?: Circuit,
-): number {
-  return widthMmFor(faces, unitsPerMm(faces, sheetMm), sheet, circuit);
-}
-
-/**
- * Pattern units per mm. Scale-less patterns are read as cut at sheetMm.
- * Uses the longest axis to match buildStlExport.
- */
-function unitsPerMm(faces: FlatFace[], sheetMm: number): number {
-  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-  for (const f of faces) {
-    for (const p of f.poly) {
-      if (p.x < minX) minX = p.x;
-      if (p.y < minY) minY = p.y;
-      if (p.x > maxX) maxX = p.x;
-      if (p.y > maxY) maxY = p.y;
-    }
-  }
-  if (!Number.isFinite(minX)) return 1;
-  const longest = Math.max(maxX - minX, maxY - minY);
-  if (!(longest > 0)) return 1;
-  return longest < sheetMm ? longest / sheetMm : 1;
-}
-
-/**
- * Tape roll width to plan for in mm. Under tapeChoice "area", from tile size and circuit demand.
- * Also capped by maxTraceWidthMm at the shortest crease. Default "roll" gives TAPE_MM.
- */
-function widthMmFor(
-  faces: FlatFace[],
-  perMm: number,
-  sheet: SheetSpec,
-  circuit?: Circuit,
-): number {
-  let shortest = Infinity;
-  let area2 = 0;
-  for (const f of faces) {
-    const n = f.poly.length;
-    for (let i = 0; i < n; i++) {
-      const a = f.poly[i]!, b = f.poly[(i + 1) % n]!;
-      const d = Math.hypot(b.x - a.x, b.y - a.y);
-      if (d > 0 && d < shortest) shortest = d;
-      area2 += a.x * b.y - b.x * a.y; // shoelace, twice the signed area
-    }
-  }
-  if (!Number.isFinite(shortest) || !(perMm > 0)) return TAPE_MM;
-  const roll = sheet.tapeChoice === "area" && faces.length > 0
-    ? tapeMmForDemand(
-        Math.sqrt(Math.abs(area2) / 2 / faces.length) / perMm,
-        circuit ? traceDemand(circuit) : CALIBRATED_DEMAND,
-        sheet,
-      )
-    : TAPE_MM;
-  return Math.min(roll, maxTraceWidthMm(shortest / perMm, sheet));
-}
 
 /** Pad step-off and max shortcut reach toward the mate pad, as fractions of the LED's pad gap */
 const PAD_STEP_OFF = 0.5;
@@ -259,122 +206,6 @@ const LANE_TOLL = 3;
 const TERMINAL_TOLL = 400;
 
 
-// ---- battery ----------------------------------------------------------------
-
-/** Battery terminals either side of the face centroid. Shared by preview and router so they match. */
-/** Battery terminal positions and pad size */
-/** Bare gap between the two nets' copper under an LED, as a fraction of tape width */
-export const LED_GAP_FRAC = 0.35;
-
-/** Tape width where it lands on pad, narrowed to leave the gap to mate, down to a cuttable floor */
-export function landingWidth(pad: Vec2, mate: Vec2, tapeW: number, weed?: number): number {
-  return landingWidthFor(Math.hypot(pad.x - mate.x, pad.y - mate.y), tapeW, weed);
-}
-
-/** MIN_WEED_MM in pattern units, so landings and part refusals use the same gap */
-export function weedGapFor(tapeW: number, tapeMm: number, sheet: SheetSpec = DEFAULT_SHEET): number {
-  if (!(tapeMm > 0) || !(tapeW > 0)) return tapeW * LED_GAP_FRAC;
-  return (minWebMm(sheet) * tapeW) / tapeMm;
-}
-
-/** Narrowest copper worth cutting, as a fraction of tape width. Equal to LED_GAP_FRAC by coincidence. */
-export const MIN_LAND_FRAC = 0.35;
-
-/** landingWidth from a separation. Shared by LED legs and multi-pin terminals. */
-export function landingWidthFor(sep: number, tapeW: number, weed?: number): number {
-  return Math.max(tapeW * MIN_LAND_FRAC, Math.min(tapeW, padRoomFor(sep, tapeW, weed)));
-}
-
-/** Copper width at p: base narrowed by every field it is in. Shared by LED legs and multi-pin pads. */
-export function narrowedTo(base: number, p: Vec2, fields: PadField[]): number {
-  let w = base;
-  for (const f of fields) {
-    if (Math.hypot(p.x - f.at.x, p.y - f.at.y) > f.reach) continue;
-    w = Math.min(w, f.safe);
-  }
-  return w;
-}
-
-/** Landing room before clamping, may be zero or negative. Use to report impossible landings. */
-export function padRoomFor(sep: number, tapeW: number, weed = tapeW * LED_GAP_FRAC): number {
-  return sep - weed;
-}
-
-/** Narrowest bare substrate strip the process can produce, in mm. From the sheet via minWebMm. */
-export const MIN_WEED_MM = minWebMm();
-
-/** LED part when the circuit does not specify one */
-export const DEFAULT_LED = "LED_1206";
-
-/** What an LED's footprint needs from the copper, in mm */
-/** LED seating from its own footprint, or null if the library lacks the part. Read per LED. */
-export function ledSeat(component: string = DEFAULT_LED): LedSeat | null {
-  const footprint = footprintById(component);
-  if (!footprint) return null;
-  const ends = inlineTerminals(footprint);
-  if (ends.length !== 2) return null;
-  const [p, q] = ends as [Pad, Pad];
-  const padW = padSize(p).w;
-  const pitch = Math.abs(padAt(q).x - padAt(p).x);
-  if (!(pitch > 0) || !(padW > 0)) return null;
-  return { component, footprint, pitch, padW, gap: pitch - padW };
-}
-
-/**
- * Where a part's two copper ends go on this hinge, or null. Ends sit gap apart across the hinge midpoint.
- * Refused if the gap is under MIN_WEED_MM (LED_0603) or the copper end would leave the tile.
- */
-export function seatLed(
-  gap: GapEdge,
-  faces: FlatFace[],
-  seat: LedSeat,
-  tapeW: number,
-  /** Tape width in mm from tapeMmFor. Must come from the same call as tapeW. */
-  tapeMm: number = TAPE_MM,
-): [Vec2, Vec2] | null {
-  if (seat.gap < MIN_WEED_MM) return null;
-  const half = (seat.gap * tapeW) / tapeMm / 2; // millimetres into this pattern's units
-  const [pa, pb] = gap.ends;
-  const n = leftOf(unit(sub(pb, pa))); // unit normal to the hinge, sign fixed per face below
-  const toward = (face: number): Vec2 => {
-    const c = faces[face]?.centroid;
-    const s = c && (n.x * (c.x - gap.point.x) + n.y * (c.y - gap.point.y)) < 0 ? -1 : 1;
-    return add(gap.point, scale(n, s * half));
-  };
-  const padA = toward(gap.faceA);
-  const padB = toward(gap.faceB);
-  if (pointInFace(faces, padA) !== gap.faceA || pointInFace(faces, padB) !== gap.faceB) return null;
-  return [padA, padB];
-}
-
-/** Wanted battery pad half-width, a bit over a trace. batteryTerminals shrinks it to fit the tile. */
-export function terminalHalfWidth(tapeW: number): number {
-  return tapeW * 0.6;
-}
-
-export function batteryTerminals(centre: Vec2, diag: number, poly?: Vec2[], tapeW: number = TAPE_MM): Terminals {
-  // Pads either side of the battery centre, spaced in tape widths so a strip fits between them.
-  // Size and spacing are clamped to the tile so pads never overhang.
-  let half = terminalHalfWidth(tapeW);
-  let h = half + tapeW * 0.7; // leaves a strip and 40% clearance between the two pads
-  if (poly && poly.length >= 3) {
-    let room = Infinity;
-    for (let n = 0; n < poly.length; n++) {
-      const d = segPointDist(poly[n]!, poly[(n + 1) % poly.length]!, centre);
-      if (d < room) room = d;
-    }
-    // Pad far corner sits at (h + half, half). Shrink the pad to fit, never the spacing.
-    const fit = (hh: number): boolean => Math.hypot(2 * hh + tapeW * 0.7, hh) <= room;
-    while (half > tapeW * 0.2 && !fit(half)) half *= 0.85;
-    h = half + tapeW * 0.7;
-  }
-  return { pwr: { x: centre.x + h, y: centre.y }, gnd: { x: centre.x - h, y: centre.y }, half };
-}
-
-
-// ---- the router -------------------------------------------------------------
-
-/** A routed net: its walk and the corridor waypoints it used */
 interface Rail {
   /** One polyline per branch, each starting at a point the net already reached */
   paths: Vec2[][];
