@@ -1560,14 +1560,12 @@ describe("view/electronics-modal", () => {
       }));
     }
 
-    /** Put a placed part's pad on a net through the pad panel */
+    /** Put a placed part's pad on a net by typing its name in the pad panel */
     function wirePad(modal: any, pad: string, netName: string): void {
-      const pick = modal.overlay.querySelectorAll(".el-pad-net").find((p: any) => p.dataset.pad === pad);
-      expect(pick, `no pad row called ${pad}`).toBeTruthy();
-      const opt = pick.children.find((o: any) => o.textContent === netName);
-      expect(opt, `net ${netName} is not offered on pad ${pad}`).toBeTruthy();
-      pick.value = opt.value;
-      pick.dispatch("change", {});
+      const box = modal.overlay.querySelectorAll(".el-pad-net").find((p: any) => p.dataset.pad === pad);
+      expect(box, `no pad row called ${pad}`).toBeTruthy();
+      box.value = netName;
+      box.dispatch("change", {});
     }
 
     /** Place a library part on the rail and select it */
@@ -1655,7 +1653,8 @@ describe("view/electronics-modal", () => {
         const [a, b] = spots(modal);
         placeAndSelect(modal, "C_1206", a!);
         wirePad(modal, "1", "SIG");
-        const wired = modal.circuit.nets.find((n: any) => n.name === "SIG").id;
+        // check the net was declared, Terminal.net holds the id
+        expect(modal.circuit.nets.find((n: any) => n.name === "SIG")).toBeTruthy();
 
         placeAndSelect(modal, "R_1206", b!);
         expect(partRows(modal)).toHaveLength(2);
@@ -1665,7 +1664,7 @@ describe("view/electronics-modal", () => {
         expect(modal.selected).toEqual({ kind: "part", index: 0 });
         expect(modal.overlay.querySelector(".el-pad-part").textContent).toContain("C_1206");
         const pick = modal.overlay.querySelectorAll(".el-pad-net").find((p: any) => p.dataset.pad === "1");
-        expect(pick.value, "the first part's assignment is not readable again").toBe(wired);
+        expect(pick.value, "the first part's assignment is not readable again").toBe("SIG");
       });
 
       it("says how many of each part's pads are on a net, and marks one with none", () => {
@@ -1795,6 +1794,37 @@ describe("view/electronics-modal", () => {
 
         placeAndSelect(modal, "C_1206", at);
         expect(modal.overlay.querySelector(".el-pads").hidden).toBe(false);
+      });
+
+      it("declares a net from the pad row when the name typed is not one yet", () => {
+        // typing a new name wires the pad and declares the net in one step
+        const { modal, at } = withRails();
+        const before = modal.circuit.nets.length;
+        placeAndSelect(modal, "C_1206", at);
+        wirePad(modal, "1", "SDA");
+
+        const made = modal.circuit.nets.find((n: any) => n.name === "SDA");
+        expect(made, "typing a new name did not declare the net").toBeTruthy();
+        expect(modal.circuit.nets).toHaveLength(before + 1);
+        // Wired to the net it just made, not merely alongside it.
+        expect(modal.circuit.terminals).toEqual([{ part: 0, pad: "1", net: made.id }]);
+        // And it is a net like any other: coloured, and offered to every row after it.
+        expect(made.color).toBeTruthy();
+        expect(made.id).not.toBe("");
+      });
+
+      it("takes an existing net by name rather than declaring a second one that reads the same", () => {
+        // typing an existing name in another case reuses the net, no second GND
+        const { modal, at } = withRails();
+        addNet(modal, "GND");
+        const n = modal.circuit.nets.length;
+        placeAndSelect(modal, "C_1206", at);
+        wirePad(modal, "1", "gnd");
+
+        expect(modal.circuit.nets).toHaveLength(n);
+        expect(modal.circuit.terminals[0].net).toBe(
+          modal.circuit.nets.find((x: any) => x.name === "GND").id,
+        );
       });
 
       it("moves a pad from one net to another rather than putting it on both", () => {
@@ -1940,16 +1970,33 @@ describe("view/electronics-modal", () => {
       // LED, battery and library parts share one designator sequence, matching the cut file
       const { modal } = withRails();
       const mid = (t: any): { x: number; y: number } => t.pts[Math.floor(t.pts.length / 2)];
+      // roomiest run of each net, so every part has space to sit
+      const runLen = (t: any): number => {
+        let s = 0;
+        for (let i = 1; i < t.pts.length; i++) s += Math.hypot(t.pts[i].x - t.pts[i - 1].x, t.pts[i].y - t.pts[i - 1].y);
+        return s;
+      };
+      const roomiest = (net: string): any =>
+        modal.routed.traces.filter((t: any) => t.net === net).sort((a: any, b: any) => runLen(b) - runLen(a))[0];
       // one of each kind on its own run, a second part on one run won't fit
       modal.selectTool("resistor");
-      tapFlat(modal, mid(modal.routed.traces.find((t: any) => t.net === "pwr")));
+      tapFlat(modal, mid(roomiest("pwr")));
       modal.selectTool("switch");
-      tapFlat(modal, mid(modal.routed.traces.find((t: any) => t.net === "gnd")));
+      // longest GND run first: a switch is refused near bends or the other rail
+      sw: for (const t of modal.routed.traces.filter((x: any) => x.net === "gnd").sort((a: any, b: any) => runLen(b) - runLen(a))) {
+        for (const p of t.pts) {
+          tapFlat(modal, p);
+          if (modal.drawnParts().some((d: any) => d.component === "SW_SPDT")) break sw;
+        }
+      }
       modal.selectPlaceMode("free");
       pick(modal, "R_2010");
-      for (const t of modal.routed.traces.filter((x: any) => x.width === undefined)) {
-        tapFlat(modal, mid(t));
-        if (modal.routedParts().length) break;
+      // try every point of every bare run until one takes the part
+      outer: for (const t of modal.routed.traces.filter((x: any) => x.width === undefined)) {
+        for (const p of t.pts) {
+          tapFlat(modal, p);
+          if (modal.routedParts().length) break outer;
+        }
       }
       // LEDs come last, the order both cut files use (see drawnParts)
       expect(modal.drawnParts().map((d: any) => d.component))
