@@ -8,8 +8,8 @@ import {
   type Box, type Footprint,
 } from "./footprint.js";
 import { acrossPart, padAxis, seatSigns } from "./parts.js";
-// circular import with electronics-routing.js, as netlist.ts has, to share partFit and acrossRun
-import { acrossRun, partFit } from "./electronics-routing.js";
+// from part-fit.ts directly to avoid an import cycle through netlist.ts
+import { acrossRun, partFit } from "./part-fit.js";
 
 /** Placement `at = origin + m · padLocal`, m a row-major 2x2 since two-row parts can be mirrored. */
 export interface Placement {

@@ -10,11 +10,10 @@ import { componentById } from "./library.js";
 import {
   applyPlacement, padOf, placeComponent, placementOf, type PlacedComponent,
 } from "./electronics-parts.js";
-// circular import with electronics-routing.js, safe since only used inside function bodies.
-// reuse partFit so the gap matches freeParts()
-import {
-  landingWidthFor, MIN_LAND_FRAC, padRoomFor, weedGapFor, type PadField,
-} from "./electronics-routing.js";
+// import from the leaf modules to avoid a cycle with electronics-routing.js, which imports resolveNetlist
+import { MIN_LAND_FRAC, weedGapFor } from "./tape-width.js";
+import { landingWidthFor, padRoomFor } from "./pad-landing.js";
+import type { PadField } from "./trace-types.js";
 
 /** One resolved terminal: part, pad, position and net */
 export interface NetPoint {

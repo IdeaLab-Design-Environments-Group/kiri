@@ -4,20 +4,12 @@
  */
 import type { FlatFace, GapEdge, Vec2 } from "./electronics.js";
 import { pointInFace } from "./electronics.js";
-import {
-  FOLD_PENALTY_FRAC,
-  MIN_LAND_FRAC,
-  TAPE_MM,
-  buildCorridor,
-  patternDiag,
-  ptKey,
-  searchCorridor,
-  narrowedTo,
-  weedGapFor,
-  type Corridor,
-  type PadField,
-  type Trace2D,
-} from "./electronics-routing.js";
+// import from the owning modules, the router imports this file
+import { FOLD_PENALTY_FRAC, MIN_LAND_FRAC, TAPE_MM, weedGapFor } from "./tape-width.js";
+import { buildCorridor, searchCorridor } from "./corridor.js";
+import { patternDiag, ptKey } from "./trace-geometry.js";
+import { narrowedTo } from "./pad-landing.js";
+import type { Corridor, PadField, Trace2D } from "./trace-types.js";
 import { DEFAULT_SHEET, minWebMm, type SheetSpec } from "./fold-strain.js";
 import type { NetPoint, PadObstacle, ResolvedNet } from "./netlist.js";
 
