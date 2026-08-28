@@ -18,11 +18,9 @@ import { resolveSimScene } from "../services/sim-scene-service.js";
 import { resolveSvgExport } from "../services/svg-export-service.js";
 import { resolveStlExport } from "../services/stl-export-service.js";
 import { DEFAULT_PRINT_SIZE } from "../model/stl-export.js";
-import { EMPTY_CIRCUIT, type Circuit, flatFaces, gapGraph } from "../model/electronics.js";
-import { batteryTerminals, patternDiag, planRoutes, tapeWidthFor } from "../model/electronics-routing.js";
-import { DEFAULT_SHEET } from "../model/fold-strain.js";
-import { manualTraces } from "../model/manual-wire.js";
-import { type AnchoredMesh, anchorOverlay } from "../model/trace-anchor.js";
+import { type Circuit } from "../model/electronics.js";
+import { resolveElectronicsTarget, type ElectronicsPlanningAdapter, defaultElectronicsPlanning } from "../services/electronics-service.js";
+import type { AnchoredMesh } from "../model/trace-anchor.js";
 import type { ConvertPanel } from "../view/convert-panel.js";
 import type { ViewerFrame } from "../view/viewer-frame.js";
 import type { HeaderActions } from "../view/header-actions.js";
@@ -45,6 +43,7 @@ export class AppController {
     private readonly exporter: ExportModal,
     private readonly patternEditor: PatternEditorModal,
     private readonly electronics: ElectronicsModal,
+    private readonly electronicsPlanning: ElectronicsPlanningAdapter = defaultElectronicsPlanning,
   ) {
     // 3D Sim folds what the viewer shows, else the loaded model
     this.sim.setProvider(() => {
@@ -101,7 +100,7 @@ export class AppController {
     this.convert.setStatus(state.status.msg, state.status.kind);
     this.header.setKirigamizeEnabled(!!m);
     // sim is enabled for what would be simulated: viewer model first, else the loaded fold
-    const simObject = state.viewerShown?.object ?? (m?.kind === "fold" ? m.object : null);
+    const simObject = resolveElectronicsTarget(m, state.viewerShown)?.object ?? null;
     this.sim.setEnabled(!!simObject && canSimulate(simObject));
     // Export is available for any displayed FKLD/FOLD pattern (even non-simulable ones).
     this.exporter.setEnabled(!!simObject);
@@ -121,30 +120,12 @@ export class AppController {
   /** Planned copper pinned to the mesh for the sim, routed here since the modal may never open */
   private tracesForSim(fold: FoldFile | null): AnchoredMesh[] {
     const { circuit: stored, simTileGap } = this.store.getState();
-    const circuit = stored ?? EMPTY_CIRCUIT;
-    // hand-drawn wires alone are real copper, so draw them without an LED or battery
-    if (!fold || (!circuit.leds.length && !circuit.battery && !circuit.wires?.length)) return [];
-    try {
-      const faces = flatFaces(fold);
-      // same gap as Electronics and the printed tiles, so legs land on the pads
-      const gaps = gapGraph(fold, faces, simTileGap).gaps;
-      const sheetMm = this.exporter.printSizeMm();
-      // one spec for both plan and width, since under tapeChoice "area" the width depends on the sheet
-      const sheet = DEFAULT_SHEET;
-      const routed = planRoutes(faces, gaps, circuit, sheetMm, sheet);
-      // width depends on the circuit too, so it matches what planRoutes planned
-      const tapeW = tapeWidthFor(faces, sheetMm, sheet, circuit);
-      const face = circuit.battery ? faces[circuit.battery.face] : null;
-      const term = face
-        ? batteryTerminals(face.centroid, patternDiag(faces), face.poly, tapeW)
-        : null;
-      // author-drawn wires resolve to Trace2D and go ahead of the routed copper
-      const drawn = manualTraces({ faces, gaps, circuit, tapeW });
-      return anchorOverlay([...drawn, ...routed.traces], routed.pads, term, tapeW, faces);
-    } catch {
-      // A pattern the router cannot read is not a reason to break the simulation.
-      return [];
-    }
+    return this.electronicsPlanning.foldedOverlay({
+      fold,
+      circuit: stored,
+      tileGap: simTileGap,
+      sheetMm: this.exporter.printSizeMm(),
+    });
   }
 
   // ---- intents (each: a service call + a store update) ---------------------
