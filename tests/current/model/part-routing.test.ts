@@ -266,25 +266,25 @@ describe("model/part-routing", () => {
   });
 
   it("routes a circuit with no parts exactly as it did before parts existed", () => {
-    // recorded run counts and copper with no parts, re-recorded once when LEDs got real footprints
-    // akde-square-pyramid now refuses its LEDs, its hinges are too short for 3.40mm legs
+    // recorded run counts and copper with no parts, re-recorded for real LED footprints and for 1.5mm tape
+    // no pattern gained or lost an LED, hinge length is what limits akde-square-pyramid and bistable-star
     const before: [string, number, number, number][] = [
-      ["akde-decagon-pyramid", 1, 2, 118.65060300341332],
-      ["akde-decagon-pyramid", 3, 6, 423.09782939693173],
-      ["akde-hex", 1, 2, 104.77435715972814],
-      ["akde-hex", 3, 5, 378.9178899950901],
+      ["akde-decagon-pyramid", 1, 2, 75.47206013267432],
+      ["akde-decagon-pyramid", 3, 6, 403.19751558200016],
+      ["akde-hex", 1, 2, 105.15717799886949],
+      ["akde-hex", 3, 6, 351.5438685461294],
       ["akde-square-pyramid", 1, 0, 0],
-      ["akde-square-pyramid", 3, 2, 53.11895205965313],
+      ["akde-square-pyramid", 3, 2, 49.15677510965487],
       ["bistable-star-tiling", 1, 0, 0],
       ["bistable-star-tiling", 3, 0, 0],
-      ["church", 1, 2, 0.8272180434935242],
-      ["church", 3, 6, 9.859213200678369],
-      ["house", 1, 2, 1.071943083675749],
-      ["house", 3, 6, 5.391382774563586],
-      ["kirigami-flap", 1, 2, 68.30122499128879],
-      ["kirigami-flap", 3, 2, 68.30122499128879],
-      ["puffin", 1, 2, 17.60583155015367],
-      ["puffin", 3, 5, 99.68414715034869],
+      ["church", 1, 2, 0.5390219396942254],
+      ["church", 3, 6, 6.804114837907989],
+      ["house", 1, 2, 0.8038265682751792],
+      ["house", 3, 6, 4.387003709496385],
+      ["kirigami-flap", 1, 2, 68.50569501309963],
+      ["kirigami-flap", 3, 2, 68.50569501309963],
+      ["puffin", 1, 2, 12.996160368450141],
+      ["puffin", 3, 6, 101.55074579073953],
     ];
     for (const [name, leds, runs, copper] of before) {
       const fold = JSON.parse(readFileSync(`${EXAMPLES}${name}.fkld`, "utf8"));

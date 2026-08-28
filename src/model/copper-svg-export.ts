@@ -2,7 +2,15 @@
 import type { FoldFile } from "./fold-file.js";
 import type { Vec2 } from "./electronics.js";
 // DEFAULT_LED comes from the router so there's one definition
-import { DEFAULT_LED, type Trace2D, acrossRun, landingWidth, narrowedTo } from "./electronics-routing.js";
+import {
+  DEFAULT_LED,
+  TAPE_MM,
+  type Trace2D,
+  acrossRun,
+  landingWidth,
+  narrowedTo,
+  weedGapFor,
+} from "./electronics-routing.js";
 import { printScale } from "./print-scale.js";
 import { type Box, type Footprint, type Pad, holes, MM_PER_INCH, padAt, padSize, terminals } from "./footprint.js";
 import { type AcrossPart, acrossPart, inlineNamedTerminals, padAxis, padRunBox, seatSigns } from "./parts.js";
@@ -46,8 +54,8 @@ export function mirrorPoint(p: Vec2, w: number, h: number, m: Mirror): Vec2 {
   return { x: m.x ? w - p.x : p.x, y: m.y ? h - p.y : p.y };
 }
 
-/** Narrowest cuttable strip in mm, only reported so the preview stays registered */
-const MIN_CUTTABLE_MM = 3;
+/** Narrowest cuttable strip in mm, only reported */
+const MIN_CUTTABLE_MM = 1;
 
 /** Cut colours, one per net so the cutter treats each as a layer. */
 /** Carrier fill is copper colour, nets are drawn over it. */
@@ -164,7 +172,7 @@ export function buildCopperSvgExport(
     const runs = traces.filter((t) => t.net === net && t.pts.length >= 2);
     const paths: string[] = [];
     for (const t of runs) {
-      const ring = stripOutline(t, tapeW, pads).map(T);
+      const ring = stripOutline(t, tapeW, pads, tapeMm).map(T);
       if (ring.length < 3) continue;
       const mine = windows.filter((n) => pointInRing(centreOf(n), ring));
       paths.push(`<path d="${[ringPath(ring), ...mine.map(ringPath)].join(" ")}" />`);
@@ -199,14 +207,15 @@ export function stripOutline(
   t: Trace2D,
   tapeW: number,
   pads: LedPads[] = [],
+  tapeMm = TAPE_MM,
 ): Vec2[] {
   // part-pad legs carry per-point widths, lands one narrow width, plain tape uses tapeW
-  return outlineStrip(t.pts, t.widths ?? widthsFor(t, t.width ?? tapeW, pads));
+  return outlineStrip(t.pts, t.widths ?? widthsFor(t, t.width ?? tapeW, pads, tapeMm));
 }
 
 /** Narrowest cut width of this trace in pattern units. Reads widthsFor, same as the outline. */
-export function narrowestWidth(t: Trace2D, tapeW: number, pads: LedPads[] = []): number {
-  const ws = t.widths ?? widthsFor(t, t.width ?? tapeW, pads);
+export function narrowestWidth(t: Trace2D, tapeW: number, pads: LedPads[] = [], tapeMm = TAPE_MM): number {
+  const ws = t.widths ?? widthsFor(t, t.width ?? tapeW, pads, tapeMm);
   return ws.length ? Math.min(...ws) : tapeW;
 }
 
@@ -221,20 +230,22 @@ function narrowestMmOf(
   let min = Infinity;
   for (const t of traces) {
     if (t.pts.length < 2) continue;
-    min = Math.min(min, narrowestWidth(t, tapeW, pads));
+    min = Math.min(min, narrowestWidth(t, tapeW, pads, tapeW * scale));
   }
   // no copper falls back to the nominal width
   return Number.isFinite(min) ? min * scale : nominalMm;
 }
 
 /** Tape width per run point, narrowed at LED pads close enough to short. Rule is in narrowedTo. */
-function widthsFor(t: Trace2D, tapeW: number, pads: LedPads[]): number[] {
+function widthsFor(t: Trace2D, tapeW: number, pads: LedPads[], tapeMm = TAPE_MM): number[] {
   const last = t.pts.length - 1;
+  // tapeMm only converts the weeding gap, a fixed mm of substrate (see weedGapFor)
+  const weed = weedGapFor(tapeW, tapeMm);
   // reach tapeW: past a tape width the pad has no effect
   const fields = pads.map((pad) => {
     const own = t.net === "pwr" ? pad.pwr : pad.gnd;
     const mate = t.net === "pwr" ? pad.gnd : pad.pwr;
-    return { at: own, safe: landingWidth(own, mate, tapeW), reach: tapeW, mate };
+    return { at: own, safe: landingWidth(own, mate, tapeW, weed), reach: tapeW, mate };
   });
   return t.pts.map((p, i) => {
     // run ends square to the leg axis aren't narrowed, exempt per (point, pad) before narrowedTo
@@ -940,7 +951,8 @@ export function buildCopperCarrierExport(
   // Per trace: outline opened at the tab plus its sides. Densified, then anchors and walls tried nearest first.
   const rings = runs.map((t) => ({
     net: t.net,
-    ring: densify(stripOutline(t, tapeW, pads).map(T), tape),
+    // pass `tape` (mm) so the carrier narrows by the same weeding rule as the strips file
+    ring: densify(stripOutline(t, tapeW, pads, tape).map(T), tape),
   }));
   // anchor tabs on the run body, off pads and battery terminals
   const avoid = keepOff.map(T);

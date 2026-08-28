@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { flatFaces, gapGraph, ledOf } from "../../../src/model/electronics.js";
 import type { FoldFile } from "../../../src/model/fold-file.js";
-import { buildCorridor, planRoutes, tapeWidthFor } from "../../../src/model/electronics-routing.js";
+import { buildCorridor, planRoutes, tapeWidthFor,
+  TAPE_MM,
+} from "../../../src/model/electronics-routing.js";
 import {
   CLOSED_DEG,
   CLOSING_DEG,
@@ -175,7 +177,7 @@ describe("model/fold-strain", () => {
       // on 0.4mm PLA the width bound is far above 3.25mm tape, so the roll governs, thinner sheets change that
       expect(maxTraceWidthMm(10)).toBeGreaterThan(100);
       const foil: SheetSpec = { ...DEFAULT_SHEET, substrateMm: 0.05 };
-      expect(maxTraceWidthMm(10, foil)).toBeLessThan(3.25);
+      expect(maxTraceWidthMm(10, foil)).toBeLessThan(TAPE_MM);
     });
 
     it("widens the weeding web as the sheet thins, and matches the old fixed figure at the default", () => {
@@ -243,12 +245,15 @@ describe("model/fold-strain", () => {
     });
 
     it("narrows the tape itself when the sheet is too thin to carry it", () => {
-      // copper splints its hinge: on 0.4mm the roll governs, on a film the sheet does and clearances follow
+      // Copper splints the hinge it crosses, on 0.4mm the roll governs, on a 0.02mm film the sheet does.
+      // The bound goes as the cube of the substrate, and 1.5mm tape no longer binds on 0.05mm film.
       const fold = twoTiles("M", 90);
       const faces = flatFaces(fold);
       const roll = tapeWidthFor(faces);
-      const film = tapeWidthFor(faces, undefined, { ...DEFAULT_SHEET, substrateMm: 0.05 });
+      const film = tapeWidthFor(faces, undefined, { ...DEFAULT_SHEET, substrateMm: 0.02 });
       expect(film).toBeLessThan(roll);
+      // on a printable sheet the roll governs
+      expect(tapeWidthFor(faces, undefined, { ...DEFAULT_SHEET, substrateMm: 0.05 })).toBe(roll);
       expect(tapeWidthFor(faces, undefined, DEFAULT_SHEET)).toBe(roll);
     });
 

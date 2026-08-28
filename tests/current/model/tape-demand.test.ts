@@ -258,7 +258,8 @@ describe("model/tape-demand — the floor, against the one the cutter actually e
   it("never plans a strip the export would refuse to cut", () => {
     // planned width must be at least what the export can emit
     const threshold = exportThresholdMm();
-    expect(threshold).toBeCloseTo(3, 6); // the export's own figure, read back rather than assumed
+    // export threshold is 1mm since TAPE_MM fell to 1.5, a 3mm floor would refuse that roll
+    expect(threshold).toBeCloseTo(1, 6);
     expect(TAPE_FLOOR_MM).toBeGreaterThanOrEqual(threshold);
   });
 
@@ -273,6 +274,8 @@ describe("model/tape-demand — the floor, against the one the cutter actually e
   it("does not mistake the weeding web for a floor on the copper", () => {
     // MIN_WEED_MM (~1.14mm) is the substrate web between runs, a different thing from the copper floor
     expect(MIN_WEED_MM).toBeLessThan(TAPE_FLOOR_MM);
-    expect(MIN_WEED_MM).toBeCloseTo(TAPE_MM * 0.35, 9);
+    // 1.1375mm, derived from sheet thickness since a web can't follow the roll width (see MIN_WEED_MM)
+    expect(MIN_WEED_MM).toBeCloseTo(1.1375, 9);
+    expect(MIN_WEED_MM).toBeGreaterThan(TAPE_MM * 0.35);
   });
 });

@@ -19,6 +19,8 @@ import {
   patternDiag,
   planRoutes,
   tapeWidthFor,
+  MIN_WEED_MM,
+  TAPE_MM,
 } from "../../../src/model/electronics-routing.js";
 
 const EXAMPLES = new URL("../../../public/examples/", import.meta.url).pathname;
@@ -176,7 +178,7 @@ describe("model/copper-svg-export", () => {
     // church has no scale, so it is cut at the print sheet where 0.3-unit tape is 3.25mm
     const small = planned("church.fkld");
     const out = buildCopperSvgExport(small.fold, small.traces, small.tapeW);
-    expect(out.widthMm).toBeCloseTo(3.25, 2);
+    expect(out.widthMm).toBeCloseTo(TAPE_MM, 2);
     expect(out.tooNarrow).toBe(false);
 
     // Copper that really is too narrow is still refused rather than handed over.
@@ -390,7 +392,7 @@ describe("model/copper-svg-export", () => {
       const out = buildCopperCarrierExport(fold, traces, tapeW, "puffin");
       expect(out.filename).toBe("puffin-copper-carrier.svg");
       // church is scale-less, so it is cut at the print sheet and its tape is a real 3.25mm.
-      expect(out.widthMm).toBeCloseTo(3.25, 2);
+      expect(out.widthMm).toBeCloseTo(TAPE_MM, 2);
       expect(out.tooNarrow).toBe(false);
       // Genuinely uncuttable copper is still reported as such.
       expect(buildCopperCarrierExport(fold, traces, tapeW / 4).tooNarrow).toBe(true);
@@ -540,7 +542,7 @@ describe("model/copper-svg-export", () => {
       // The border is a border, not the bulk of the file.
       expect(winW / outerW).toBeGreaterThan(0.8);
       // And the copper is copper tape you can buy.
-      expect(out.widthMm).toBeCloseTo(3.25, 2);
+      expect(out.widthMm).toBeCloseTo(TAPE_MM, 2);
       expect(out.tooNarrow).toBe(false);
     });
 
@@ -565,14 +567,14 @@ describe("model/copper-svg-export", () => {
   });
 
   describe("print size", () => {
-    it("cuts at the size asked for, keeping the tape a real 3.25mm", () => {
+    it("cuts at the size asked for, keeping the tape its real width in millimetres", () => {
       // tape width and sheet scale cancel only if both get the same size
       const { fold, faces, gaps, circuit } = plannedAt("house.fkld", 260);
       const tapeW = tapeWidthFor(faces, 260);
       const r = planRoutes(faces, gaps, circuit, 260);
       const out = buildCopperSvgExport(fold, r.traces, tapeW, "k", r.pads, undefined, 260);
 
-      expect(out.widthMm).toBeCloseTo(3.25, 2);
+      expect(out.widthMm).toBeCloseTo(TAPE_MM, 2);
       const f = sheetFrame(fold, undefined, 260);
       expect(f.window.x1 - f.window.x0).toBeCloseTo(260, 0);
       expect(out.svg).toContain(`width="${Math.round(f.w * 1000) / 1000}mm"`);
@@ -586,7 +588,7 @@ describe("model/copper-svg-export", () => {
       const main = buildFkldSvgExport(fold, "k", 260)!;
       const box = (svg: string): string => svg.match(/viewBox="([^"]+)"/)![1]!;
       expect(box(carrier.svg)).toBe(box(main.combined.svg));
-      expect(carrier.widthMm).toBeCloseTo(3.25, 2);
+      expect(carrier.widthMm).toBeCloseTo(TAPE_MM, 2);
     });
 
     it("defaults to the print sheet when no size is given", () => {
@@ -647,7 +649,10 @@ describe("model/copper-svg-export", () => {
 
       const before = near(rings([], "pwr"), rings([], "gnd"));
       const after = near(rings(pads, "pwr"), rings(pads, "gnd"));
-      expect(before).toBeCloseTo(0, 6);
+      // at TAPE_MM 1.5 the nets sit 0.114mm apart, below the weedable web
+      // so assert a band: full width is unweedable and supplying pads opens it
+      expect(before).toBeGreaterThan(0);
+      expect(before).toBeLessThan(MIN_WEED_MM); // unweedable, whether or not it is a dead short
       expect(after).toBeGreaterThan(before);
 
       // and the carrier uses them, the file changes when they are given

@@ -20,6 +20,7 @@ import {
   DEFAULT_SHEET,
   creaseCostFraction,
   maxTraceWidthMm,
+  minWebMm,
   overStrainLimit,
   type SheetSpec,
 } from "./fold-strain.js";
@@ -104,8 +105,8 @@ const OCCUPIED_TOLL = 500;
 const EDGE_CROSSINGS = [1 / 4, 3 / 4];
 
 /**
- * Cost of crossing a mountain fold, cut, or valley past 170°, as a fraction of the bbox diagonal.
- * Nakaya et al. use the full diagonal, half keeps most of the gain without chip regressions.
+ * Cost of crossing a mountain, cut or valley past 170 degrees, as a fraction of the bbox diagonal.
+ * Half of Nakaya et al.'s full diagonal. At the saturation knee for 1.5mm tape, see crease-price.test.ts.
  */
 export const FOLD_PENALTY_FRAC = 0.5;
 
@@ -113,10 +114,10 @@ export const FOLD_PENALTY_FRAC = 0.5;
 const SHARED_TOLL = 2;
 
 /**
- * Copper tape width in mm. Router clearances, preview and export all use it.
- * Absolute, so the pattern must be at physical scale before routing. 3mm and 5mm rolls exist.
+ * Copper tape width in mm. All router clearances, preview and export derive from it.
+ * Absolute, so patterns must be at real scale. 1.5mm is a stocked roll width.
  */
-export const TAPE_MM = 3.25;
+export const TAPE_MM = 1.5;
 
 /** Sheet size assumed for scale-less patterns, same as the STL export's DEFAULT_PRINT_SIZE */
 export const PRINT_SHEET_MM = DEFAULT_PRINT_SIZE;
@@ -165,8 +166,8 @@ function unitsPerMm(faces: FlatFace[], sheetMm: number): number {
 }
 
 /**
- * Tape width to plan for in mm, the narrower of two limits. Under "area": tile size and run demand
- * (tapeMmForDemand). The hinge splint limit, maxTraceWidthMm. Default "roll" returns TAPE_MM.
+ * Tape roll width to plan for in mm. Under tapeChoice "area", from tile size and circuit demand.
+ * Also capped by maxTraceWidthMm at the shortest crease. Default "roll" gives TAPE_MM.
  */
 function widthMmFor(
   faces: FlatFace[],
@@ -283,16 +284,22 @@ export interface Terminals {
 export const LED_GAP_FRAC = 0.35;
 
 /** Tape width where it lands on pad, narrowed to leave the gap to mate, down to a cuttable floor */
-export function landingWidth(pad: Vec2, mate: Vec2, tapeW: number): number {
-  return landingWidthFor(Math.hypot(pad.x - mate.x, pad.y - mate.y), tapeW);
+export function landingWidth(pad: Vec2, mate: Vec2, tapeW: number, weed?: number): number {
+  return landingWidthFor(Math.hypot(pad.x - mate.x, pad.y - mate.y), tapeW, weed);
+}
+
+/** MIN_WEED_MM in pattern units, so landings and part refusals use the same gap */
+export function weedGapFor(tapeW: number, tapeMm: number, sheet: SheetSpec = DEFAULT_SHEET): number {
+  if (!(tapeMm > 0) || !(tapeW > 0)) return tapeW * LED_GAP_FRAC;
+  return (minWebMm(sheet) * tapeW) / tapeMm;
 }
 
 /** Narrowest copper worth cutting, as a fraction of tape width. Equal to LED_GAP_FRAC by coincidence. */
 export const MIN_LAND_FRAC = 0.35;
 
 /** landingWidth from a separation. Shared by LED legs and multi-pin terminals. */
-export function landingWidthFor(sep: number, tapeW: number): number {
-  return Math.max(tapeW * MIN_LAND_FRAC, Math.min(tapeW, padRoomFor(sep, tapeW)));
+export function landingWidthFor(sep: number, tapeW: number, weed?: number): number {
+  return Math.max(tapeW * MIN_LAND_FRAC, Math.min(tapeW, padRoomFor(sep, tapeW, weed)));
 }
 
 /** A piece of part metal and how wide copper may be near it */
@@ -316,12 +323,12 @@ export function narrowedTo(base: number, p: Vec2, fields: PadField[]): number {
 }
 
 /** Landing room before clamping, may be zero or negative. Use to report impossible landings. */
-export function padRoomFor(sep: number, tapeW: number): number {
-  return sep - tapeW * LED_GAP_FRAC;
+export function padRoomFor(sep: number, tapeW: number, weed = tapeW * LED_GAP_FRAC): number {
+  return sep - weed;
 }
 
-/** Narrowest bare substrate strip the cutter can make, in mm. Same as TAPE_MM * LED_GAP_FRAC. */
-export const MIN_WEED_MM = TAPE_MM * LED_GAP_FRAC;
+/** Narrowest bare substrate strip the process can produce, in mm. From the sheet via minWebMm. */
+export const MIN_WEED_MM = minWebMm();
 
 /** LED part when the circuit does not specify one */
 export const DEFAULT_LED = "LED_1206";
@@ -1192,10 +1199,10 @@ function routeDeclaredNets(
     pts: t.pts,
     ...(t.widths ? { widths: t.widths } : t.width !== undefined ? { widths: t.pts.map(() => t.width!) } : {}),
   }));
-  const { nets, faults, fields } = resolveNetlist(circuit, tapeW, tapeMm, new Set(rails.map((r) => r.net)));
+  const { nets, faults, fields, pads } = resolveNetlist(circuit, tapeW, tapeMm, new Set(rails.map((r) => r.net)));
   if (!nets.length) return { traces: [], nets: [], faults };
   // Bus goes in as rails only. Passed also as obstacles, the untagged copy blocks every tap.
-  const routed = planNets(nets, faces, gaps, tapeW, [], sheet, tapeMm, rails, fields);
+  const routed = planNets(nets, faces, gaps, tapeW, [], sheet, tapeMm, rails, fields, pads);
   return { traces: routed.traces, nets: routed.nets, faults };
 }
 

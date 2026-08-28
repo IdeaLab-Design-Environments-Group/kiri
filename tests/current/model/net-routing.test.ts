@@ -364,13 +364,13 @@ describe("model/net-routing", () => {
     });
 
     it("reports a tap it cannot lay clear rather than laying it across the other rail", () => {
-      // face 5 on PWR has no room for a third strip beside the pinched rails, so it must strand
-      const { r, bus, tapeW } = tapped("pwr", 5);
-      const pwr = r.nets.find((n) => n.id === "pwr")!;
-      expect(pwr.railTap).toBe("failed");
-      expect(pwr.traces).toEqual([]);
-      expect(pwr.why, "and says what to do about it").toMatch(/rail/);
-      expect(nearestAcross(pwr.traces, bus.filter((t) => t.net === "gnd")))
+      // face 9 on GND has no room for a third strip, so it must strand; 8 of 24 face/rail pairs still fail at 1.5mm
+      const { r, bus, tapeW } = tapped("gnd", 9);
+      const gnd = r.nets.find((n) => n.id === "gnd")!;
+      expect(gnd.railTap).toBe("failed");
+      expect(gnd.traces).toEqual([]);
+      expect(gnd.why, "and says what to do about it").toMatch(/rail/);
+      expect(nearestAcross(gnd.traces, bus.filter((t) => t.net === "pwr")))
         .toBeGreaterThanOrEqual(tapeW); // vacuous, nothing was laid
     });
 

@@ -84,6 +84,30 @@ function distToSeg(p: Vec2, a: Vec2, b: Vec2): number {
   return Math.hypot(p.x - (a.x + abx * t), p.y - (a.y + aby * t));
 }
 
+/** Longest segment of net in the plan, found, since runs move when the tape width changes */
+function longestRun(routed: RoutedCircuit, net: string): [Vec2, Vec2] {
+  let best: [Vec2, Vec2] | null = null;
+  let bestL = 0;
+  for (const t of routed.traces) {
+    if (t.net !== net) continue;
+    for (let i = 1; i < t.pts.length; i++) {
+      const a = t.pts[i - 1]!, b = t.pts[i]!;
+      const L = Math.hypot(b.x - a.x, b.y - a.y);
+      if (L > bestL) { bestL = L; best = [a, b]; }
+    }
+  }
+  if (!best) throw new Error(`the plan carries no ${net} run to probe against`);
+  return best;
+}
+
+/** Run of length 2 * half parallel to ab, centred d from ab's midpoint along its normal */
+function beside([a, b]: [Vec2, Vec2], d: number, half: number): Vec2[] {
+  const L = Math.hypot(b.x - a.x, b.y - a.y);
+  const ux = (b.x - a.x) / L, uy = (b.y - a.y) / L;
+  const cx = (a.x + b.x) / 2 - uy * d, cy = (a.y + b.y) / 2 + ux * d;
+  return [{ x: cx - ux * half, y: cy - uy * half }, { x: cx + ux * half, y: cy + uy * half }];
+}
+
 /** Width test at a point of ab, a degenerate (p, p) segment would reduce tapeOnBody to a centreline test */
 function tapeAt(faces: ReturnType<typeof flatFaces>, tapeW: number, p: Vec2, a: Vec2, b: Vec2): boolean {
   const L = Math.hypot(b.x - a.x, b.y - a.y) || 1;
@@ -105,8 +129,10 @@ function mulberry32(seed: number): () => number {
 describe("model/wire-rules", () => {
   it("finds nothing wrong with a wire laid along copper of its own net", { timeout: 20_000 }, () => {
     const { ctx, routed } = fixture();
-    // chord between two points of one GND run: on material, own net, ends on copper
-    const wire: Trace2D = { pts: [{ x: 12.5, y: -37.4 }, { x: 14.8, y: -37.0 }], net: "gnd" };
+    // chord of the longest GND run, taken from the plan so it holds at any tape width
+    const [ra, rb] = longestRun(routed, "gnd");
+    const at = (t: number): Vec2 => ({ x: ra.x + (rb.x - ra.x) * t, y: ra.y + (rb.y - ra.y) * t });
+    const wire: Trace2D = { pts: [at(0.4), at(0.6)], net: "gnd" };
     const faults = checkWire(wire, ctx, routed);
     expect(faults).toEqual([]);
     expect(isBuildable(faults)).toBe(true);
@@ -114,8 +140,8 @@ describe("model/wire-rules", () => {
 
   it("reports off-body for a wire whose centreline is on the sheet but whose half-width is not", { timeout: 20_000 }, () => {
     const { faces, ctx, routed, tapeW } = fixture();
-    // parallel to face 0's bottom edge (y = -132.29), inset under half a tape width
-    const y = -132.29 + 0.8;
+    // face 0's bottom edge (y = -132.29), inset as a fraction of the strip so it stays under half a width
+    const y = -132.29 + tapeW * 0.4;
     const a = { x: -20, y }, b = { x: 20, y };
 
     // control: a centreline check passes this wire
@@ -207,7 +233,7 @@ describe("model/wire-rules", () => {
     const dx = pad.gnd.x - pad.pwr.x, dy = pad.gnd.y - pad.pwr.y, L = Math.hypot(dx, dy);
     const ux = dx / L, uy = dy / L;          // along the chip's axis
     const px = -dy / L, py = dx / L;         // across it
-    const off = 1.0;                          // less than the half tape width `overLed` clears by
+    const off = tapeW * 0.3;                  // less than the half tape width `overLed` clears by
     expect(off).toBeLessThan(tapeW * 0.5);
     const mx = (pad.pwr.x + pad.gnd.x) / 2 + px * off;
     const my = (pad.pwr.y + pad.gnd.y) / 2 + py * off;
@@ -327,8 +353,9 @@ describe("model/wire-rules", () => {
 
   it("ranks proximity to another net by distance: on top of it, near it, then clear", { timeout: 20_000 }, () => {
     const { ctx, routed, tapeW } = fixture();
-    // GND run at y = -69.4, wire parallel at growing centreline separation
-    const at = (d: number) => kinds(checkWire({ pts: [{ x: -10, y: -69.4 + d }, { x: 10, y: -69.4 + d }], net: "pwr" }, ctx, routed));
+    // longest GND run, wire parallel at growing centreline separation
+    const gnd = longestRun(routed, "gnd");
+    const at = (d: number) => kinds(checkWire({ pts: beside(gnd, d, 8), net: "pwr" }, ctx, routed));
     // bounds in tape widths since they scale with tapeW
     expect(at(tapeW * 0.3)).toContain("too-close");   // strips deep in each other
     expect(at(tapeW * 0.92)).toContain("too-close");  // barely, but still sharing copper
@@ -343,9 +370,10 @@ describe("model/wire-rules", () => {
   it("calls two strips that physically overlap an error, however slightly they overlap", { timeout: 20_000 }, () => {
     const { ctx, routed, tapeW } = fixture();
     // strips of width w share copper when centrelines are closer than w: that is a short
-    const at = (d: number) => checkWire({ pts: [{ x: -10, y: -69.4 + d }, { x: 10, y: -69.4 + d }], net: "pwr" }, ctx, routed);
+    const gnd = longestRun(routed, "gnd");
+    const at = (d: number) => checkWire({ pts: beside(gnd, d, 8), net: "pwr" }, ctx, routed);
 
-    // just inside a tape width (3.15mm centres, 3.25mm strips), close enough to pin the constant itself
+    // just inside a tape width (0.97), close enough to pin the constant itself
     const overlapping = at(tapeW * 0.97);
     expect(kinds(overlapping)).toContain("too-close");
     expect(isBuildable(overlapping)).toBe(false);

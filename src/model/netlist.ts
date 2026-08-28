@@ -13,7 +13,7 @@ import {
 // circular import with electronics-routing.js, safe since only used inside function bodies.
 // reuse partFit so the gap matches freeParts()
 import {
-  landingWidthFor, MIN_LAND_FRAC, padRoomFor, type PadField,
+  landingWidthFor, MIN_LAND_FRAC, padRoomFor, weedGapFor, type PadField,
 } from "./electronics-routing.js";
 
 /** One resolved terminal: part, pad, position and net */
@@ -57,6 +57,28 @@ export interface Netlist {
   faults: NetlistFault[];
   /** Every terminal of every wired part, unwired pins included, as metal runs must clear. Derived per call. */
   fields: PadField[];
+  /**
+   * Every placed part's pads as polygons copper must avoid, with net or null if unwired.
+   * Fields limit width near pads, this blocks crossing them. A net only passes its own pads.
+   */
+  pads: PadObstacle[];
+}
+
+/** Pin name with the parser's _N repeat suffix removed. Repeats are one pin and one net. */
+export function padPin(name: string): string {
+  return name.replace(/_\d+$/, "");
+}
+
+/** Pad as an obstacle, pattern units */
+export interface PadObstacle {
+  at: Vec2;
+  /** Placed pad outline polygon */
+  outline: Vec2[];
+  /** Net wired to it, or null */
+  net: string | null;
+  /** Part index and pad name, for reporting only */
+  part: number;
+  pad: string;
 }
 
 /** Footprint mm to pattern units, same as the router's private toFlat */
@@ -166,10 +188,10 @@ export function resolveNetlist(
     // PlacedPad.size is already flat and run-normalised, min of extents needs no transpose
     const padWidth = Math.min(
       Math.min(placedPad.size.w, placedPad.size.h),
-      landingWidthFor(toFlat(sepMm, tapeW, tapeMm), tapeW),
+      landingWidthFor(toFlat(sepMm, tapeW, tapeMm), tapeW, weedGapFor(tapeW, tapeMm)),
     );
     // report when even the floor can't be weeded, but still route at floor width
-    if (padRoomFor(toFlat(sepMm, tapeW, tapeMm), tapeW) < tapeW * MIN_LAND_FRAC) {
+    if (padRoomFor(toFlat(sepMm, tapeW, tapeMm), tapeW, weedGapFor(tapeW, tapeMm)) < tapeW * MIN_LAND_FRAC) {
       const needMm = ((tapeW * MIN_LAND_FRAC * 2) * tapeMm) / tapeW;
       faults.push({
         kind: "pads-too-close",
@@ -212,10 +234,35 @@ export function resolveNetlist(
     for (const pad of here.pads) {
       const sep = toFlat(nearestTerminalMm(here.footprint, pad.name), tapeW, tapeMm);
       // reach is the part's pitch: past it copper can widen to the tape
-      fields.push({ at: pad.at, safe: landingWidthFor(sep, tapeW), reach: Number.isFinite(sep) ? sep : 0 });
+      fields.push({
+        at: pad.at,
+        safe: landingWidthFor(sep, tapeW, weedGapFor(tapeW, tapeMm)),
+        reach: Number.isFinite(sep) ? sep : 0,
+      });
     }
   }
-  return { nets, faults, fields };
+  // pads as obstacles from every part, wired or not
+  const wiredTo = new Map<string, string>();
+  for (const t of circuit.terminals ?? []) wiredTo.set(`${t.part}\u0000${padPin(t.pad)}`, t.net);
+  const padObstacles: PadObstacle[] = [];
+  parts.forEach((_, idx) => {
+    const here = placeOnce(idx);
+    if (!here) return;
+    for (const pad of here.pads) {
+      // A mechanical hole carries no copper, so nothing can be shorted through it.
+      if (!pad.onCopper) continue;
+      padObstacles.push({
+        at: pad.at,
+        outline: pad.outline,
+        // look up by pin so 1 and 1_1 share a net, see padPin
+        net: wiredTo.get(`${idx}\u0000${padPin(pad.name)}`) ?? null,
+        part: idx,
+        pad: pad.name,
+      });
+    }
+  });
+
+  return { nets, faults, fields, pads: padObstacles };
 }
 
 /**

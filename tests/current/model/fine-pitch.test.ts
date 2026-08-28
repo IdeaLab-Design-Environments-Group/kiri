@@ -3,9 +3,9 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { flatFaces, gapGraph, type Circuit, type Vec2 } from "../../../src/model/electronics.js";
 import {
-  landingWidthFor, narrowedTo, partFit, planRoutes, tapeMmFor, tapeWidthFor, type PadField,
+  landingWidthFor, narrowedTo, partFit, planRoutes, tapeMmFor, tapeWidthFor, weedGapFor, type PadField,
 } from "../../../src/model/electronics-routing.js";
-import { padPosition, resolveNetlist } from "../../../src/model/netlist.js";
+import { padPin, padPosition, resolveNetlist } from "../../../src/model/netlist.js";
 import { partShape, stripOutline } from "../../../src/model/copper-svg-export.js";
 import { footprintById } from "../../../src/model/library.js";
 import { nearestTerminalMm, terminals } from "../../../src/model/footprint.js";
@@ -26,18 +26,37 @@ function xiaoOnTwoNets(at: Vec2): Circuit {
   return {
     leds: [],
     battery: null,
-    parts: [{ component: XIAO, x: at.x, y: at.y, free: true, rot: 0 }],
+    parts: [
+      { component: XIAO, x: at.x, y: at.y, free: true, rot: 0 },
+      { component: "C_1206", ...outboard(at, "1"), free: true, rot: 0 },
+      { component: "C_1206", ...outboard(at, "2"), free: true, rot: 0 },
+    ],
     nets: [
       { id: "n1", name: "N1", color: "#1f6feb" },
       { id: "n2", name: "N2", color: "#16a34a" },
     ],
     terminals: [
       { part: 0, pad: "1", net: "n1" },
-      { part: 0, pad: "14", net: "n1" },
+      { part: 1, pad: "2", net: "n1" },
       { part: 0, pad: "2", net: "n2" },
-      { part: 0, pad: "13", net: "n2" },
+      { part: 2, pad: "2", net: "n2" },
     ],
   };
+}
+
+/** Segment to closed polygon distance, written here so the test does not reuse the router's copy. */
+function minDistToPoly(a: Vec2, b: Vec2, poly: Vec2[]): number {
+  const on = (u: Vec2, v: Vec2, w: Vec2): number => {
+    const dx = v.x - u.x, dy = v.y - u.y, l2 = dx * dx + dy * dy;
+    const t = l2 < 1e-18 ? 0 : Math.max(0, Math.min(1, ((w.x - u.x) * dx + (w.y - u.y) * dy) / l2));
+    return Math.hypot(w.x - (u.x + dx * t), w.y - (u.y + dy * t));
+  };
+  let d = Infinity;
+  for (let i = 0; i < poly.length; i++) {
+    const p = poly[i]!, q = poly[(i + 1) % poly.length]!;
+    d = Math.min(d, on(a, b, p), on(a, b, q), on(p, q, a), on(p, q, b));
+  }
+  return d;
 }
 
 /** Edge-to-edge distance between two sets of closed rings, in their units; 0 if any pair meets. */
@@ -75,6 +94,16 @@ function minRingDist(A: Vec2[][], B: Vec2[][]): number {
   return m;
 }
 
+/** Point 4mm outboard of a XIAO pin, in mm so it stays clear of the module on any tape roll. */
+const OUTBOARD_MM = 4;
+
+function outboard(at: Vec2, pad: string): { x: number; y: number } {
+  const { tapeW, tapeMm } = load("house.fkld");
+  const fp = footprintById(XIAO)!;
+  const q = padPosition({ component: XIAO, x: at.x, y: at.y, free: true, rot: 0 }, fp, pad, tapeW, tapeMm)!;
+  return { x: q.x - (OUTBOARD_MM * tapeW) / tapeMm, y: q.y };
+}
+
 describe("model/fine-pitch parts", () => {
   it("routes two nets to adjacent pins of a 2.54mm part, which a whole-tape-width clearance made impossible", () => {
     // smallest circuit for the reported bug: n2 got no copper, one stranded terminal blamed on n1
@@ -96,7 +125,8 @@ describe("model/fine-pitch parts", () => {
       (r.nets ?? []).filter((n) => n.id === id).flatMap((n) =>
         n.traces.map((t) => stripOutline(t, tapeW, r.pads)).filter((g) => g.length >= 3));
     const webMm = minRingDist(rings("n1"), rings("n2")) * (tapeMm / tapeW);
-    expect(webMm).toBeGreaterThanOrEqual(minWebMm(DEFAULT_SHEET));
+    // legs land at exactly landingWidthFor's width, so the web sits at the floor, float slack
+    expect(webMm).toBeGreaterThanOrEqual(minWebMm(DEFAULT_SHEET) - 1e-9);
   });
 
   it("holds two full-width runs exactly as far apart as it always did, so this is a generalisation and not a re-plan", () => {
@@ -119,13 +149,66 @@ describe("model/fine-pitch parts", () => {
     // XIAO 1.6mm pads on 2.54mm pitch leave a 0.94mm web, under 1.1375mm. Landing gives 1.4025mm
     const { faces, tapeW, tapeMm } = load("house.fkld");
     const { nets } = resolveNetlist(xiaoOnTwoNets(faces[0]!.centroid), tapeW, tapeMm, new Set());
-    const widthsMm = nets.flatMap((n) => n.points.map((p) => (p.padWidth ?? tapeW) * (tapeMm / tapeW)));
-    expect(widthsMm.length).toBe(4);
+    // XIAO pins only, the 1206 chips have a different pitch
+    const widthsMm = nets
+      .flatMap((n) => n.points)
+      .filter((p) => p.part === 0)
+      .map((p) => (p.padWidth ?? tapeW) * (tapeMm / tapeW));
+    expect(widthsMm.length, "the XIAO's own two pins are not both in the netlist").toBe(2);
     for (const w of widthsMm) {
-      expect(w).toBeCloseTo(landingWidthFor(2.54, 3.25), 3);
+      // weed gap passed explicitly as the router does: the floor does not scale with the roll (weedGapFor)
+      expect(w).toBeCloseTo(landingWidthFor(2.54, tapeMm, weedGapFor(tapeMm, tapeMm)), 3);
       expect(w).toBeLessThan(1.6); // the pad's own size
       expect(2.54 - w).toBeGreaterThanOrEqual(minWebMm(DEFAULT_SHEET) - 1e-9);
     }
+  });
+
+  it("refuses a leg that would cross the part's own pins rather than laying it", () => {
+    // Pads are obstacles (padHitBy): a leg must not cross another net's pin or an unwired one.
+    // Pin 1 to 14 passes 0.021mm from an unwired pin, so no width fits and the net is refused.
+    const { faces, gaps, tapeW, tapeMm } = load("house.fkld");
+    const at = faces[0]!.centroid;
+    const circuit: Circuit = {
+      leds: [], battery: null,
+      parts: [{ component: XIAO, x: at.x, y: at.y, free: true, rot: 0 }],
+      nets: [{ id: "n1", name: "N1", color: "#1f6feb" }],
+      terminals: [{ part: 0, pad: "1", net: "n1" }, { part: 0, pad: "14", net: "n1" }],
+    };
+    const routed = planRoutes(faces, gaps, circuit);
+    expect((routed.nets ?? []).flatMap((n) => n.stranded), "the leg across the module was laid")
+      .not.toHaveLength(0);
+    expect(routed.traces, "copper went down for a connection that cannot be made").toHaveLength(0);
+    const { pads } = resolveNetlist(circuit, tapeW, tapeMm, new Set());
+    // most crossed pads are unwired, which no net clearance test would see
+    expect(pads.filter((p) => p.net === null).length, "no unwired pad, so that case is untested")
+      .toBeGreaterThan(20);
+  });
+
+  it("keeps every leg it does lay clear of every pad that is not its own", () => {
+    // laid copper clears every foreign pad by its own half-width, measured on the plan's outlines
+    const { faces, gaps, tapeW, tapeMm } = load("house.fkld");
+    const k = tapeMm / tapeW;
+    const circuit = xiaoOnTwoNets(faces[0]!.centroid);
+    const routed = planRoutes(faces, gaps, circuit);
+    const { pads } = resolveNetlist(circuit, tapeW, tapeMm, new Set());
+    expect(routed.traces.length, "nothing was laid, so what follows is vacuous").toBeGreaterThan(0);
+
+    let checked = 0;
+    for (const t of routed.traces) {
+      for (let i = 1; i < t.pts.length; i++) {
+        for (const pad of pads) {
+          if (pad.net === t.net) continue;   // its own pads are what its legs land on
+          // a pad on one of this net's own is the same pin under another name (padPin)
+          if (circuit.terminals!.some(
+            (q) => q.net === t.net && q.part === pad.part && padPin(q.pad) === padPin(pad.pad))) continue;
+          const d = minDistToPoly(t.pts[i - 1]!, t.pts[i]!, pad.outline) * k;
+          const half = (Math.max(t.widths?.[i - 1] ?? tapeW, t.widths?.[i] ?? tapeW) / 2) * k;
+          expect(d, `net ${t.net} runs over ${pad.part}\u00b7${pad.pad}`).toBeGreaterThanOrEqual(half - 1e-9);
+          checked++;
+        }
+      }
+    }
+    expect(checked, "no segment was measured against any pad").toBeGreaterThan(50);
   });
 
   it("does not count a pad's own duplicate as its neighbour, since the two are one piece of metal", () => {
@@ -157,7 +240,8 @@ describe("model/fine-pitch parts", () => {
       nets: [{ id: "s", name: "S", color: "#1f6feb" }],
       parts: [
         { component: XIAO, x: at.x, y: at.y, free: true, rot: 0 },
-        { component: "R_1206", x: at.x + 0.35, y: at.y, free: true, rot: 0 },
+        // clear of the module, outboard of its pin, inside the outline it is a short
+        { component: "R_1206", ...outboard(at, "7"), free: true, rot: 0 },
       ],
       terminals: [{ part: 1, pad: "1", net: "s" }, { part: 0, pad: "7", net: "s" }],
     };

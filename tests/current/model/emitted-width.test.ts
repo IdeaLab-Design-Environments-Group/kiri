@@ -10,6 +10,9 @@ import {
   planRoutes,
   tapeMmFor,
   tapeWidthFor,
+  ledSeat,
+  MIN_WEED_MM,
+  TAPE_MM,
 } from "../../../src/model/electronics-routing.js";
 import { flatFaces, gapGraph, ledOf, type Circuit, type Led } from "../../../src/model/electronics.js";
 import type { FoldFile } from "../../../src/model/fold-file.js";
@@ -43,10 +46,13 @@ describe("model/emitted-width", () => {
   it("reports the narrowest copper in the file, not just the nominal tape", { timeout: 30_000 }, () => {
     const { fold, routed, tapeW } = fixture();
     const x = buildCopperSvgExport(fold, routed.traces, tapeW, "t", routed.pads);
-    expect(x.widthMm).toBeCloseTo(3.25, 6);
-    // plain three-LED circuit still lands at about a third of nominal tape between LED legs
+    expect(x.widthMm).toBeCloseTo(TAPE_MM, 6);
+    // plain three-LED circuit still lands well under nominal tape between LED legs
     expect(x.narrowestMm).toBeLessThan(x.widthMm);
-    expect(x.narrowestMm).toBeCloseTo(1.1375, 3);
+    // 1206's 2.00mm pad gap minus the weeding floor, MIN_LAND_FRAC no longer binds at 1.5mm tape
+    const pinch = ledSeat("LED_1206")!.gap - MIN_WEED_MM;
+    expect(pinch).toBeCloseTo(0.8625, 4); // the 1206's gap is 1.999996 off the inch grid, not a round 2
+    expect(x.narrowestMm).toBeCloseTo(pinch, 3);
   });
 
   it("hands over copper under the blade limit while `tooNarrow` stays false", { timeout: 30_000 }, () => {
@@ -59,7 +65,7 @@ describe("model/emitted-width", () => {
   });
 
   it("narrows further for a part with its own land, and says so", { timeout: 30_000 }, () => {
-    // each cuts copper at its pad's own size, smaller than the LED pinch
+    // LED pinch (0.8625mm) binds before the switch land, equality asserted so a change gets noticed
     const base = fixture();
     const run = base.routed.traces.find((t) => t.net === "pwr" && t.pts.length > 2)!;
     const mid = run.pts[Math.floor(run.pts.length / 2)]!;
@@ -70,7 +76,8 @@ describe("model/emitted-width", () => {
     };
     const plain = narrowest({});
     const withSwitch = narrowest({ switches: [{ x: mid.x, y: mid.y }] });
-    expect(withSwitch).toBeLessThan(plain);
+    expect(withSwitch).toBeLessThanOrEqual(plain);
+    expect(withSwitch).toBeCloseTo(plain, 9); // the LED pinch binds, not the land
     expect(withSwitch).toBeLessThan(CUT_LIMIT_MM / 2);
   });
 

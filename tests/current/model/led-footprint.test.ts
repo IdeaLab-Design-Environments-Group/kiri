@@ -17,7 +17,9 @@ import {
   planRoutes,
   seatLed,
   tapeWidthFor,
+  weedGapFor,
 } from "../../../src/model/electronics-routing.js";
+import { DEFAULT_SHEET, minWebMm } from "../../../src/model/fold-strain.js";
 
 const EXAMPLES = new URL("../../../public/examples/", import.meta.url).pathname;
 
@@ -155,9 +157,11 @@ describe("model/led-footprint", () => {
 
   describe("a part that cannot be cut is reported, not drawn wrong", () => {
     it("holds the weeding floor at the number LED_GAP_FRAC has always meant", () => {
-      // MIN_WEED_MM is LED_GAP_FRAC in mm
-      expect(MIN_WEED_MM).toBeCloseTo(TAPE_MM * LED_GAP_FRAC, 12);
+      // MIN_WEED_MM is the substrate width tweezers can lift
       expect(MIN_WEED_MM).toBeCloseTo(1.1375, 6);
+      // from minWebMm so the floor doesn't shrink with the tape, 1.1375 at the default sheet
+      expect(MIN_WEED_MM).toBeCloseTo(minWebMm(DEFAULT_SHEET), 12);
+      expect(MIN_WEED_MM).not.toBeCloseTo(TAPE_MM * LED_GAP_FRAC, 6);
     });
 
     it("refuses an LED_0603: its 0.70mm bare gap is below what a vinyl cutter can weed", { timeout: 60000 }, () => {
@@ -281,8 +285,12 @@ describe("model/led-footprint", () => {
       // A 1.70mm landing brings PWR to GND to 0.15mm, too thin to weed, so the floor stays.
       const seat = ledSeat("LED_1206")!;
       const across = 1.7; // the 1206's pad, across the chip's axis
-      expect(landingWidth({ x: 0, y: 0 }, { x: seat.gap, y: 0 }, TAPE_MM)).toBeCloseTo(TAPE_MM * LED_GAP_FRAC, 6);
-      expect(TAPE_MM * LED_GAP_FRAC).toBeLessThan(across);
+      // all in mm, so tapeMm is TAPE_MM and the weed gap is MIN_WEED_MM
+      const land = landingWidth({ x: 0, y: 0 }, { x: seat.gap, y: 0 }, TAPE_MM, weedGapFor(TAPE_MM, TAPE_MM));
+      expect(land).toBeCloseTo(seat.gap - MIN_WEED_MM, 6);
+      expect(land).toBeLessThan(across); // the leg still overhangs the tape, which is the trade above
+      // bare web between nets is the sheet's floor exactly, independent of the roll
+      expect(seat.gap - land).toBeCloseTo(MIN_WEED_MM, 6);
     });
   });
 });

@@ -55,22 +55,32 @@ function paintIn(svg: string): Set<string> {
 describe("model/resistor", () => {
   it("breaks the copper it sits on, instead of narrowing it", () => {
     // both ends of a resistor are on +, so the copper must break
-    const { faces, gaps, base, plain, mid, k } = fixture();
+    const { faces, gaps, base, plain, k } = fixture();
+    // drop on the middle of the longest straight segment so the cut-end chord equals the gap
+    const seg = plain.traces
+      .filter((t) => t.net === "pwr")
+      .flatMap((t) => t.pts.slice(1).map((q, i) => [t.pts[i]!, q] as const))
+      .sort((a, b) => Math.hypot(b[1].x - b[0].x, b[1].y - b[0].y) - Math.hypot(a[1].x - a[0].x, a[1].y - a[0].y))[0]!;
+    const mid = { x: (seg[0].x + seg[1].x) / 2, y: (seg[0].y + seg[1].y) / 2 };
     const withRes = planRoutes(faces, gaps, { ...base, resistors: [mid] });
 
     const pwrBefore = plain.traces.filter((t) => t.net === "pwr").length;
     const pwrAfter = withRes.traces.filter((t) => t.net === "pwr").length;
     expect(pwrAfter).toBe(pwrBefore + 1); // one run became two
 
-    // measure the gap between the two cut ends, a copper-total difference is skewed by LED leg seating
+    // measure the gap between the cut ends nearest the drop point
     const ends = withRes.traces
       .filter((t) => t.net === "pwr")
       .map((t) => [t.pts[0]!, t.pts[t.pts.length - 1]!] as const);
+    const toMid = (p: { x: number; y: number }): number => Math.hypot(p.x - mid.x, p.y - mid.y);
     let gap = Infinity;
+    let best = Infinity;
     for (let i = 0; i < ends.length; i++)
       for (let j = i + 1; j < ends.length; j++)
-        for (const p of ends[i]!) for (const q of ends[j]!)
-          gap = Math.min(gap, Math.hypot(p.x - q.x, p.y - q.y) * k);
+        for (const p of ends[i]!) for (const q of ends[j]!) {
+          const d = toMid(p) + toMid(q);
+          if (d < best) { best = d; gap = Math.hypot(p.x - q.x, p.y - q.y) * k; }
+        }
     expect(gap).toBeCloseTo(RESISTOR_MM, 6); // exactly the body's length of bare pattern
   });
 
@@ -428,11 +438,16 @@ describe("model/switch", () => {
         expect(common.some((i) => live.includes(i))).toBe(false);
       }
     }
-    // PWR ends still seat, so the veto is not blanket
-    for (const which of [0, -1]) {
-      const { r } = withSwitch("pwr", (p) => (which === 0 ? p[0]! : p[p.length - 1]!));
-      expect(r.switches, `pwr at end ${which}`).toHaveLength(1);
+    // veto is not blanket: count that some run ends still seat
+    let seated = 0;
+    for (const net of ["pwr", "gnd"] as const) {
+      for (const which of [0, -1]) {
+        const { r } = withSwitch(net, (p) => (which === 0 ? p[0]! : p[p.length - 1]!));
+        seated += r.switches.length;
+      }
     }
+    expect(seated, "the veto has banned the switch from every run end").toBeGreaterThan(0);
+    expect(seated, "two of the four run ends seat").toBe(2);
   });
 
   it("refuses a run too short to seat the part", () => {
@@ -445,8 +460,16 @@ describe("model/switch", () => {
 
   it("takes a switch and a resistor on the same circuit", () => {
     const { faces, gaps, base, plain, mid } = fixture(3);
-    const pwr = plain.traces.filter((t) => t.net === "pwr");
-    const other = pwr[pwr.length - 1]!;
+    // switch goes on the longest PWR run other than the one the resistor breaks
+    const runLen = (t: { pts: { x: number; y: number }[] }): number => {
+      let s = 0;
+      for (let i = 1; i < t.pts.length; i++) s += Math.hypot(t.pts[i]!.x - t.pts[i - 1]!.x, t.pts[i]!.y - t.pts[i - 1]!.y);
+      return s;
+    };
+    const first = plain.traces.find((t) => t.net === "pwr")!;
+    const other = plain.traces
+      .filter((t) => t.net === "pwr" && t !== first)
+      .sort((a, b) => runLen(b) - runLen(a))[0]!;
     const at = other.pts[Math.floor(other.pts.length / 2)]!;
     const r = planRoutes(faces, gaps, { ...base, resistors: [mid], switches: [at] });
     expect(r.resistors).toHaveLength(1);
