@@ -89,6 +89,13 @@ import {
 } from "./electronics-palette.js";
 export { UNSHELVED, shelfFor } from "./electronics-palette.js";
 import {
+  type ExportRequest,
+  type ExportResult,
+  carrierExport,
+  stripsExport,
+} from "./electronics-export.js";
+import { shellMarkup } from "./electronics-shell.js";
+import {
   type NetPanelRow,
   type NetRow,
   buildNetRows,
@@ -142,7 +149,6 @@ import { HOME, currentRoute, goToRoute, onRouteChange } from "./route.js";
 /** Editor route, #/electronics. Back leaves it */
 const ROUTE = "electronics";
 
-const SVG_NS = "http://www.w3.org/2000/svg";
 const MARGIN = 8; // mm, must match the SVG export
 
 /**
@@ -153,6 +159,9 @@ type Tool = "led" | "battery" | "wire" | "resistor" | "switch" | (string & {});
 
 /** Where the next part goes: `gap` across a hinge (router picks sides), `free` on a tile where dropped */
 type PlaceMode = "gap" | "free";
+
+/** Sheet side being edited. Each side is its own Circuit, only this file knows there are two */
+type Side = "inside" | "outside";
 
 /** Last tap's pick: kind names the Circuit list, index points into it */
 type Selection = { kind: "led" | PartKind; index: number };
@@ -201,10 +210,9 @@ export class ElectronicsModal {
   private routeBtn!: HTMLButtonElement;
   /** Replan copper on every edit. Off, edits leave copper as is. View state, kept out of the Circuit */
   private autoRoute = true;
-  /** Circuit edited since the copper on screen was planned */
-  private stale = false;
   private readonly placeButtons = new Map<PlaceMode, HTMLButtonElement>();
   private readonly mirrorButtons = new Map<keyof Mirror, HTMLButtonElement>();
+  private readonly sideButtons = new Map<Side, HTMLButtonElement>();
   /** Library picker, one control for the whole library */
   private readonly partSelect: HTMLSelectElement;
   /** Picker search, needed with this many footprints */
@@ -263,8 +271,39 @@ export class ElectronicsModal {
   private gaps: GapEdge[] = [];
   private points: Vec2[] = [];
   private bounds = { minX: 0, minY: 0, maxX: 0, maxY: 0 };
-  private circuit: Circuit = withDefaultNets({ leds: [], battery: null });
-  private routed: RoutedCircuit = EMPTY_ROUTE;
+  /** One circuit per side, read through the circuit, routed and stale accessors */
+  private insideCircuit: Circuit = withDefaultNets({ leds: [], battery: null });
+  private outsideCircuit: Circuit = withDefaultNets({ leds: [], battery: null });
+  private insideRouted: RoutedCircuit = EMPTY_ROUTE;
+  private outsideRouted: RoutedCircuit = EMPTY_ROUTE;
+  private insideStale = false;
+  private outsideStale = false;
+  private side: Side = "inside";
+
+  /** Active side's circuit */
+  private get circuit(): Circuit {
+    return this.side === "inside" ? this.insideCircuit : this.outsideCircuit;
+  }
+  private set circuit(c: Circuit) {
+    if (this.side === "inside") this.insideCircuit = c;
+    else this.outsideCircuit = c;
+  }
+  /** Active side's last plan. Each side keeps its own plan and stale flag */
+  private get routed(): RoutedCircuit {
+    return this.side === "inside" ? this.insideRouted : this.outsideRouted;
+  }
+  private set routed(r: RoutedCircuit) {
+    if (this.side === "inside") this.insideRouted = r;
+    else this.outsideRouted = r;
+  }
+  /** Active side edited since its copper was planned. Kept per side */
+  private get stale(): boolean {
+    return this.side === "inside" ? this.insideStale : this.outsideStale;
+  }
+  private set stale(s: boolean) {
+    if (this.side === "inside") this.insideStale = s;
+    else this.outsideStale = s;
+  }
 
   // pan/zoom: contentBox() is the pattern box in sheet mm, view the visible window into it
   private view = { x: 0, y: 0, w: 1, h: 1 };
@@ -293,130 +332,7 @@ export class ElectronicsModal {
     this.overlay = document.createElement("div");
     this.overlay.className = "el-page";
     this.overlay.hidden = true;
-    this.overlay.innerHTML = `
-      <div class="el-page-inner" role="region" aria-label="Electronics editor">
-        <header class="el-page-header">
-          <button type="button" class="el-back sim-modal-close" aria-label="Back to the model">← Model</button>
-          <span class="el-page-title">Electronics</span>
-        </header>
-        <div class="el-body">
-          <div class="el-toolbar">
-            <div class="el-toolbar-row">
-              <span class="el-group">
-                <span class="el-group-label">Place</span>
-                <span class="el-seg">
-                  <button type="button" class="el-tool" data-tool="battery" title="Place the battery — click a tile">Battery</button>
-                  <button type="button" class="el-tool" data-tool="wire" title="Draw copper by hand — tap to lay a vertex, tap the last one (or Enter) to finish, Backspace to take one back, X+tap to drop one, Delete to remove the selected wire">Wire</button>
-                </span>
-              </span>
-              <span class="el-group el-parts">
-                <label class="el-group-label el-part-label" for="el-part">Part</label>
-                <span class="el-part-picker">
-                  <span class="el-part-fields">
-                    <input type="search" id="el-part-search" class="el-part-search" placeholder="Search by name or package" aria-label="Search the component library" autocomplete="off">
-                    <span class="el-part-menu-wrap">
-                      <button type="button" class="el-part-trigger" aria-haspopup="listbox" aria-expanded="false" title="Pick a library part, then click either rail to place it. The copper is broken there, so the tape does not short the part out"></button>
-                      <div class="el-part-menu" role="listbox" aria-label="Component library" hidden></div>
-                      <select id="el-part" class="el-part" aria-hidden="true" tabindex="-1" title="Pick a library part, then click either rail to place it. The copper is broken there, so the tape does not short the part out"></select>
-                    </span>
-                  </span>
-                  <span class="el-part-count" aria-live="polite"></span>
-                </span>
-              </span>
-            </div>
-            <div class="el-toolbar-row">
-              <span class="el-group el-place-modes">
-                <span class="el-group-label">Seat</span>
-                <span class="el-seg">
-                  <button type="button" class="el-place" data-place="gap" title="Across a fold: the component bridges the hinge between two tiles, a pad on each side">Across a fold</button>
-                  <button type="button" class="el-place" data-place="free" title="On a tile: the component stands where you put it, and its pads are wired by nets or by hand-drawn copper">On a tile</button>
-                </span>
-              </span>
-              <span class="el-group el-view-modes">
-                <span class="el-group-label">Copper</span>
-                <span class="el-seg">
-                  <button type="button" class="el-view" data-view="traces" title="Show the copper as separate strips">Strips</button>
-                  <button type="button" class="el-view" data-view="carrier" title="Show the copper as one carrier frame holding every trace in place">Carrier</button>
-                </span>
-              </span>
-              <span class="el-group el-route-modes">
-                <span class="el-group-label">Route</span>
-                <span class="el-seg">
-                  <button type="button" class="el-auto" data-auto="on" title="Re-plan the copper on every edit, as it has always been">Auto</button>
-                  <button type="button" class="el-auto" data-auto="off" title="Leave the copper alone while you place and move things. The canvas keeps showing the last plan until you press Route">Manual</button>
-                </span>
-                <button type="button" class="el-route" title="Re-plan the copper now">Route</button>
-              </span>
-              <span class="el-group el-mirror-modes">
-                <span class="el-group-label">Mirror</span>
-                <span class="el-seg">
-                  <button type="button" class="el-mirror" data-axis="x" title="Mirror the cut left-right — for cutting through the backing or laying the tape adhesive side up" aria-pressed="false">⇄ Left-right</button>
-                  <button type="button" class="el-mirror" data-axis="y" title="Mirror the cut top-bottom" aria-pressed="false">⇅ Top-bottom</button>
-                </span>
-              </span>
-              <span class="el-group">
-                <span class="el-group-label">Export</span>
-                <span class="el-seg">
-                  <button type="button" class="el-export" title="Download the copper as separate strips to cut">Strips SVG</button>
-                  <button type="button" class="el-export-carrier" title="Download one carrier frame holding every trace in place: align it, stick the traces down, snip the tabs">Carrier SVG</button>
-                </span>
-              </span>
-              <span class="el-group el-view-group">
-                <span class="el-group-label">Zoom</span>
-                <span class="el-seg">
-                  <button type="button" class="el-zoom-out" title="Zoom out" aria-label="Zoom out">−</button>
-                  <button type="button" class="el-zoom-in" title="Zoom in" aria-label="Zoom in">+</button>
-                  <button type="button" class="el-fit" title="Fit to screen">Fit</button>
-                </span>
-              </span>
-              <span class="el-group el-group-end">
-                <button type="button" class="el-clear" title="Remove all LEDs, the battery and routes">Clear all</button>
-              </span>
-            </div>
-          </div>
-          <div class="el-workspace">
-            <aside class="el-side" aria-label="Nets and pads">
-              <div class="el-side-sect">
-                <div class="el-side-head">
-                  <span class="el-side-title">Nets</span>
-                  <span class="el-side-tally" aria-live="polite"></span>
-                  <button type="button" class="el-net-add" aria-label="New net" title="Declare a net. Names are yours — PWR, GND, SDA — and a pad is wired by putting it on one">+</button>
-                </div>
-                <input type="text" class="el-net-new" placeholder="New net name" aria-label="New net name" autocomplete="off">
-                <div class="el-net-list" role="tree" aria-label="Declared nets"></div>
-              </div>
-              <div class="el-side-sect el-placed" hidden>
-                <div class="el-side-head">
-                  <span class="el-side-title">Parts</span>
-                  <span class="el-side-tally el-placed-tally" aria-live="polite"></span>
-                </div>
-                <div class="el-placed-list" role="list"></div>
-              </div>
-              <div class="el-side-sect el-pads" hidden>
-                <div class="el-side-head">
-                  <span class="el-side-title el-pad-part"></span>
-                </div>
-                <div class="el-pad-list"></div>
-              </div>
-            </aside>
-            <div class="el-canvas-wrap">
-              <svg class="el-svg" xmlns="${SVG_NS}" aria-label="Electronics flat-pattern canvas"></svg>
-            </div>
-          </div>
-          <div class="el-footer-row">
-            <p class="el-legend">
-              <span class="el-key"><i class="el-swatch el-key-pwr"></i>PWR tape</span>
-              <span class="el-key"><i class="el-swatch el-key-gnd"></i>GND tape</span>
-              <span class="el-key"><i class="el-swatch el-key-batt"></i>Battery</span>
-              <span class="el-key"><i class="el-swatch" style="background:${SVGPCB_COLOURS.mask}"></i>Part pad — drawn, not cut</span>
-              <span class="el-key"><i class="el-swatch" style="background:${SVGPCB_COLOURS.componentLabel}"></i>Part label (R1)</span>
-              <span class="el-key"><i class="el-swatch el-swatch-ring el-key-led"></i>LED the copper never reached</span>
-            </p>
-            <span class="sim-status el-status"></span>
-          </div>
-        </div>
-      </div>
-    `;
+    this.overlay.innerHTML = shellMarkup();
     // insert beside #app and hide it. Moving the viewer iframe reloads the FKLD preview blank
     const appRoot = document.querySelector("#app");
     if (appRoot && typeof (appRoot as HTMLElement).insertAdjacentElement === "function") {
@@ -477,8 +393,14 @@ export class ElectronicsModal {
       this.toolButtons.set(tool, btn);
     }
     this.overlay.querySelector(".el-clear")!.addEventListener("click", () => this.clear());
-    this.overlay.querySelector(".el-export")!.addEventListener("click", () => this.exportCopper());
-    this.overlay.querySelector(".el-export-carrier")!.addEventListener("click", () => this.exportCarrier());
+    for (const btn of this.overlay.querySelectorAll<HTMLButtonElement>(".el-export")) {
+      const side: Side = btn.dataset.side === "outside" ? "outside" : "inside";
+      btn.addEventListener("click", () => this.exportCopper(side));
+    }
+    for (const btn of this.overlay.querySelectorAll<HTMLButtonElement>(".el-export-carrier")) {
+      const side: Side = btn.dataset.side === "outside" ? "outside" : "inside";
+      btn.addEventListener("click", () => this.exportCarrier(side));
+    }
     for (const btn of this.overlay.querySelectorAll<HTMLButtonElement>(".el-view")) {
       const mode = btn.dataset.view as ViewMode;
       btn.addEventListener("click", () => this.selectView(mode));
@@ -500,6 +422,11 @@ export class ElectronicsModal {
       const axis = btn.dataset.axis === "y" ? "y" : "x";
       btn.addEventListener("click", () => this.toggleMirror(axis));
       this.mirrorButtons.set(axis, btn);
+    }
+    for (const btn of this.overlay.querySelectorAll<HTMLButtonElement>(".el-face")) {
+      const side: Side = btn.dataset.side === "outside" ? "outside" : "inside";
+      btn.addEventListener("click", () => this.selectSide(side));
+      this.sideButtons.set(side, btn);
     }
     this.overlay.querySelector(".el-zoom-in")!.addEventListener("click", () => this.zoomBy(1.25));
     this.overlay.querySelector(".el-zoom-out")!.addEventListener("click", () => this.zoomBy(0.8));
@@ -590,11 +517,17 @@ export class ElectronicsModal {
     if (fold === this.fold) return;
     this.fold = fold;
     this.rebuildGeometry();
-    // seed PWR and GND. withDefaultNets only seeds circuits that never declared a net
-    this.runCommand(replaceCircuit(withDefaultNets({ leds: [], battery: null })));
-    // drop the old pattern's copper, the new circuit is empty
-    this.routed = EMPTY_ROUTE;
-    this.stale = false;
+    // reset both sides for a new pattern, running the same command per side
+    const openSide = this.side;
+    for (const s of ["inside", "outside"] as const) {
+      this.side = s;
+      // seed PWR and GND. withDefaultNets only seeds circuits that never declared a net
+      this.runCommand(replaceCircuit(withDefaultNets({ leds: [], battery: null })));
+      // drop the old pattern's copper, the new circuit is empty
+      this.routed = EMPTY_ROUTE;
+      this.stale = false;
+    }
+    this.side = openSide;
     this.openNets.clear();
     this.select(null);
     this.computeBounds();
@@ -666,6 +599,16 @@ export class ElectronicsModal {
     this.mirror = { ...this.mirror, [axis]: !this.mirror[axis] };
     this.syncButtons();
     this.render();
+  }
+
+  /** Switch the side being edited. Each side keeps its state, the selection is cleared */
+  private selectSide(side: Side): void {
+    if (side === this.side) return;
+    this.side = side;
+    this.select(null);
+    this.syncButtons();
+    this.render();
+    this.renderNets();
   }
 
   private selectTool(tool: Tool): void {
@@ -889,6 +832,10 @@ export class ElectronicsModal {
       btn.classList.toggle("is-active", this.mirror[axis]);
       btn.setAttribute("aria-pressed", this.mirror[axis] ? "true" : "false");
     }
+    for (const [s, btn] of this.sideButtons) {
+      btn.classList.toggle("is-active", s === this.side);
+      btn.setAttribute("aria-pressed", s === this.side ? "true" : "false");
+    }
   }
 
   /** Set the selection and how it was made. All writes go here so the picked flag never goes stale */
@@ -910,14 +857,14 @@ export class ElectronicsModal {
     if (onPart) {
       this.select(onPart, "picked");
       // pad panel follows the selection
-      this.renderSide();
+      this.renderSidebar();
       this.render();
       return;
     }
     // tapping away from a picked part only deselects. Placed selections do not swallow taps
     if (this.selectedByPick) {
       this.select(null);
-      this.renderSide();
+      this.renderSidebar();
       this.render();
       return;
     }
@@ -975,7 +922,7 @@ export class ElectronicsModal {
       const id = DEFAULT_LED.id;
       if (pointInFace(this.faces, flat) < 0) {
         this.select(null);
-        this.renderSide();
+        this.renderSidebar();
         this.render();
         return;
       }
@@ -987,7 +934,7 @@ export class ElectronicsModal {
       const hit = nearestGap(this.gaps, flat);
       if (!hit || hit.dist > this.pickRadius()) {
         this.select(null); // a tap on bare cloth clears the selection
-        this.renderSide();
+        this.renderSidebar();
         this.render();
         return;
       }
@@ -997,7 +944,7 @@ export class ElectronicsModal {
       if (at >= 0) {
         // tapping an existing LED selects it so it can be rotated or removed
         this.select({ kind: "led", index: at }, "picked");
-        this.renderSide();
+        this.renderSidebar();
         this.render();
         return;
       }
@@ -1150,7 +1097,7 @@ export class ElectronicsModal {
       empty.className = "el-side-empty";
       empty.textContent = "No nets yet — name one above to declare it.";
       this.netList.appendChild(empty);
-      this.renderSide();
+      this.renderSidebar();
       return;
     }
     for (const net of buildNetRows(this.circuit, this.routed, this.openNets)) {
@@ -1211,7 +1158,7 @@ export class ElectronicsModal {
 
       if (net.open && net.pads.length) this.netList.appendChild(this.netChildren(net.pads, net.colour));
     }
-    this.renderSide();
+    this.renderSidebar();
   }
 
   /** Count marker for a net the router could not finish, or null. strandedOn decides, this draws */
@@ -1284,8 +1231,8 @@ export class ElectronicsModal {
    * Selected part's pads with their nets. Hidden for LEDs and legacy parts.
    * Names come from terminals(fp), so mounting pegs are not offered.
    */
-  /** Render the parts list and the selected part's pads */
-  private renderSide(): void {
+  /** Render the parts list and selected part's pads. Named renderSidebar since side now means sheet face */
+  private renderSidebar(): void {
     this.renderParts();
     this.renderPads();
   }
@@ -1342,7 +1289,7 @@ export class ElectronicsModal {
   private selectPart(index: number): void {
     if (!(this.circuit.parts ?? [])[index]) return;
     this.select({ kind: "part", index }, "picked");
-    this.renderSide();
+    this.renderSidebar();
     this.render();
   }
 
@@ -1545,36 +1492,23 @@ export class ElectronicsModal {
     return Math.max(2, diag * 0.06);
   }
 
+  /** Run fn with side temporarily active, then restore it. Lets exports read any side without rendering */
+  private withSide<T>(side: Side, fn: () => T): T {
+    const prior = this.side;
+    this.side = side;
+    try {
+      // replan a stale side before exporting so a cut file never uses an outdated plan.
+      // Check stale since an empty side can hold a fresh empty plan that is not EMPTY_ROUTE.
+      if (this.stale) this.forceReplan();
+      return fn();
+    } finally {
+      this.side = prior;
+    }
+  }
+
   /** Download routed and drawn copper as a cutting file, at preview width */
-  private exportCopper(): void {
-    const traces = this.allTraces();
-    // drawn wires alone are enough to export
-    if (!this.fold || !traces.length) {
-      this.statusEl.textContent = "Nothing to export — place a battery and at least one LED, or draw a wire";
-      return;
-    }
-    const out = this.design.strips({
-      fold: this.fold, traces, tapeW: this.tapeW(), baseName: "kiri", pads: this.routed.pads,
-      mirror: this.mirror, sheetMm: this.sheetMm, resistors: this.routed.resistors,
-      switches: this.routed.switches, parts: this.routedParts(),
-    });
-    this.download(out.filename, out.svg);
-    const { pwr, gnd } = out.counts;
-    const w = Math.round(out.widthMm * 100) / 100;
-    let msg =
-      `Exported ${out.filename} — ${pwr} PWR strip${pwr === 1 ? "" : "s"}, ` +
-      `${gnd} GND strip${gnd === 1 ? "" : "s"}, ${w}mm wide${this.mirrorNote()}`;
-    // strip width follows the pattern, which need not be at physical scale
-    if (out.tooNarrow) msg += " — too narrow to cut; scale the pattern up before cutting";
-    // warn about drawn wires the strips file left out, see unlayeredWires
-    const missed = this.unlayeredWires();
-    if (missed > 0) {
-      msg +=
-        ` — warning: ${missed} drawn wire${missed === 1 ? " is" : "s are"} not in this file;` +
-        ` the strips file cuts PWR and GND only, so draw a wire from a battery terminal to put it on a rail` +
-        ` (the carrier file carries them all)`;
-    }
-    this.statusEl.textContent = msg;
+  private exportCopper(side: Side): void {
+    this.withSide(side, () => this.saveExport(stripsExport(this.exportRequest(side))));
   }
 
   /** Swap which pad is + on the selected LED and pin it, so the router cannot flip it back */
@@ -1800,7 +1734,7 @@ export class ElectronicsModal {
       this.partDrag = { index: hit.index, from: flat, at: flat };
       this.select(hit, "picked");
       // update the sidebar on press too, a press with no move commits nothing
-      this.renderSide();
+      this.renderSidebar();
       this.svg.setPointerCapture(e.pointerId);
       return;
     }
@@ -2190,48 +2124,24 @@ export class ElectronicsModal {
   }
 
   /** Download the carrier frame */
-  private exportCarrier(): void {
-    const traces = this.allTraces();
-    if (!this.fold || !traces.length) {
-      this.statusEl.textContent = "Nothing to export — place a battery and at least one LED, or draw a wire";
-      return;
-    }
-    // carrier takes every trace whatever its net, unlike the strips file
-    const out = this.design.carrier({
-      fold: this.fold, traces, tapeW: this.tapeW(), baseName: "kiri", keepOff: this.keepOff(),
-      mirror: this.mirror, sheetMm: this.sheetMm, pads: this.routed.pads,
-      resistors: this.routed.resistors, switches: this.routed.switches, parts: this.routedParts(),
-    });
-    this.download(out.filename, out.svg);
-    const w = Math.round(out.widthMm * 100) / 100;
-    let msg =
-      `Exported ${out.filename} — one frame holding ${out.counts.traces} trace` +
-      `${out.counts.traces === 1 ? "" : "s"}, ${out.counts.tabs} tab` +
-      `${out.counts.tabs === 1 ? "" : "s"} to snip, ${w}mm wide${this.mirrorNote()}`;
-    if (out.padTabs > 0) {
-      msg += ` — ${out.padTabs} tab${out.padTabs === 1 ? "" : "s"} grip a pad (run too short to grip elsewhere)`;
-    }
-    if (out.componentTabs > 0) {
-      msg += ` — warning: ${out.componentTabs} tab${out.componentTabs === 1 ? "" : "s"} pass over a component`;
-    }
-    if (out.crossingTabs > 0) {
-      msg += ` — warning: ${out.crossingTabs} tab${out.crossingTabs === 1 ? "" : "s"} cross another trace`;
-    }
-    if (out.unclosedCuts > 0) {
-      // unclosed carrier edges are cut as plain lines and import as line art, so warn
-      msg +=
-        ` — ${out.unclosedCuts} cut${out.unclosedCuts === 1 ? "" : "s"} could not be closed into a shape` +
-        ` and ${out.unclosedCuts === 1 ? "is" : "are"} drawn as ${out.unclosedCuts === 1 ? "a line" : "lines"}`;
-    }
-    if (out.tooNarrow) msg += " — too narrow to cut; scale the pattern up before cutting";
-    this.statusEl.textContent = msg;
+  private exportCarrier(side: Side): void {
+    this.withSide(side, () => this.saveExport(carrierExport(this.exportRequest(side))));
   }
 
-  /** Note when the saved file is mirrored */
-  private mirrorNote(): string {
-    if (!this.mirror.x && !this.mirror.y) return "";
-    const axes = [this.mirror.x ? "left-right" : "", this.mirror.y ? "top-bottom" : ""].filter(Boolean);
-    return ` — mirrored ${axes.join(" and ")}`;
+  /** Export inputs for the active side as plain data, so electronics-export never sees two sides */
+  private exportRequest(side: Side): ExportRequest {
+    return {
+      design: this.design, fold: this.fold, traces: this.allTraces(), tapeW: this.tapeW(), side,
+      mirror: this.mirror, sheetMm: this.sheetMm, pads: this.routed.pads, resistors: this.routed.resistors,
+      switches: this.routed.switches, parts: this.routedParts(), keepOff: this.keepOff(),
+      unlayeredWires: this.unlayeredWires(),
+    };
+  }
+
+  /** Save the file if built and always write the status line */
+  private saveExport(out: ExportResult): void {
+    if (out.filename && out.svg !== undefined) this.download(out.filename, out.svg);
+    this.statusEl.textContent = out.message;
   }
 
   private download(filename: string, svg: string): void {

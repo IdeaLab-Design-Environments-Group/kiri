@@ -347,7 +347,7 @@ describe("view/electronics-modal", () => {
         const closed = html.lastIndexOf("</span>", at);
         return opened !== -1 && opened > closed;
       };
-      for (const cls of ["el-tool", "el-place", "el-view", "el-mirror", "el-auto"]) {
+      for (const cls of ["el-tool", "el-place", "el-view", "el-mirror", "el-auto", "el-face"]) {
         const found = [...html.matchAll(new RegExp(`class="${cls}"`, "g"))];
         expect(found.length, `no .${cls} buttons at all`).toBeGreaterThan(0);
         for (const m of found) {
@@ -360,9 +360,15 @@ describe("view/electronics-modal", () => {
     });
 
     it("does not label two different groups with the same word", () => {
-      // no two groups may share a caption
+      // no caption may repeat across the top bar and side rails
+      // the pads title is excluded, it shows the selected part's name
       const { modal } = openOn(grid2x2());
-      const labels = modal.overlay.querySelectorAll(".el-group-label")
+      const captions = [
+        ...modal.overlay.querySelectorAll(".el-group-label"),
+        ...modal.overlay.querySelectorAll(".el-side-title")
+          .filter((l: any) => !String(l.className ?? "").includes("el-pad-part")),
+      ];
+      const labels = captions
         .map((l: any) => String(l.textContent).trim())
         .filter((t: string) => t.length > 0);
       expect(new Set(labels).size, `duplicate group captions: ${labels.join(", ")}`).toBe(labels.length);
@@ -443,6 +449,116 @@ describe("view/electronics-modal", () => {
       expect(modal.circuit.leds).toEqual([]);
       expect(modal.routed.traces).toEqual([]);
       expect(modal.stale).toBe(false);
+    });
+  });
+
+  describe("sides", () => {
+    /** Press a toolbar button by class */
+    function press(modal: any, cls: string, i = 0): void {
+      modal.overlay.querySelectorAll(`.${cls}`)[i].dispatch("click", {});
+    }
+
+    it("opens on the inside, and keeps each side's circuit independent across a switch", () => {
+      const { modal } = openOn(grid2x2());
+      expect(modal.side).toBe("inside");
+
+      modal.selectTool("battery");
+      tapFlat(modal, { x: 0.5, y: 0.5 });
+      expect(modal.circuit.battery).toEqual({ face: 0 });
+
+      // outside starts as its own empty circuit
+      press(modal, "el-face", 1); // Outside
+      expect(modal.side).toBe("outside");
+      expect(modal.circuit.battery).toBeNull();
+
+      modal.selectTool("battery");
+      tapFlat(modal, { x: 1.5, y: 0.5 }); // a different tile, so the two batteries are distinguishable
+      expect(modal.circuit.battery).toEqual({ face: 1 });
+
+      // back inside, the battery is where it was left
+      press(modal, "el-face", 0); // Inside
+      expect(modal.side).toBe("inside");
+      expect(modal.circuit.battery).toEqual({ face: 0 });
+    });
+
+    it("keeps each side's routed plan and stale flag separate", () => {
+      // Manual, so switching sides cannot re-plan. Checks each side's plan and stale flag survive untouched
+      const { modal } = openOn(grid2x2());
+      press(modal, "el-auto", 1); // Manual
+      modal.selectTool("battery");
+      tapFlat(modal, { x: 0.5, y: 0.5 });
+      modal.selectTool("led");
+      tapFlat(modal, { x: 1, y: 0.5 });
+      expect(modal.stale, "an edit under Manual marks the side stale").toBe(true);
+      press(modal, "el-route"); // plan the inside once, on request
+      const insidePlan = modal.routed;
+      expect(insidePlan.traces.length).toBeGreaterThan(0);
+      expect(modal.stale).toBe(false);
+
+      press(modal, "el-face", 1); // outside: empty and never planned
+      expect(modal.routed.traces).toEqual([]);
+      expect(modal.stale).toBe(false);
+
+      press(modal, "el-face", 0); // inside: untouched
+      expect(modal.routed).toBe(insidePlan);
+      expect(modal.stale).toBe(false);
+    });
+
+    it("exports either side without switching to it first", () => {
+      const anchors: any[] = [];
+      const { modal } = openOn(grid2x2());
+      const origCreate = (globalThis as any).document.createElement;
+      (globalThis as any).document.createElement = (tag: string) => {
+        const el = origCreate.call((globalThis as any).document, tag);
+        if (tag === "a") anchors.push(el);
+        return el;
+      };
+      (globalThis as any).URL = { createObjectURL: () => "blob:mock", revokeObjectURL: () => {} };
+      (globalThis as any).Blob = class { constructor(readonly parts: any[]) {} };
+
+      // place on the outside under Manual without routing, then switch to the empty inside
+      press(modal, "el-face", 1);
+      press(modal, "el-auto", 1); // Manual
+      modal.selectTool("battery");
+      tapFlat(modal, { x: 0.5, y: 0.5 });
+      modal.selectTool("led");
+      tapFlat(modal, { x: 1, y: 0.5 });
+      expect(modal.routed.traces, "outside was never routed on request").toEqual([]);
+      press(modal, "el-face", 0); // back to the (empty) inside
+      expect(modal.side).toBe("inside");
+
+      // exporting outside strips plans it on demand without switching the editor's side
+      press(modal, "el-export", 1); // Strips SVG, outside
+      expect(modal.side, "export must not leave the editor on the other side").toBe("inside");
+      expect(anchors).toHaveLength(1);
+      expect(anchors[0].download).toBe("kiri-outside-copper.svg");
+      expect(modal.statusEl.textContent).toContain("strip");
+
+      // The inside, still empty, correctly reports nothing to export.
+      press(modal, "el-export", 0); // Strips SVG, inside
+      expect(modal.statusEl.textContent).toContain("Nothing to export on the inside");
+
+      (globalThis as any).document.createElement = origCreate;
+      delete (globalThis as any).URL;
+      delete (globalThis as any).Blob;
+    });
+
+    it("resets both sides on a new pattern", () => {
+      const { modal } = openOn(grid2x2());
+      modal.selectTool("battery");
+      tapFlat(modal, { x: 0.5, y: 0.5 });
+      press(modal, "el-face", 1);
+      modal.selectTool("battery");
+      tapFlat(modal, { x: 1.5, y: 0.5 });
+      expect(modal.circuit.battery).not.toBeNull();
+
+      modal.setPattern(grid2x2()); // a different FoldFile object, same shape
+      expect(modal.circuit.battery, "outside not cleared by a new pattern").toBeNull();
+      press(modal, "el-face", 0);
+      expect(modal.circuit.battery, "inside not cleared by a new pattern").toBeNull();
+      // setPattern does not silently change which side is being viewed.
+      press(modal, "el-face", 1);
+      expect(modal.side).toBe("outside");
     });
   });
 
@@ -600,9 +716,10 @@ describe("view/electronics-modal", () => {
     modal.selectTool("led");
     tapFlat(modal, modal.gaps[0].point);
 
+    // one Strips button per side, the first is inside
     modal.overlay.querySelector(".el-export").dispatch("click", {});
     expect(anchors).toHaveLength(1);
-    expect(anchors[0].download).toBe("kiri-copper.svg");
+    expect(anchors[0].download).toBe("kiri-inside-copper.svg");
     expect(modal.statusEl.textContent).toContain("strip");
 
     (globalThis as any).document.createElement = origCreate;
@@ -648,9 +765,10 @@ describe("view/electronics-modal", () => {
     modal.selectTool("led");
     tapFlat(modal, modal.gaps[0].point);
 
+    // first (inside) Carrier button
     modal.overlay.querySelector(".el-export-carrier").dispatch("click", {});
     expect(anchors).toHaveLength(1);
-    expect(anchors[0].download).toBe("kiri-copper-carrier.svg");
+    expect(anchors[0].download).toBe("kiri-inside-copper-carrier.svg");
     expect(modal.statusEl.textContent).toContain("tab");
 
     (globalThis as any).document.createElement = origCreate;
@@ -765,7 +883,7 @@ describe("view/electronics-modal", () => {
       modal.overlay.querySelector(".el-export").dispatch("click", {});
 
       expect(anchors).toHaveLength(1);
-      expect(anchors[0].download).toBe("kiri-copper-mirrored-x.svg");
+      expect(anchors[0].download).toBe("kiri-inside-copper-mirrored-x.svg");
       expect(modal.statusEl.textContent).toContain("mirrored left-right");
 
       (globalThis as any).document.createElement = origCreate;
