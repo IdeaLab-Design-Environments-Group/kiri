@@ -13,6 +13,8 @@ import type { Corridor } from "./trace-types.js";
 import {
   DEFAULT_SHEET,
   creaseCostFraction,
+  STRAIN_BAND_CAP,
+  strainBand,
   overStrainLimit,
   type SheetSpec,
 } from "./fold-strain.js";
@@ -37,6 +39,8 @@ const OCCUPIED_TOLL = 500;
 const EDGE_CROSSINGS = [1 / 4, 3 / 4];
 
 const SHARED_TOLL = 2;
+/** Band weight in the packed heap priority. Far above any path cost so band sorts first. */
+const BAND_STRIDE = 1e12;
 
 
 const OWN_TAPE_DISCOUNT = 0.2;
@@ -235,6 +239,21 @@ function creaseRefused(g: GapEdge, tapeW: number, tapeMm: number, sheet: SheetSp
   return overStrainLimit(hingeMm, g.dihedral, sheet);
 }
 
+function creaseBand(
+  g: GapEdge,
+  tapeW: number,
+  tapeMm: number,
+  sheet: SheetSpec,
+  cap: number,
+): number {
+  // a cut is severed material, always the top band
+  if (g.assignment === "C") return cap;
+  if (g.dihedral == null) return g.assignment === "M" ? cap : 0;
+  const mmPerUnit = tapeW > 0 ? tapeMm / tapeW : 0;
+  const hingeMm = Math.hypot(g.legB.x - g.legA.x, g.legB.y - g.legA.y) * mmPerUnit;
+  return strainBand(hingeMm, g.dihedral, sheet, undefined, cap);
+}
+
 function creaseFraction(g: GapEdge, tapeW: number, tapeMm: number, sheet: SheetSpec): number {
   if (g.assignment === "C") return 1;
   if (g.dihedral == null) return g.assignment === "M" ? 1 : 0;
@@ -252,19 +271,30 @@ export function buildCorridor(
   sheet: SheetSpec = DEFAULT_SHEET,
   /** Tape width in mm, only used to get the hinge width in mm for crease strain */
   tapeMm: number = TAPE_MM,
+  /**
+   * Cap for crease severity bands minimised before cost (see strainBand). 0 turns bands off.
+   * Off by default, it changed no routes on the bundled patterns but broke route-pinning tests.
+   */
+  bandCap: number = 0,
 ): Corridor {
   const mids = new Map<number, Vec2[]>();
   const faceOf = new Map<string, number[]>();
   const point = new Map<string, Vec2>();
   const cost = new Map<string, number>();
+  const band = new Map<string, number>();
 
   // Crossing penalties from Nakaya et al., "4D Leaf Circuits" (SCF '25), Algorithm 1.
   // Traces over mountain folds and valleys past 170° fail early. Cuts are added since tape there spans a hole.
   const penaltyOf = new Map<string, number>();
+  const bandOf = new Map<string, number>();
   const refusedEdges = new Set<string>();
   for (const g of gaps) {
     const price = foldPenalty * creaseFraction(g, tapeW, tapeMm, sheet);
     if (price > 0) penaltyOf.set(edgeKeyOf(g.verts[0], g.verts[1]), price);
+    if (bandCap > 0) {
+      const b = creaseBand(g, tapeW, tapeMm, sheet, bandCap);
+      if (b > 0) bandOf.set(edgeKeyOf(g.verts[0], g.verts[1]), b);
+    }
     if (creaseRefused(g, tapeW, tapeMm, sheet)) refusedEdges.add(edgeKeyOf(g.verts[0], g.verts[1]));
   }
   const refused = new Set<string>();
@@ -290,6 +320,8 @@ export function buildCorridor(
         faceOf.set(key, owners);
         const pen = penaltyOf.get(edgeKeyOf(va, vb));
         if (pen) cost.set(key, pen);
+        const b = bandOf.get(edgeKeyOf(va, vb));
+        if (b) band.set(key, b);
         if (refusedEdges.has(edgeKeyOf(va, vb))) refused.add(key);
       }
     }
@@ -314,7 +346,7 @@ export function buildCorridor(
   for (const key of gapKeys) {
     if (!point.has(key)) continue;
   }
-  return { mids, faceOf, point, chords, cost, refused };
+  return { mids, faceOf, point, chords, cost, band, refused };
 }
 
 /** Waypoints from tile from to tile to, pads excluded. taken makes waypoints the other net used dearer. */
@@ -366,7 +398,13 @@ export function searchCorridor(
     return step * chip * shared * own + fold;
   };
 
+  // bottleneck order: worst crease band first, then cost, packed via BAND_STRIDE
+  const banded = c.band.size > 0;
+  const bandAt = (key: string): number => (banded ? (c.band.get(key) ?? 0) : 0);
+  const pack = (worst: number, run: number): number => worst * BAND_STRIDE + run;
+
   const dist = new Map<string, number>();
+  const worstOf = new Map<string, number>();
   const prev = new Map<string, string>();
   const seen = new Set<string>();
   const heap = new MinHeap();
@@ -376,8 +414,12 @@ export function searchCorridor(
     const k = ptKey(m);
     // price from the actual start so the first leg is not free
     const d = cost(k, origin ? Math.sqrt(dist2(origin, m)) : 0);
-    dist.set(k, d);
-    heap.push(k, d);
+    const w = bandAt(k);
+    if (pack(w, d) < pack(worstOf.get(k) ?? Infinity, dist.get(k) ?? Infinity)) {
+      dist.set(k, d);
+      worstOf.set(k, w);
+      heap.push(k, pack(w, d));
+    }
   }
 
   let end: string | null = null;
@@ -388,6 +430,7 @@ export function searchCorridor(
     const at: string | null = top;
     if (seen.has(at)) continue;
     const best = dist.get(at)!;
+    const worst = worstOf.get(at) ?? 0;
     if (goal.has(at)) { end = at; break; }
     seen.add(at);
     const here = c.point.get(at)!;
@@ -406,10 +449,12 @@ export function searchCorridor(
         const cuts = theirs ? crossesAny(here, m, theirs) : false;
         if (cuts && strict) continue;
         const w = best + cost(k, Math.sqrt(dist2(here, m))) * (sweeps || cuts ? TERMINAL_TOLL : 1);
-        if (w < (dist.get(k) ?? Infinity)) {
+        const nextWorst = Math.max(worst, bandAt(k));
+        if (pack(nextWorst, w) < pack(worstOf.get(k) ?? Infinity, dist.get(k) ?? Infinity)) {
           dist.set(k, w);
+          worstOf.set(k, nextWorst);
           prev.set(k, at);
-          heap.push(k, w);
+          heap.push(k, pack(nextWorst, w));
         }
       }
     }

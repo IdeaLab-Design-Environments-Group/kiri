@@ -19,6 +19,7 @@ import { footprintById } from "./library.js";
 import {
   DEFAULT_SHEET,
   creaseCostFraction,
+  STRAIN_BAND_CAP,
   maxTraceWidthMm,
   minWebMm,
   overStrainLimit,
@@ -260,6 +261,11 @@ export function planRoutes(
   sheet: SheetSpec = DEFAULT_SHEET,
   /** Crease price as a fraction of the bbox diagonal. 0 gives a length-only baseline. */
   creasePenaltyFrac: number = FOLD_PENALTY_FRAC,
+  /**
+   * Cap on crease severity bands minimised before cost, see fold-strain.ts strainBand.
+   * 0 turns bands off for a baseline. Off by default.
+   */
+  bandCap: number = 0,
 ): RoutedCircuit {
   // append new optional params, never insert: an inserted one compiles and silently gets the wrong argument
   const pads: PadPair[] = circuit.leds.map(() => ({ pwr: { x: 0, y: 0 }, gnd: { x: 0, y: 0 } }));
@@ -319,7 +325,8 @@ export function planRoutes(
   }
 
   // Drop LEDs on islands the battery cannot reach. Crease crossing penalty scales with the diagonal.
-  const corridor = buildCorridor(faces, gaps, patternDiag(faces) * creasePenaltyFrac, tapeW, sheet, tapeMm);
+  const corridor = buildCorridor(
+    faces, gaps, patternDiag(faces) * creasePenaltyFrac, tapeW, sheet, tapeMm, bandCap);
   const reach = reachableFaces(corridor, battery.face);
   for (let i = targets.length - 1; i >= 0; i--) {
     const t = targets[i]!;

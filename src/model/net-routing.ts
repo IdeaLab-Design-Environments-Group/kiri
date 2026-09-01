@@ -6,6 +6,7 @@ import type { FlatFace, GapEdge, Vec2 } from "./electronics.js";
 import { pointInFace } from "./electronics.js";
 // import from the owning modules, the router imports this file
 import { FOLD_PENALTY_FRAC, MIN_LAND_FRAC, TAPE_MM, weedGapFor } from "./tape-width.js";
+import { STRAIN_BAND_CAP } from "./fold-strain.js";
 import { buildCorridor, searchCorridor } from "./corridor.js";
 import { patternDiag, ptKey } from "./trace-geometry.js";
 import { narrowedTo } from "./pad-landing.js";
@@ -585,9 +586,12 @@ export function planNets(
    * Refuses legs over a pad and narrows legs passing one. Empty disables. Append params, never insert.
    */
   pads: PadObstacle[] = [],
+  /** Cap on crease strain bands minimised first, see strainBand. 0 is plain cost and the default. */
+  bandCap: number = 0,
 ): NetRouting {
   if (!nets.length) return { nets: [], traces: [], orders: 0 };
-  const c = buildCorridor(faces, gaps, patternDiag(faces) * FOLD_PENALTY_FRAC, tapeW, sheet, tapeMm);
+  const c = buildCorridor(
+    faces, gaps, patternDiag(faces) * FOLD_PENALTY_FRAC, tapeW, sheet, tapeMm, bandCap);
   const clearance = weedFloorFor(tapeW, tapeMm, sheet);
   const padGap = padClearanceFor(tapeW, tapeMm);
 

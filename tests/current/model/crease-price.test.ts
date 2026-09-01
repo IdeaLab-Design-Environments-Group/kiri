@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { type Led, flatFaces, gapGraph, ledOf, pointInFace } from "../../../src/model/electronics.js";
 import { FOLD_PENALTY_FRAC, patternDiag, planRoutes, totalLength } from "../../../src/model/electronics-routing.js";
+import { STRAIN_BAND_CAP } from "../../../src/model/fold-strain.js";
 
 const EXAMPLES = new URL("../../../public/examples/", import.meta.url).pathname;
 
@@ -27,10 +28,12 @@ function ledsOn(gaps: { faceA: number; faceB: number }[], max: number): Led[] {
 }
 
 /** Tension (mountain) and compression (valley) crossings, by the face the copper is on. */
-function crossings(name: string, ledCount: number, creaseFrac?: number) {
+function crossings(name: string, ledCount: number, creaseFrac?: number, bandCap = 0) {
   const { faces, gaps } = load(name);
   const leds = ledsOn(gaps, ledCount);
-  const r = planRoutes(faces, gaps, { leds, battery: { face: 0 } }, undefined, undefined, creaseFrac);
+  // bandCap defaults to 0 so the length-only baseline stays length-only, bands steer routes on their own
+  const r = planRoutes(faces, gaps, { leds, battery: { face: 0 } },
+                       undefined, undefined, creaseFrac, bandCap);
   const gapFor = new Map<string, (typeof gaps)[number]>();
   for (const g of gaps) gapFor.set(`${Math.min(g.faceA, g.faceB)}_${Math.max(g.faceA, g.faceB)}`, g);
   const step = patternDiag(faces) / 3000;
@@ -82,5 +85,33 @@ describe("model/crease-price", () => {
     expect(knee).toEqual(crossings("church.fkld", 12, 0.7));
     // just under the shipped value the plan still differs
     expect(crossings("church.fkld", 12, 0.3)).not.toEqual(knee);
+  });
+
+  describe("the bottleneck ordering", () => {
+    /** searchCorridor minimises the worst crease band first (strainBand), then the price sum */
+    it("steers a route on its own, with no crease price at all", { timeout: 60000 }, () => {
+      const flat = crossings("church.fkld", 12, 0, 0);
+      const banded = crossings("church.fkld", 12, 0, STRAIN_BAND_CAP);
+      expect(flat.tension).toBe(17);
+      expect(banded.tension).toBe(14);
+      // same trade as the price: fewer crossings, more copper
+      expect(banded.tension).toBeLessThan(flat.tension);
+      expect(banded.len).toBeGreaterThan(flat.len);
+    });
+
+    it("adds nothing on top of the crease price on the shipped sheet", { timeout: 60000 }, () => {
+      // at 0.4mm copper fatigues by ~7 deg, so bands all cap equal, see scripts/bench-band.ts for thin sheets
+      const priced = crossings("church.fkld", 12, undefined, 0);
+      const both = crossings("church.fkld", 12, undefined, STRAIN_BAND_CAP);
+      expect(both.tension).toBe(priced.tension);
+      expect(both.len).toBeCloseTo(priced.len, 2);
+    });
+
+    it("leaves every route untouched when it is switched off", { timeout: 60000 }, () => {
+      // bandCap 0 is the router without bands
+      const before = crossings("church.fkld", 12, undefined, 0);
+      expect(before.tension).toBe(11);
+      expect(before.len).toBeCloseTo(15.86, 2);
+    });
   });
 });

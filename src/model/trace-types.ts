@@ -105,6 +105,11 @@ export interface Corridor {
   /** Extra cost to cross at this node: mountain fold, steep valley or cut */
   cost: Map<string, number>;
   /**
+   * Crease severity band per node, see fold-strain.ts strainBand. Maximised along a route, cost is summed.
+   * Empty when bands are off.
+   */
+  band: Map<string, number>;
+  /**
    * Nodes copper may not use because the crease strain exceeds SheetSpec.strainLimit.
    * Empty unless a limit is set. A cost means go round, this means no route.
    */

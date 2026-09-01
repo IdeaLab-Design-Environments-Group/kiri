@@ -43,6 +43,11 @@ export const DEFAULT_SHEET: SheetSpec = {
 const FLAT_DEG = 0.01;
 
 /** Valley closing range in degrees, where facing copper banks can short */
+/** Band ratio for strainBand: a detour must halve strain */
+export const STRAIN_BAND_RATIO = 2;
+/** Bands above this merge, the copper fails either way. See strainBand. */
+export const STRAIN_BAND_CAP = 2;
+
 export const CLOSING_DEG = 150;
 export const CLOSED_DEG = 180;
 
@@ -94,6 +99,25 @@ export function closureFraction(foldDeg: number): number {
 }
 
 /** Crossing cost as a fraction of the crease price: the worse of cracking and closure shorting */
+/**
+ * Number of ratio-fold steps above fatigue strain, capped. Band 0 survives.
+ * Compared by the bottleneck search in corridor.ts searchCorridor, since a trace fails at its worst crossing.
+ */
+export function strainBand(
+  hingeMm: number,
+  foldDeg: number,
+  spec: SheetSpec = DEFAULT_SHEET,
+  ratio: number = STRAIN_BAND_RATIO,
+  cap: number = STRAIN_BAND_CAP,
+): number {
+  const eps = foldStrain(hingeMm, foldDeg, spec);
+  if (eps <= 0 || !(spec.fatigueStrain > 0)) return 0;
+  if (eps <= spec.fatigueStrain) return 0;
+  if (!(ratio > 1)) return Math.min(1, cap);
+  const band = 1 + Math.floor(Math.log(eps / spec.fatigueStrain) / Math.log(ratio));
+  return Math.max(0, Math.min(band, cap));
+}
+
 export function creaseCostFraction(
   hingeMm: number,
   foldDeg: number,
