@@ -180,7 +180,7 @@ describe("a declared folded form is guided to, not blended into", () => {
       const built = buildScene(load(name));
       expect(built).not.toBeNull();
       const m = built!.scene.model;
-      // no node pinned, even when the file declares every vertex driven
+      // no node pinned, even the root panel, which the guide holds as a force
       expect(Array.from(m.fixed).some((f) => f === 1)).toBe(false);
       expect(Array.from(m.driven).some((d) => d === 1)).toBe(true);
       expect(m.softDriven).toBe(true);

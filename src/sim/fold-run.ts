@@ -12,6 +12,10 @@ import { kineticDamp, removeRigidBodyMotion } from "./stabilize.js";
  * Per frame, so tied to solver.dt: raising a stiffness shrinks dt and speeds the ramp. Re-check folds.
  */
 const FOLD_EASE = 0.05;
+/** End a frame early once a node moves this fraction of the span, so the guide-release snap is drawn. */
+const FAST_MOTION = 0.01;
+/** Steps between motion checks within a frame. */
+const CHUNK = 1;
 /** Guided cadence: solver steps per frame, all at that frame's foldPercent. */
 const GUIDED_STEPS_PER_FRAME = 80;
 /** Free cadence: solver steps per frame. */
@@ -29,9 +33,15 @@ export class FoldRunner {
   foldPercent = 0;
   private target = 0;
   private prevKE = Infinity;
+  /** Scratch copy of the pose at the start of a frame, for measuring how far it moved. */
+  private before: Float32Array | null = null;
+  /** Share of a full frame the last frame stepped, the guide fades by the same share. */
+  private releaseShare = 1;
+  /** Largest extent of the model, for reading node motion as a fraction of it. */
+  private readonly span: number;
   /** Driven to a declared shape (pinned or guided): quasi-static ease and quench at target. */
   readonly toGoal: boolean;
-  /** Nothing pinned: remove rigid-body motion each step. */
+  /** Nothing pinned or holding placement: remove rigid-body motion each step. */
   readonly unpinned: boolean;
   /** There is a soft guide, so there is something to let go of at the end. */
   readonly guideHeld: boolean;
@@ -47,9 +57,17 @@ export class FoldRunner {
         break;
       }
     }
+    let lo = Infinity;
+    let hi = -Infinity;
+    for (let i = 0; i < 3 * model.numNodes; i++) {
+      if (model.rest[i] < lo) lo = model.rest[i];
+      if (model.rest[i] > hi) hi = model.rest[i];
+    }
+    this.span = hi > lo ? hi - lo : 1;
     this.guideHeld = model.softDriven === true && model.guideWeight !== undefined;
     this.toGoal = pinned || this.guideHeld;
-    this.unpinned = !pinned;
+    // a kinematic guide holds a specific pose, so re-centring would drag the model
+    this.unpinned = !pinned && model.foldDrive !== "kinematic";
     if (this.guideHeld) model.guideWeight = 1;
   }
 
@@ -83,15 +101,27 @@ export class FoldRunner {
   frame(): void {
     const m = this.model;
     if (this.toGoal) {
-      this.foldPercent += (this.target - this.foldPercent) * FOLD_EASE;
-      if (this.atTarget()) this.foldPercent = this.target;
-      const at = this.foldPercent === this.target;
-      this.solver.foldPercent = this.foldPercent;
-      for (let i = 0; i < GUIDED_STEPS_PER_FRAME; i++) {
-        this.solver.step();
-        if (this.unpinned) removeRigidBodyMotion(m);
-        if (at) this.prevKE = kineticDamp(m, this.prevKE);
+      // cut frames short on fast motion, ease and release scale by the share run, so speed is unchanged
+      const before = (this.before ??= new Float32Array(m.position.length));
+      before.set(m.position);
+      const budget = FAST_MOTION * this.span;
+      let ran = 0;
+      while (ran < GUIDED_STEPS_PER_FRAME) {
+        const chunk = Math.min(CHUNK, GUIDED_STEPS_PER_FRAME - ran);
+        const share = chunk / GUIDED_STEPS_PER_FRAME;
+        this.foldPercent += (this.target - this.foldPercent) * FOLD_EASE * share;
+        if (this.atTarget()) this.foldPercent = this.target;
+        const at = this.foldPercent === this.target;
+        this.solver.foldPercent = this.foldPercent;
+        for (let i = 0; i < chunk; i++) {
+          this.solver.step();
+          if (this.unpinned) removeRigidBodyMotion(m);
+          if (at) this.prevKE = kineticDamp(m, this.prevKE);
+        }
+        ran += chunk;
+        if (this.maxNodeMove(before) > budget) break; // enough has happened to be worth drawing
       }
+      this.releaseShare = ran / GUIDED_STEPS_PER_FRAME;
     } else {
       // free fold: no kinetic quench, it would trap an underconstrained sheet flat before it buckles up
       for (let i = 0; i < STEPS_PER_FRAME; i++) {
@@ -112,7 +142,18 @@ export class FoldRunner {
       this.model.guideWeight = 1; // still folding, or slider moved back
       return;
     }
-    this.model.guideWeight = Math.max(0, (this.model.guideWeight ?? 1) - GUIDE_RELEASE_PER_FRAME);
+    this.model.guideWeight = Math.max(0, (this.model.guideWeight ?? 1) - GUIDE_RELEASE_PER_FRAME * this.releaseShare);
+  }
+
+  /** How far the furthest node moved since `before`. */
+  private maxNodeMove(before: Float32Array): number {
+    const p = this.model.position;
+    let worst = 0;
+    for (let i = 0; i < this.model.numNodes; i++) {
+      const d = Math.hypot(p[3 * i] - before[3 * i], p[3 * i + 1] - before[3 * i + 1], p[3 * i + 2] - before[3 * i + 2]);
+      if (d > worst) worst = d;
+    }
+    return worst;
   }
 
   /** Run frames to the target without drawing, via frame(), for a modal opened mid-fold. */

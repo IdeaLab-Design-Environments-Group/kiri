@@ -96,7 +96,9 @@ describe("seam hinges — a taped lip pair folds like a crease", () => {
     expect(seams).toBeGreaterThan(0);
     const last = new Float32Array(c.count);
 
-    // half folded the lips are apart, so seam hinges must be inert or they leave a net torque
+    // half folded the lips are apart, so seam hinges must be inert, guide silenced so only sheet forces
+    // are probed, and those must sum to zero torque
+    model.softDriven = false;
     for (let i = 0; i < 3 * model.numNodes; i++) model.position[i] = 0.5 * (model.position[i] + model.goal[i]);
     const withHinges = netTorque(model, 0.5, last);
     const k = c.k.slice();
@@ -123,4 +125,44 @@ describe("seam hinges — a taped lip pair folds like a crease", () => {
       expect(worst).toBeLessThan(15); // 3° and 4°: the seams fold
     }
   }, 30000);
+
+  it("closes: the seams meet, and no hinge is driving a whole turn of error", { timeout: 40000 }, () => {
+    // computeThetas unwraps against the previous value, but seam panels swing freely and pass ±π for
+    // real, so a seam must not inherit a bogus full turn (house read +268° for a −92° dihedral)
+    for (const [name, gapBound] of [["house.fkld", 0.005], ["church.fkld", 0.005]] as const) {
+      const { model, solver } = buildScene(load(name))!.scene;
+      const runner = new FoldRunner(model, solver);
+      runner.setTarget(1);
+      for (let i = 0; i < 3000 && !runner.settled(); i++) runner.frame();
+
+      let lo = Infinity, hi = -Infinity;
+      for (let i = 0; i < 3 * model.numNodes; i++) {
+        if (model.goal[i] < lo) lo = model.goal[i];
+        if (model.goal[i] > hi) hi = model.goal[i];
+      }
+      const modelSpan = hi - lo;
+
+      // Every taped pair actually meets. 0.00% / 0.03% of a span measured.
+      const seams = model.seams!;
+      let worstGap = 0;
+      for (let i = 0; i < seams.count; i++) {
+        const a = seams.n0[i], b = seams.n1[i];
+        worstGap = Math.max(worstGap, Math.hypot(
+          model.position[3 * a] - model.position[3 * b],
+          model.position[3 * a + 1] - model.position[3 * b + 1],
+          model.position[3 * a + 2] - model.position[3 * b + 2],
+        ));
+      }
+      expect(worstGap / modelSpan).toBeLessThan(gapBound);
+
+      // the angle the solver drives each seam by matches its real dihedral
+      const c = model.creases;
+      const solverTheta = (solver as unknown as { theta: Float32Array }).theta;
+      for (let i = c.count - (model.seamCreases ?? 0); i < c.count; i++) {
+        const actual = measureTheta(model, c.face1[i], c.face2[i], c.n3[i], c.n4[i]);
+        expect(Math.abs(solverTheta[i] - actual)).toBeLessThan(1e-3);
+        expect(deg(Math.abs(actual - c.targetTheta[i]))).toBeLessThan(2);
+      }
+    }
+  });
 });

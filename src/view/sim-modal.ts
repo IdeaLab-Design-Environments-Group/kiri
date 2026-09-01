@@ -242,13 +242,15 @@ export class SimModal {
       // reapply on each build, setScene replaces the geometry the copper is pinned to
       this.canvas.setOverlay(this.traces);
       this.canvas.setOverlayVisible(this.showElectronics);
-      this.canvas.setStatusListener(({ stretch, held }) => {
+      this.canvas.setStatusListener(({ stretch, held, drive }) => {
         const pct = stretch * 100;
         // red past 5% strain, as in Origami Simulator
         this.strainEl.classList.toggle("is-hot", pct > 5);
+        // coordinated: panels turn on their hinges together. guided: fallback (see fold-kinematics.ts)
+        const how = drive === "kinematic" ? "coordinated" : "guided";
         this.strainEl.textContent = held
-          ? `stretch ${pct.toFixed(1)}% (held)`
-          : `stretch ${pct.toFixed(1)}%`;
+          ? `${how} · stretch ${pct.toFixed(1)}% (held)`
+          : `${how} · stretch ${pct.toFixed(1)}%`;
       });
       this.syncDetailVisibility();
       this.applyFold();

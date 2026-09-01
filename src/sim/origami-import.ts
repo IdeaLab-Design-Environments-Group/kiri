@@ -7,6 +7,7 @@ import { type CreaseParams, processFold, type WorkFold } from "./fold-ops.js";
 import { type BarHingeModel, DEFAULT_PARAMS, type SolverParams, TILE_COLLIDE_SIGN } from "./model.js";
 import type { EdgeAssignment, FoldNet, FoldNetEdge } from "./foldnet.js";
 import { FoldSolver, measureTheta } from "./solver.js";
+import { buildCreaseTree, kinematicPose, spreadAnchors, type CreaseTree } from "./fold-kinematics.js";
 import { type Vec3, vec3 } from "./vec3.js";
 import type { FoldScene, SimMaterial } from "./build.js";
 
@@ -382,7 +383,119 @@ function applyDeclaredGoal(
   }
   if (softGuide) buildSeamCreases(model); // measures its own targets in this same goal pose
   model.position.set(flat);
+  if (softGuide) adoptFoldKinematics(model);
   return true;
+}
+
+/** Max kinematic miss from the declared form, as a fraction of span. Kept tight to leave no slack */
+const CLOSURE_TOL = 0.002;
+/** Short seam reach on the kinematic path so seams only hold the lips */
+const KINEMATIC_SEAM_CAPTURE = 0.03;
+/** Firm guide on the kinematic path, its target is a rigid-panel fold, so it stretches nothing */
+const KINEMATIC_KGOAL = 64;
+
+/**
+ * If folding every hinge to target reproduces the declared form, re-place the goal at that pose
+ * and fold from the lowest panel, held by the guide and not pinned. Otherwise keep the chord guide.
+ */
+function adoptFoldKinematics(model: BarHingeModel): void {
+  const tree = buildCreaseTree(model);
+  const pose = new Float32Array(3 * model.numNodes);
+  kinematicPose(model, tree, 1, pose);
+
+  let lo = Infinity;
+  let hi = -Infinity;
+  for (let i = 0; i < 3 * model.numNodes; i++) {
+    if (model.goal[i] < lo) lo = model.goal[i];
+    if (model.goal[i] > hi) hi = model.goal[i];
+  }
+  const span = hi > lo ? hi - lo : 1;
+
+  // Compare via distances to anchor nodes, which is rigid-invariant. Anchors must be spread out,
+  // clustered ones miss sideways error, so take 4 farthest points.
+  const anchors = spreadAnchors(model.goal, model.numNodes, 4);
+  let closure = 0;
+  for (let i = 0; i < model.numNodes; i++) {
+    for (const a of anchors) {
+      const dp = Math.hypot(
+        pose[3 * i] - pose[3 * a],
+        pose[3 * i + 1] - pose[3 * a + 1],
+        pose[3 * i + 2] - pose[3 * a + 2],
+      );
+      const dg = Math.hypot(
+        model.goal[3 * i] - model.goal[3 * a],
+        model.goal[3 * i + 1] - model.goal[3 * a + 1],
+        model.goal[3 * i + 2] - model.goal[3 * a + 2],
+      );
+      closure = Math.max(closure, Math.abs(dp - dg));
+    }
+  }
+  model.foldClosure = closure / span;
+  if (closure > CLOSURE_TOL * span) {
+    model.foldDrive = "chord";
+    return;
+  }
+
+  model.foldDrive = "kinematic";
+  model.creaseTree = tree;
+  // copy, params is the shared ORIGAMI_PARAMS
+  model.params = { ...model.params, seamCapture: KINEMATIC_SEAM_CAPTURE, kGoal: KINEMATIC_KGOAL };
+
+  // Crease signs fix which side the fold goes, so if it descends turn the whole scene over by a
+  // half-turn about an axis in the root panel plane. Rigid motion, nothing in the model changes.
+  if (foldsAwayFromRoot(model, tree, pose)) {
+    turnOver(model, tree);
+    kinematicPose(model, tree, 1, pose); // hinge axes are read off `rest`, so re-fold after moving it
+  }
+  model.goal.set(pose);
+}
+
+/** True when the folded shape sits on the far side of the root panel from the root's own normal. */
+function foldsAwayFromRoot(model: BarHingeModel, tree: CreaseTree, pose: Float32Array): boolean {
+  const { c, n } = rootPlane(model, tree, pose);
+  let far = 0;
+  for (let i = 0; i < model.numNodes; i++) {
+    far +=
+      (pose[3 * i] - c[0]) * n[0] + (pose[3 * i + 1] - c[1]) * n[1] + (pose[3 * i + 2] - c[2]) * n[2];
+  }
+  return far < 0;
+}
+
+/** Centroid and outward normal of the root panel, in a given pose. */
+function rootPlane(
+  model: BarHingeModel,
+  tree: CreaseTree,
+  pose: Float32Array,
+): { c: [number, number, number]; n: [number, number, number]; u: [number, number, number] } {
+  const a = model.faces.a[tree.root], b = model.faces.b[tree.root], d = model.faces.c[tree.root];
+  const P = (i: number): [number, number, number] => [pose[3 * i], pose[3 * i + 1], pose[3 * i + 2]];
+  const pa = P(a), pb = P(b), pd = P(d);
+  const c: [number, number, number] = [(pa[0] + pb[0] + pd[0]) / 3, (pa[1] + pb[1] + pd[1]) / 3, (pa[2] + pb[2] + pd[2]) / 3];
+  const ux = pb[0] - pa[0], uy = pb[1] - pa[1], uz = pb[2] - pa[2];
+  const vx = pd[0] - pa[0], vy = pd[1] - pa[1], vz = pd[2] - pa[2];
+  const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+  const nl = Math.hypot(nx, ny, nz) || 1;
+  const ul = Math.hypot(ux, uy, uz) || 1;
+  return { c, n: [nx / nl, ny / nl, nz / nl], u: [ux / ul, uy / ul, uz / ul] };
+}
+
+/** Half-turn of rest, pose and goal about an axis in the root panel's plane. */
+function turnOver(model: BarHingeModel, tree: CreaseTree): void {
+  const { c, u } = rootPlane(model, tree, model.rest);
+  // Rotation by π about a unit axis u is 2uuᵀ − I.
+  const R = [
+    2 * u[0] * u[0] - 1, 2 * u[0] * u[1], 2 * u[0] * u[2],
+    2 * u[1] * u[0], 2 * u[1] * u[1] - 1, 2 * u[1] * u[2],
+    2 * u[2] * u[0], 2 * u[2] * u[1], 2 * u[2] * u[2] - 1,
+  ];
+  for (const arr of [model.rest, model.position, model.goal]) {
+    for (let i = 0; i < model.numNodes; i++) {
+      const x = arr[3 * i] - c[0], y = arr[3 * i + 1] - c[1], z = arr[3 * i + 2] - c[2];
+      arr[3 * i] = c[0] + R[0] * x + R[1] * y + R[2] * z;
+      arr[3 * i + 1] = c[1] + R[3] * x + R[4] * y + R[5] * z;
+      arr[3 * i + 2] = c[2] + R[6] * x + R[7] * y + R[8] * z;
+    }
+  }
 }
 
 /** Goal distance (relative to span) under which two nodes count as one joint */

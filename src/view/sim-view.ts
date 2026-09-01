@@ -1,5 +1,5 @@
 /** Interface to the 3D subsystem, so three.js loads via one import() and the test double is typed */
-import type { FoldScene } from "../sim/index.js";
+import type { FoldScene, FoldDrive } from "../sim/index.js";
 import type { AnchoredMesh } from "../model/trace-anchor.js";
 
 /** What the modal needs of the 3D view, kept small */
@@ -12,7 +12,7 @@ export interface SimView {
   setOverlay(meshes: AnchoredMesh[]): void;
   setOverlayVisible(visible: boolean): void;
   /** Fold status on change: mean tensile strain (0.01 = 1%), and held while the guide holds */
-  setStatusListener(fn: (s: { stretch: number; held: boolean }) => void): void;
+  setStatusListener(fn: (s: { stretch: number; held: boolean; drive: FoldDrive }) => void): void;
   warmToTarget(): void;
   start(): void;
   stop(): void;

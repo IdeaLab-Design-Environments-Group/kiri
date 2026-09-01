@@ -101,3 +101,46 @@ describe("the ramp", () => {
     expect(r.guideReleased()).toBe(true);
   });
 });
+
+describe("the fold is drawn, not skipped", () => {
+  it("no frame jumps a node across the model, ramping or letting go", { timeout: 30000 }, async () => {
+    // releasing the guide snaps through to the pattern's equilibrium, frames are cut short in fast
+    // motion so the slide spreads over many frames, with per-frame values scaled
+    const { readFileSync } = await import("node:fs");
+    const { fileURLToPath } = await import("node:url");
+    const { buildScene } = await import("../../../src/sim/scene.js");
+    const fold = JSON.parse(
+      readFileSync(fileURLToPath(new URL("../../../public/examples/house.fkld", import.meta.url)), "utf8"),
+    );
+    const { model, solver } = buildScene(fold)!.scene;
+
+    let lo = Infinity, hi = -Infinity;
+    for (let i = 0; i < 3 * model.numNodes; i++) {
+      lo = Math.min(lo, model.rest[i]);
+      hi = Math.max(hi, model.rest[i]);
+    }
+    const span = hi - lo;
+
+    const runner = new FoldRunner(model, solver);
+    runner.setTarget(1);
+    const before = new Float32Array(model.position.length);
+    let worst = 0;
+    let sawRelease = false;
+    for (let f = 0; f < 2000 && !runner.settled(); f++) {
+      before.set(model.position);
+      runner.frame();
+      if (runner.atTarget()) sawRelease = true;
+      for (let i = 0; i < model.numNodes; i++) {
+        worst = Math.max(worst, Math.hypot(
+          model.position[3 * i] - before[3 * i],
+          model.position[3 * i + 1] - before[3 * i + 1],
+          model.position[3 * i + 2] - before[3 * i + 2],
+        ) / span);
+      }
+    }
+    expect(sawRelease).toBe(true); // the run actually got as far as letting go
+    expect(runner.settled()).toBe(true);
+    // worst per-frame node move on release, loose bound to catch a frame that skips a snap
+    expect(worst).toBeLessThan(0.08);
+  });
+});

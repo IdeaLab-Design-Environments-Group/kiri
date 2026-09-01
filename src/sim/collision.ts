@@ -2,7 +2,7 @@ import type { BarHingeModel } from "./model.js";
 
 /**
  * Penalty self-collision: spatial hash, node vs nearby non-adjacent triangles, damped and clamped.
- * Proximity only, so fast motion can tunnel and edge-edge crossings are missed.
+ * Adjacency uses the welded sheet so taped seam lips don't push apart. Proximity only, no CCD.
  */
 export interface CollisionParams {
   /** Contact distance h, model units (bounding-sphere radius 1). */
@@ -24,8 +24,10 @@ export const DEFAULT_COLLISION: CollisionParams = {
 
 export interface CollisionState {
   params: CollisionParams;
-  /** Vertices sharing a face with each vertex, excluded from contact. */
+  /** Weld ids sharing a face with each vertex, excluded from contact. */
   faceRing: Set<number>[];
+  /** Vertex to weld id, a cut's taped lips share one id. */
+  weld: Int32Array;
   cellSize: number;
   /** Scratch hash reused each step: cell key to triangle ids. */
   hash: Map<number, number[]>;
@@ -37,19 +39,40 @@ const cellKey = (ix: number, iy: number, iz: number): number =>
 
 /** Precompute the exclusion neighbourhood and grid sizing for a model. */
 export function buildCollisionState(m: BarHingeModel, params: CollisionParams): CollisionState {
+  // union-find the taped lips of each cut into one weld id
+  const weld = new Int32Array(m.numNodes);
+  for (let i = 0; i < m.numNodes; i++) weld[i] = i;
+  const find = (x: number): number => { while (weld[x] !== x) x = weld[x] = weld[weld[x]]; return x; };
+  const union = (x: number, y: number): void => { const rx = find(x), ry = find(y); if (rx !== ry) weld[rx] = ry; };
+  const c3 = m.creases.seamPeer3, c4 = m.creases.seamPeer4;
+  if (c3 && c4) {
+    for (let i = 0; i < m.creases.count; i++) {
+      if (c3[i] >= 0) union(m.creases.n3[i], c3[i]);
+      if (c4[i] >= 0) union(m.creases.n4[i], c4[i]);
+    }
+  }
+  for (let i = 0; i < m.numNodes; i++) weld[i] = find(i);
+
   const faceRing: Set<number>[] = Array.from({ length: m.numNodes }, () => new Set<number>());
   for (let f = 0; f < m.faces.count; f++) {
-    const a = m.faces.a[f], b = m.faces.b[f], c = m.faces.c[f];
-    faceRing[a].add(b).add(c);
-    faceRing[b].add(a).add(c);
-    faceRing[c].add(a).add(b);
+    const a = weld[m.faces.a[f]], b = weld[m.faces.b[f]], c = weld[m.faces.c[f]];
+    // each face node and anything welded to it gets the whole face in its ring
+    for (const n of [m.faces.a[f], m.faces.b[f], m.faces.c[f]]) faceRing[n].add(a).add(b).add(c);
   }
+  // a weld group shares one ring
+  const byWeld = new Map<number, Set<number>>();
+  for (let i = 0; i < m.numNodes; i++) {
+    const g = byWeld.get(weld[i]);
+    if (g) for (const v of faceRing[i]) g.add(v);
+    else byWeld.set(weld[i], faceRing[i]);
+  }
+  for (let i = 0; i < m.numNodes; i++) faceRing[i] = byWeld.get(weld[i])!;
   let sum = 0;
   for (let i = 0; i < m.beams.count; i++) sum += m.beams.rest[i];
   const avgEdge = m.beams.count ? sum / m.beams.count : params.thickness;
   // cells big enough for h, about edge-sized so they stay sparse
   const cellSize = Math.max(params.thickness * 2, avgEdge);
-  return { params, faceRing, cellSize, hash: new Map() };
+  return { params, faceRing, weld, cellSize, hash: new Map() };
 }
 
 /** Closest point on triangle (a,b,c) to p; returns the point and its barycentric weights. */
@@ -103,6 +126,7 @@ export function accumulateCollisionForces(m: BarHingeModel, st: CollisionState):
 
   // broad phase: put each triangle in the cells its h-expanded AABB covers
   const fa = m.faces.a, fb = m.faces.b, fc = m.faces.c;
+  const wl = st.weld;
   for (let f = 0; f < m.faces.count; f++) {
     const a = fa[f], b = fb[f], c = fc[f];
     const ax = pos[3 * a], ay = pos[3 * a + 1], az = pos[3 * a + 2];
@@ -128,13 +152,15 @@ export function accumulateCollisionForces(m: BarHingeModel, st: CollisionState):
     if (m.fixed[vtx]) continue; // driven or pinned nodes are prescribed, don't push them
     const px = pos[3 * vtx], py = pos[3 * vtx + 1], pz = pos[3 * vtx + 2];
     const ring = st.faceRing[vtx];
+    const wv = wl[vtx];
     const bucket = hash.get(cellKey(Math.floor(px / cs), Math.floor(py / cs), Math.floor(pz / cs)));
     if (!bucket) continue;
     for (let bi = 0; bi < bucket.length; bi++) {
       const f = bucket[bi];
       const a = fa[f], b = fb[f], c = fc[f];
-      if (a === vtx || b === vtx || c === vtx) continue;
-      if (ring.has(a) || ring.has(b) || ring.has(c)) continue; // shares a face → fold, not contact
+      const wa = wl[a], wb = wl[b], wc = wl[c];
+      if (wa === wv || wb === wv || wc === wv) continue;
+      if (ring.has(wa) || ring.has(wb) || ring.has(wc)) continue; // shares a face → fold, not contact
       const q = closestOnTriangle(
         px, py, pz,
         pos[3 * a], pos[3 * a + 1], pos[3 * a + 2],

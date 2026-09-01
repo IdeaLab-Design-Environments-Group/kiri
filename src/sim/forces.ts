@@ -1,4 +1,5 @@
 import { type BarHingeModel, TILE_COLLIDE_SIGN } from "./model.js";
+import { guideTarget } from "./fold-kinematics.js";
 
 /**
  * Gershenfeld bar-and-hinge forces as pure CPU functions, the reference the GLSL passes copy.
@@ -64,6 +65,14 @@ export function computeThetas(m: BarHingeModel, lastTheta: Float32Array): void {
     x = Math.max(-1, Math.min(1, x));
     const y = dot(cross(n1, ehat), n2);
     let theta = Math.atan2(y, x);
+
+    // seam hinge: take the branch nearest its target, since unjoined lips really pass through ±π
+    if ((m.creases.seamPeer3?.[i] ?? -1) >= 0) {
+      const target = m.creases.targetTheta[i];
+      theta += TWO_PI * Math.round((target - theta) / TWO_PI);
+      lastTheta[i] = theta;
+      continue;
+    }
 
     // Unwrap relative to the last value (avoid 2π jumps as the fold passes ±π).
     let diff = theta - lastTheta[i];
@@ -279,10 +288,14 @@ export function accumulateForces(m: BarHingeModel, lastTheta: Float32Array, fold
   // guideWeight scales it, 1 while driving and 0 once released (undefined = 1)
   if (m.softDriven) {
     const kGoal = (m.params.kGoal ?? 0) * (m.guideWeight ?? 1);
+    // aim at the kinematic pose where there is one, the straight chord is the fallback for loop nets
+    const aim = guideTarget(m, foldPercent);
     for (let i = 0; i < m.numNodes; i++) {
       if (!m.driven[i]) continue;
       for (let d = 0; d < 3; d++) {
-        const tgt = m.rest[3 * i + d] + (m.goal[3 * i + d] - m.rest[3 * i + d]) * foldPercent;
+        const tgt = aim
+          ? aim[3 * i + d]
+          : m.rest[3 * i + d] + (m.goal[3 * i + d] - m.rest[3 * i + d]) * foldPercent;
         F[3 * i + d] += kGoal * (tgt - pos[3 * i + d]);
       }
     }

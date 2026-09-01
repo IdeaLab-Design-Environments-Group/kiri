@@ -52,6 +52,9 @@ export const DEFAULT_PARAMS: SolverParams = {
 /** Printed mode: tiles sit on the +normal side, only that closure is capped at thetaMax. Flip if not. */
 export const TILE_COLLIDE_SIGN = 1;
 
+/** How a fold is driven, see BarHingeModel.foldDrive */
+export type FoldDrive = "kinematic" | "chord";
+
 export interface BarHingeModel {
   numNodes: number;
 
@@ -118,6 +121,17 @@ export interface BarHingeModel {
 
   /** Number of seam hinges at the end of the crease arrays. Undefined = none. */
   seamCreases?: number;
+
+  /** "kinematic" follows panel tree kinematics (tree nets only), "chord" blends rest to goal. */
+  foldDrive?: FoldDrive;
+  /** Kinematic fold's distance from the declared form as a fraction of span, the value the gate used. */
+  foldClosure?: number;
+  /** Panel tree the fold follows, absent means chord fallback. */
+  creaseTree?: import("./fold-kinematics.js").CreaseTree;
+  /** Scratch for the guide's target pose (one per model, rebuilt when `foldPercent` moves). */
+  guideScratch?: Float32Array;
+  /** The `foldPercent` `guideScratch` currently holds. */
+  guideScratchFold?: number;
 
   faces: {
     count: number;

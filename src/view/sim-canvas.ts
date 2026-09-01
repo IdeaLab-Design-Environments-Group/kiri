@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
-import type { FoldNet, FoldScene, FoldSolver, SimMaterial } from "../sim/index.js";
+import type { FoldDrive, FoldNet, FoldScene, FoldSolver, SimMaterial } from "../sim/index.js";
 import { FoldRunner, FOLD_REACHED_EPS, meanTensileStrain } from "../sim/index.js";
 import { DEFAULT_MAX_SUBDIV, MAX_TILE_GAP, MIN_TILE_GAP, TILE_INSET_FRAC } from "../model/tile-subdiv.js";
 import type { AnchoredMesh } from "../model/trace-anchor.js";
@@ -99,8 +99,10 @@ export class SimCanvas implements SimView {
   private running = false;
   /** Drives the solver over time, owns foldPercent and cadence. See sim/fold-run.ts */
   private runner: FoldRunner | null = null;
-  private onStatus: ((s: { stretch: number; held: boolean }) => void) | null = null;
+  private onStatus: ((s: { stretch: number; held: boolean; drive: FoldDrive }) => void) | null = null;
   private lastReported = -1;
+  /** Last held flag sent, so a change in it is reported on its own */
+  private lastHeld: boolean | null = null;
   /** Stop stepping once folded and settled, so the pose holds still */
   private frozen = false;
   /** Previous frame's node positions, for the position-delta settle test. */
@@ -151,6 +153,7 @@ export class SimCanvas implements SimView {
 
     this.runner = new FoldRunner(model, scene.solver);
     this.lastReported = -1;
+    this.lastHeld = null;
     this.frozen = false;
     this.settledFrames = 0;
     this.framesAtTarget = 0;
@@ -233,7 +236,8 @@ export class SimCanvas implements SimView {
 
     // CPU reference solver for all modes
     this.cpu = scene.solver;
-    // layer-vs-layer collision. Driven nodes are fixed and skipped, so guided shapes are unaffected
+    // self-collision for guided folds too, nothing is pinned
+    // collision.ts welds each cut's taped lips so a shut seam isn't read as interpenetration
     this.cpu.enableCollision();
 
     // frame the bbox of flat rest plus folded goal, so narrow models fill the view
@@ -266,7 +270,7 @@ export class SimCanvas implements SimView {
   }
 
   /** Subscribe to fold status: mean tensile strain and whether the guide still holds */
-  setStatusListener(fn: (s: { stretch: number; held: boolean }) => void): void {
+  setStatusListener(fn: (s: { stretch: number; held: boolean; drive: FoldDrive }) => void): void {
     this.onStatus = fn;
     this.lastReported = -1;
   }
@@ -338,10 +342,12 @@ export class SimCanvas implements SimView {
   private reportStatus(): void {
     if (!this.onStatus || !this.fold) return;
     const stretch = meanTensileStrain(this.fold.model);
-    // skip unchanged values so the DOM isn't written every frame
-    if (Math.abs(stretch - this.lastReported) < 1e-4 && this.lastReported >= 0) return;
+    const held = !(this.runner?.guideReleased() ?? true);
+    // report held changes too, the guide lets go after the stretch has stopped moving
+    if (held === this.lastHeld && Math.abs(stretch - this.lastReported) < 1e-4 && this.lastReported >= 0) return;
     this.lastReported = stretch;
-    this.onStatus({ stretch, held: !(this.runner?.guideReleased() ?? true) });
+    this.lastHeld = held;
+    this.onStatus({ stretch, held, drive: this.fold.model.foldDrive ?? "chord" });
   }
 
   /** Freeze once at the target and still for SETTLE_FRAMES frames, or at the hard cap */
