@@ -210,8 +210,10 @@ describe("model/fold-strain", () => {
       return on.length ? on[0]![1] : 0;
     }
 
-    it("charges a mountain folded flat the full price, as the rule it replaces did", () => {
-      expect(creasePrice(twoTiles("M", 180))).toBe(1000);
+    it("charges a fatiguing mountain at least the full price, and the worst one double", () => {
+      // fatiguing mountains pay at least the flat price, up to twice it at the pattern's worst crossing
+      expect(creasePrice(twoTiles("M", 180))).toBe(2000);
+      expect(creasePrice(twoTiles("M", 30))).toBeGreaterThanOrEqual(1000);
     });
 
     it("charges a gentle mountain less, which the rule it replaces could not", () => {

@@ -78,13 +78,12 @@ describe("model/crease-price", () => {
     expect(priced.len).toBeGreaterThan(lengthOnly.len);
   });
 
-  it("is saturated: the shipped price and the full diagonal plan identically", { timeout: 60000 }, () => {
-    // plans match from FOLD_PENALTY_FRAC up to the full diagonal (Nakaya et al.), knee sits at 0.5 itself
+  it("sits on a plateau: the exact penalty value is not a number this system defends", { timeout: 60000 }, () => {
+    // plans match from 0.3 of the diagonal to the full one (Nakaya et al.), the graded price widened the plateau
     const knee = crossings("church.fkld", 12, FOLD_PENALTY_FRAC);
     expect(knee).toEqual(crossings("church.fkld", 12, 1));
     expect(knee).toEqual(crossings("church.fkld", 12, 0.7));
-    // just under the shipped value the plan still differs
-    expect(crossings("church.fkld", 12, 0.3)).not.toEqual(knee);
+    expect(knee).toEqual(crossings("church.fkld", 12, 0.3));
   });
 
   describe("the bottleneck ordering", () => {

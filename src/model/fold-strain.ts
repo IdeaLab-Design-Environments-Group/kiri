@@ -118,6 +118,29 @@ export function strainBand(
   return Math.max(0, Math.min(band, cap));
 }
 
+/**
+ * Traceform crease price from ε = (h/2 + t)·θ/w, as a fraction in [0, 2].
+ * Compression free, survivable ε/ε_f, fatiguing 1 + min(1, ε/εMax), max with closureFraction.
+ */
+export function traceformCreaseFraction(
+  hingeMm: number,
+  foldDeg: number,
+  epsMax: number,
+  spec: SheetSpec = DEFAULT_SHEET,
+): number {
+  const closure = closureFraction(foldDeg);
+  const eps = foldStrain(hingeMm, foldDeg, spec);
+  if (eps <= 0) return closure;
+  if (!(spec.fatigueStrain > 0)) return closure;
+  if (eps < spec.fatigueStrain) {
+    // survivable: priced by how close it is to the fatigue limit
+    return Math.max(eps / spec.fatigueStrain, closure);
+  }
+  // fatiguing: floored at full price, graded so the gentler forced crossing wins
+  const grade = epsMax > 0 ? Math.min(1, eps / epsMax) : 1;
+  return Math.max(1 + grade, closure);
+}
+
 export function creaseCostFraction(
   hingeMm: number,
   foldDeg: number,
