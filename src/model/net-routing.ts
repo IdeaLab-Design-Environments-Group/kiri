@@ -587,11 +587,12 @@ export function planNets(
    */
   pads: PadObstacle[] = [],
   /** Cap on crease strain bands minimised first, see strainBand. 0 is plain cost and the default. */
-  bandCap: number = 0,
+  bandCap: number = STRAIN_BAND_CAP,
+  graded: boolean = true,
 ): NetRouting {
   if (!nets.length) return { nets: [], traces: [], orders: 0 };
   const c = buildCorridor(
-    faces, gaps, patternDiag(faces) * FOLD_PENALTY_FRAC, tapeW, sheet, tapeMm, bandCap);
+    faces, gaps, patternDiag(faces) * FOLD_PENALTY_FRAC, tapeW, sheet, tapeMm, bandCap, graded);
   const clearance = weedFloorFor(tapeW, tapeMm, sheet);
   const padGap = padClearanceFor(tapeW, tapeMm);
 

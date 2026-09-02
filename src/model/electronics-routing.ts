@@ -265,7 +265,8 @@ export function planRoutes(
    * Cap on crease severity bands minimised before cost, see fold-strain.ts strainBand.
    * 0 turns bands off for a baseline. Off by default.
    */
-  bandCap: number = 0,
+  bandCap: number = STRAIN_BAND_CAP,
+  graded: boolean = true,
 ): RoutedCircuit {
   // append new optional params, never insert: an inserted one compiles and silently gets the wrong argument
   const pads: PadPair[] = circuit.leds.map(() => ({ pwr: { x: 0, y: 0 }, gnd: { x: 0, y: 0 } }));
@@ -326,7 +327,7 @@ export function planRoutes(
 
   // Drop LEDs on islands the battery cannot reach. Crease crossing penalty scales with the diagonal.
   const corridor = buildCorridor(
-    faces, gaps, patternDiag(faces) * creasePenaltyFrac, tapeW, sheet, tapeMm, bandCap);
+    faces, gaps, patternDiag(faces) * creasePenaltyFrac, tapeW, sheet, tapeMm, bandCap, graded);
   const reach = reachableFaces(corridor, battery.face);
   for (let i = targets.length - 1; i >= 0; i--) {
     const t = targets[i]!;

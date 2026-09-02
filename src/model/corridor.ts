@@ -13,6 +13,8 @@ import type { Corridor } from "./trace-types.js";
 import {
   DEFAULT_SHEET,
   creaseCostFraction,
+  foldStrain,
+  traceformCreaseFraction,
   STRAIN_BAND_CAP,
   strainBand,
   overStrainLimit,
@@ -254,11 +256,32 @@ function creaseBand(
   return strainBand(hingeMm, g.dihedral, sheet, undefined, cap);
 }
 
-function creaseFraction(g: GapEdge, tapeW: number, tapeMm: number, sheet: SheetSpec): number {
+/** Largest tensile strain on any crease in the pattern, for traceformCreaseFraction. */
+function patternEpsMax(gaps: GapEdge[], tapeW: number, tapeMm: number, sheet: SheetSpec): number {
+  let max = 0;
+  for (const g of gaps) {
+    if (g.dihedral == null) continue;
+    const eps = foldStrain(hingeMmOf(g, tapeW, tapeMm), g.dihedral, sheet);
+    if (eps > max) max = eps;
+  }
+  return max;
+}
+
+function hingeMmOf(g: GapEdge, tapeW: number, tapeMm: number): number {
+  const mmPerUnit = tapeW > 0 ? tapeMm / tapeW : 0;
+  return Math.hypot(g.legB.x - g.legA.x, g.legB.y - g.legA.y) * mmPerUnit;
+}
+
+/** With `epsMax > 0` grade creases against the worst one, else clip at fatigue. Closure is full price. */
+function creaseFraction(
+  g: GapEdge, tapeW: number, tapeMm: number, sheet: SheetSpec, epsMax = 0,
+): number {
   if (g.assignment === "C") return 1;
   if (g.dihedral == null) return g.assignment === "M" ? 1 : 0;
-  const mmPerUnit = tapeW > 0 ? tapeMm / tapeW : 0;
-  const hingeMm = Math.hypot(g.legB.x - g.legA.x, g.legB.y - g.legA.y) * mmPerUnit;
+  const hingeMm = hingeMmOf(g, tapeW, tapeMm);
+  if (epsMax > 0) {
+    return traceformCreaseFraction(hingeMm, g.dihedral, epsMax, sheet);
+  }
   return creaseCostFraction(hingeMm, g.dihedral, sheet);
 }
 
@@ -275,8 +298,11 @@ export function buildCorridor(
    * Cap for crease severity bands minimised before cost (see strainBand). 0 turns bands off.
    * Off by default, it changed no routes on the bundled patterns but broke route-pinning tests.
    */
-  bandCap: number = 0,
+  bandCap: number = STRAIN_BAND_CAP,
+  /** Grade crease prices against the worst crossing. Clipping saturates within a few degrees. */
+  graded: boolean = true,
 ): Corridor {
+  const epsMax = graded ? patternEpsMax(gaps, tapeW, tapeMm, sheet) : 0;
   const mids = new Map<number, Vec2[]>();
   const faceOf = new Map<string, number[]>();
   const point = new Map<string, Vec2>();
@@ -289,7 +315,7 @@ export function buildCorridor(
   const bandOf = new Map<string, number>();
   const refusedEdges = new Set<string>();
   for (const g of gaps) {
-    const price = foldPenalty * creaseFraction(g, tapeW, tapeMm, sheet);
+    const price = foldPenalty * creaseFraction(g, tapeW, tapeMm, sheet, epsMax);
     if (price > 0) penaltyOf.set(edgeKeyOf(g.verts[0], g.verts[1]), price);
     if (bandCap > 0) {
       const b = creaseBand(g, tapeW, tapeMm, sheet, bandCap);
