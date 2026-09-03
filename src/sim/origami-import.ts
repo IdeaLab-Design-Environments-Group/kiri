@@ -307,7 +307,7 @@ function beamStrainAt(model: BarHingeModel): number {
   return sum / Math.max(1, model.beams.count);
 }
 
-/** A declared folded form sets crease targets and a fading guide spring, printed mode hard-pins */
+/** A declared folded form sets crease targets and a fading guide spring, printed mode too */
 function applyDeclaredGoal(
   fold: FoldFile,
   work: WorkFold,
@@ -354,7 +354,7 @@ function applyDeclaredGoal(
     model.goal[3 * n + 2] = gs[2] + t[2];
     if (drivenDecl[origin[n]]) {
       model.driven[n] = 1;
-      // vinyl is soft-guided, printed is hard-pinned and placed by the solver
+      // normal scenes are soft-guided, only the verify transport audit asks for a hard pin
       if (!softGuide) model.fixed[n] = 1;
     }
   }
@@ -776,14 +776,13 @@ export function buildSceneFromFold(
   const { fold: processed, creaseParams } = processFold(work, { splitCuts: opts.splitCuts ?? true });
   const model = assembleModel(processed, creaseParams, params);
   // drive a declared folded form if the file has one, else free fold
-  const driven = applyDeclaredGoal(fold, processed, model, !opts.printed && !opts.pinDeclaredGoal);
+  applyDeclaredGoal(fold, processed, model, !opts.pinDeclaredGoal);
 
-  // Printed: cap creases at θ_max and clamp targets. Driven files also relax the goal so
-  // pinned hinges open no further than θ_max.
+  // Printed: cap creases at θ_max and clamp targets. Guided files fold live, so the barrier
+  // acts throughout the fold.
   if (opts.printed) {
     const pp = opts.printedParams ?? printedParamsFromMeta(fold) ?? DEFAULT_PRINTED;
     applyPrintedClosure(model, pp);
-    if (driven) relaxPrintedGoal(model);
   }
 
   const net = netFromModel(processed, model, cutPairs);
@@ -809,27 +808,4 @@ function applyPrintedClosure(model: BarHingeModel, pp: PrintedParams): void {
     c.thetaMax[i] = thetaMax;
     if (TILE_COLLIDE_SIGN * c.targetTheta[i] > thetaMax) c.targetTheta[i] = TILE_COLLIDE_SIGN * thetaMax;
   }
-}
-
-/** Relax a driven printed goal against the thickness barriers so tiles stop short of colliding */
-function relaxPrintedGoal(model: BarHingeModel): void {
-  const savedFixed = model.fixed.slice();
-  const savedPos = model.position.slice();
-  const savedVel = model.velocity.slice();
-
-  for (let i = 0; i < model.numNodes; i++) if (model.driven[i]) model.fixed[i] = 0; // unpin
-  model.softDriven = true;
-  model.position.set(model.goal);
-  model.velocity.fill(0);
-
-  const solver = new FoldSolver(model);
-  solver.foldPercent = 1;
-  solver.solveUntilSettled({ maxIters: 3000, keEps: 1e-7, quench: true, guard: true });
-
-  model.goal.set(model.position); // relaxed, thickness-respecting goal
-
-  model.softDriven = false; // runtime drives hard to the relaxed goal
-  model.fixed.set(savedFixed);
-  model.position.set(savedPos);
-  model.velocity.set(savedVel);
 }

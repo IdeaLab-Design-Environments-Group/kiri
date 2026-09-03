@@ -81,7 +81,7 @@ export class FoldSolver {
   /** Forward process (DETC §3.2): move driven nodes along rest→goal by foldPercent. They are also fixed */
   private driveBoundary(): void {
     const m = this.model;
-    // printed soft-driven mode: goal springs move driven nodes so hinge barriers can relax the pose
+    // viewer scenes are soft-driven, goal springs move driven nodes so barriers still apply
     if (m.softDriven) return;
     const fp = this.foldPercent;
     for (let i = 0; i < m.numNodes; i++) {

@@ -93,6 +93,11 @@ describe("sim/scene", () => {
     const printed = buildScene(fold, "printed");
     expect(printed?.material).toBe("printed");
     expect(printed?.scene.material).toBe("printed");
+    // printed uses the same live soft-guided sim as vinyl: driven nodes get forces, nothing is pinned
+    expect(Array.from(printed!.scene.model.driven).some((d) => d === 1)).toBe(true);
+    expect(Array.from(printed!.scene.model.fixed).some((f) => f === 1)).toBe(false);
+    expect(printed!.scene.model.softDriven).toBe(true);
+    expect(printed!.scene.model.guideWeight).toBe(1);
     const c = printed!.scene.model.creases;
     expect(c.thetaMax).toBeDefined();
     // one-sided closure: targets capped at θ_max on the tile side only, the fabric side keeps its full target

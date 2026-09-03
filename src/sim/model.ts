@@ -23,7 +23,7 @@ export interface SolverParams {
   foldMountain: number;
   /** Valley fold angle (rad), near π so molecules tuck flat and the perimeter shrinks from s to R */
   foldValley: number;
-  /** Printed mode: goal spring stiffness for soft-driven nodes, so hinge barriers can open the goal. */
+  /** Goal spring stiffness for soft-driven nodes. Used by vinyl and printed scenes. */
   kGoal?: number;
   /** Printed mode: one-sided hinge barrier stiffness past creases.thetaMax. Keep ≫ kGoal. */
   kBarrier?: number;
@@ -69,9 +69,9 @@ export interface BarHingeModel {
   goal: Float32Array;
   /** N, 1 = boundary node driven rest→goal by foldPercent */
   driven: Uint8Array;
-  /** Printed mode: driven nodes follow a goal spring. Undefined = vinyl */
+  /** Driven nodes follow a goal spring so sheet physics sets the pose */
   softDriven?: boolean;
-  /** Guide strength 0 to 1, scales kGoal. Viewer holds at 1, then releases to 0. Undefined = 1. */
+  /** Guide strength 0 to 1, scales kGoal. Viewer holds at 1, then releases to 0. Undefined = 1 (hold). */
   guideWeight?: number;
 
   /**
