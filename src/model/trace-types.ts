@@ -114,6 +114,18 @@ export interface Corridor {
    * Empty unless a limit is set. A cost means go round, this means no route.
    */
   refused: Set<string>;
+  /** Hops across an opened cut narrow enough to bridge, keyed by start node. Priced as a cut. */
+  bridges: Map<string, CorridorBridge[]>;
+}
+
+/** One hop across an opened cut: where it lands, what it costs and how severe a crossing it is. */
+export interface CorridorBridge {
+  /** Key of the node on the far lip. */
+  to: string;
+  /** Added to the route's cost, like a crease's `cost`. */
+  price: number;
+  /** Maximised along the route, like a crease's `band`. */
+  band: number;
 }
 
 /** Unordered key for the edge between two vertex ids. */

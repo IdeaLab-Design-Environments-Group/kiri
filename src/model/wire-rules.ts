@@ -15,12 +15,13 @@ import {
   patternDiag,
   segsCross,
   seamCrossing,
-  tapeOnBody,
+  tapeOffBodyAt,
   type PadPair,
   type RoutedCircuit,
   type Trace2D,
 } from "./electronics-routing.js";
 import { toFlat, type WireContext } from "./manual-wire.js";
+import { bridgeSpanFor } from "./tape-width.js";
 
 /** What can be wrong with a hand-drawn wire. First four are errors, last four warnings. */
 export type WireFaultKind =
@@ -87,40 +88,33 @@ export function checkWire(t: Trace2D, ctx: WireContext, routed: RoutedCircuit): 
   return faults;
 }
 
-/** Off-sheet or across-cut copper by tapeOnBody, at tape width. Seam crossings reported as spans-cut. */
+/**
+ * Off-sheet or across-cut copper by tapeOnBody, at tape width. Seam crossings reported as spans-cut.
+ * Openings narrower than BRIDGE_MM are allowed, as for the router.
+ */
 function offBody(t: Trace2D, ctx: WireContext, tapeW: number, out: WireFault[]): void {
+  const bridgeW = bridgeSpanFor(tapeW, ctx.tapeMm);
   for (let i = 1; i < t.pts.length; i++) {
     const a = t.pts[i - 1]!, b = t.pts[i]!;
-    if (tapeOnBody(ctx.faces, tapeW, a, b)) continue;
     // check the cut first, it's the more specific fault
     const seam = seamCrossing(ctx.faces, a, b);
-    out.push(seam
-      ? {
+    if (seam) {
+      out.push({
         kind: "spans-cut",
         at: seam,
         why: "the wire spans a cut — the material is severed along this line, so the tape is bridging a hole",
-      }
-      : {
+      });
+      continue;
+    }
+    const off = tapeOffBodyAt(ctx.faces, tapeW, a, b, bridgeW);
+    if (off) {
+      out.push({
         kind: "off-body",
-        at: firstOffBody(ctx.faces, tapeW, a, b),
+        at: off,
         why: "the wire runs off the edge of the sheet — at this width part of the tape has no material under it",
       });
+    }
   }
-}
-
-/** First point on ab where the strip leaves the material, sampled like tapeOnBody. Midpoint fallback. */
-function firstOffBody(faces: FlatFace[], tapeW: number, a: Vec2, b: Vec2): Vec2 {
-  const L = Math.hypot(b.x - a.x, b.y - a.y);
-  const half = tapeW * 0.5;
-  const nx = L < 1e-12 ? 0 : (-(b.y - a.y) / L) * half;
-  const ny = L < 1e-12 ? 0 : ((b.x - a.x) / L) * half;
-  const steps = Math.max(9, Math.ceil(L / half));
-  for (let k = 0; k <= steps; k++) {
-    const u = k / steps;
-    const m = { x: a.x + (b.x - a.x) * u, y: a.y + (b.y - a.y) * u };
-    if (pointOff(faces, m.x + nx, m.y + ny) || pointOff(faces, m.x - nx, m.y - ny)) return m;
-  }
-  return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
 }
 
 /** Chips this wire newly puts copper under, per pad as a boolean so already-spoiled chips aren't charged. */
@@ -355,8 +349,5 @@ function nearPolyline(pts: Vec2[], p: Vec2): number {
   }
   return best;
 }
-
-/** No material at this point. pointInFace returns -1 off the sheet. */
-const pointOff = (faces: FlatFace[], x: number, y: number): boolean => pointInFace(faces, { x, y }) < 0;
 
 const isOrigin = (p: Vec2): boolean => p.x === 0 && p.y === 0;

@@ -112,6 +112,15 @@ export function weedGapFor(tapeW: number, tapeMm: number, sheet: SheetSpec = DEF
   return (minWebMm(sheet) * tapeW) / tapeMm;
 }
 
+/** Widest opening in mm that tape may bridge unsupported. An allowance, and zero-width seams don't count. */
+export const BRIDGE_MM = 5;
+
+/** BRIDGE_MM in pattern units, converted like weedGapFor */
+export function bridgeSpanFor(tapeW: number, tapeMm: number = TAPE_MM): number {
+  if (!(tapeMm > 0) || !(tapeW > 0)) return 0;
+  return (BRIDGE_MM * tapeW) / tapeMm;
+}
+
 /** Narrowest copper worth cutting, as a fraction of tape width. Equal to LED_GAP_FRAC by coincidence. */
 export const MIN_LAND_FRAC = 0.35;
 

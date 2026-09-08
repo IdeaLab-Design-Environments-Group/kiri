@@ -9,7 +9,7 @@ import {
   dist2,
   pointInFace,
 } from "./electronics.js";
-import type { Corridor } from "./trace-types.js";
+import type { Corridor, CorridorBridge } from "./trace-types.js";
 import {
   DEFAULT_SHEET,
   creaseCostFraction,
@@ -20,7 +20,7 @@ import {
   overStrainLimit,
   type SheetSpec,
 } from "./fold-strain.js";
-import { FOLD_PENALTY_FRAC, TAPE_MM } from "./tape-width.js";
+import { FOLD_PENALTY_FRAC, TAPE_MM, bridgeSpanFor } from "./tape-width.js";
 import {
   add,
   cross,
@@ -103,21 +103,74 @@ export function crossesSeam(faces: FlatFace[], a: Vec2, b: Vec2): boolean {
   return seamCrossing(faces, a, b) !== null;
 }
 
-export function tapeOnBody(faces: FlatFace[], tapeW: number, a: Vec2, b: Vec2): boolean {
+/**
+ * Whether tape a-b lies on the material, or bridges an opening up to `bridgeW`. Never across a seam.
+ * Strict by default for router legs. Hand wires get the bridge allowance via wire-rules.ts.
+ */
+export function tapeOnBody(faces: FlatFace[], tapeW: number, a: Vec2, b: Vec2, bridgeW = 0): boolean {
   // check seams first, sampling cannot see a zero-width cut
   if (crossesSeam(faces, a, b)) return false;
+  return tapeOffBodyAt(faces, tapeW, a, b, bridgeW) === null;
+}
+
+/** First point where strip a-b leaves the material for over `bridgeW`, or null. Checks both edges. */
+export function tapeOffBodyAt(faces: FlatFace[], tapeW: number, a: Vec2, b: Vec2, bridgeW = 0): Vec2 | null {
   const L = Math.hypot(b.x - a.x, b.y - a.y);
   const half = tapeW * 0.5;
   const nx = L < 1e-12 ? 0 : (-(b.y - a.y) / L) * half;
   const ny = L < 1e-12 ? 0 : ((b.x - a.x) / L) * half;
   const steps = Math.max(9, Math.ceil(L / half));
-  for (let k = 0; k <= steps; k++) {
-    const u = k / steps;
-    const m = { x: a.x + (b.x - a.x) * u, y: a.y + (b.y - a.y) * u };
-    if (pointInFace(faces, { x: m.x + nx, y: m.y + ny }) < 0) return false;
-    if (pointInFace(faces, { x: m.x - nx, y: m.y - ny }) < 0) return false;
+  if (!(bridgeW > 0)) {
+    // strict: first sample with nothing under either edge
+    for (let k = 0; k <= steps; k++) {
+      const u = k / steps;
+      const m = { x: a.x + (b.x - a.x) * u, y: a.y + (b.y - a.y) * u };
+      if (pointInFace(faces, { x: m.x + nx, y: m.y + ny }) < 0) return m;
+      if (pointInFace(faces, { x: m.x - nx, y: m.y - ny }) < 0) return m;
+    }
+    return null;
   }
-  return true;
+  const coarse = L / steps;
+  for (const [ox, oy] of [[0, 0], [nx, ny], [-nx, -ny]] as const) {
+    const p = { x: a.x + ox, y: a.y + oy }, q = { x: b.x + ox, y: b.y + oy };
+    const off = offBodyRun(faces, p, q, coarse, bridgeW, true);
+    if (off) return { x: off.x - ox, y: off.y - oy }; // reported on the centreline, where the author drew it
+  }
+  return null;
+}
+
+/**
+ * First point on ab off the material for longer than `allow`, or null. Coarse samples, fine walk only
+ * around holes. With `ends`, a run reaching a segment end is always refused.
+ */
+export function offBodyRun(
+  faces: FlatFace[], a: Vec2, b: Vec2, coarse: number, allow: number, ends: boolean,
+): Vec2 | null {
+  const L = Math.hypot(b.x - a.x, b.y - a.y);
+  const at = (t: number): Vec2 => (L < 1e-12 ? a : { x: a.x + ((b.x - a.x) * t) / L, y: a.y + ((b.y - a.y) * t) / L });
+  const off = (t: number): boolean => pointInFace(faces, at(t)) < 0;
+  if (L < 1e-12) return ends && off(0) ? a : null;
+  const step = Math.min(coarse, L);
+  const fine = Math.min(Math.max((allow > 0 ? allow : step) / 16, L * 1e-9), L / 8);
+  const first = ends ? 0 : step, last = ends ? L : L - step;
+  for (let t = first; t <= last + 1e-9 * L; t += step) {
+    if (!off(t)) continue;
+    // walk the run out until it lands or exceeds the allowance
+    let lo = t, hi = t;
+    while (lo - fine >= 0 && off(lo - fine)) {
+      lo -= fine;
+      if (hi - lo > allow) return at(t);
+    }
+    while (hi + fine <= L && off(hi + fine)) {
+      hi += fine;
+      if (hi - lo > allow) return at(t);
+    }
+    const reachesEnd = lo - fine < 0 || hi + fine > L;
+    if (ends && reachesEnd) return at(t);
+    // resume sampling past the run
+    t = hi + fine - step;
+  }
+  return null;
 }
 
 
@@ -185,7 +238,7 @@ function chordInside(f: FlatFace, a: Vec2, b: Vec2, faces: FlatFace[], tapeW: nu
     const u = k / steps;
     const m = { x: a.x + (b.x - a.x) * u, y: a.y + (b.y - a.y) * u };
     if (!pointInPolyLocal(f.poly, m)) return false;
-    // strip edges may cross onto a neighbour tile but not off the material
+    // strip edges may cross into a neighbour tile but not off the material, chords never bridge
     if (pointInFace(faces, { x: m.x + nx, y: m.y + ny }) < 0) return false;
     if (pointInFace(faces, { x: m.x - nx, y: m.y - ny }) < 0) return false;
   }
@@ -211,7 +264,10 @@ export function reachableFaces(c: Corridor, start: number): Set<number> {
     for (const m of c.mids.get(at) ?? []) {
       // refused nodes block passage, must match searchCorridor or an LED shows as wired with no copper
       if (c.refused.has(ptKey(m))) continue;
-      for (const f of c.faceOf.get(ptKey(m)) ?? []) {
+      const onto = [...(c.faceOf.get(ptKey(m)) ?? [])];
+      // plus tiles across any cut this node bridges
+      for (const b of c.bridges.get(ptKey(m)) ?? []) onto.push(...(c.faceOf.get(b.to) ?? []));
+      for (const f of onto) {
         if (seen.has(f)) continue;
         seen.add(f);
         queue.push(f);
@@ -325,6 +381,17 @@ export function buildCorridor(
   }
   const refused = new Set<string>();
   const gapKeys = new Set(gaps.map((g) => ptKey(g.point)));
+  const bridgeW = bridgeSpanFor(tapeW, tapeMm);
+
+  // faces per edge: 1 is a lip or boundary, 2 a hinge
+  const facesOn = new Map<string, number>();
+  for (const f of faces) {
+    const n = f.verts.length;
+    for (let k = 0; k < n; k++) {
+      const key = edgeKeyOf(f.verts[k]!, f.verts[(k + 1) % n]!);
+      facesOn.set(key, (facesOn.get(key) ?? 0) + 1);
+    }
+  }
 
   faces.forEach((f, fi) => {
     const list: Vec2[] = [];
@@ -354,6 +421,49 @@ export function buildCorridor(
     mids.set(fi, list);
   });
 
+  // bridges over cuts under bridgeW (5mm), a last resort at BRIDGE_TOLL_DIAGS and top band
+  const bridges = new Map<string, CorridorBridge[]>();
+  if (bridgeW > 0) {
+    const toll = BRIDGE_TOLL_DIAGS * bboxDiag(faces);
+    const lips: { face: number; a: Vec2; b: Vec2 }[] = [];
+    faces.forEach((f, fi) => {
+      const n = f.verts.length;
+      for (let k = 0; k < n; k++) {
+        if (facesOn.get(edgeKeyOf(f.verts[k]!, f.verts[(k + 1) % n]!)) !== 1) continue;
+        lips.push({ face: fi, a: f.poly[k]!, b: f.poly[(k + 1) % n]! });
+      }
+    });
+    const addNode = (fi: number, p: Vec2): string => {
+      const key = ptKey(p);
+      if (!point.has(key)) {
+        point.set(key, p);
+        mids.get(fi)!.push(p);
+      }
+      const owners = faceOf.get(key) ?? [];
+      if (!owners.includes(fi)) owners.push(fi);
+      faceOf.set(key, owners);
+      return key;
+    };
+    const link = (from: string, to: string): void => {
+      const list = bridges.get(from) ?? [];
+      if (!list.some((l) => l.to === to)) list.push({ to, price: toll, band: bandCap > 0 ? bandCap : 0 });
+      bridges.set(from, list);
+    };
+    for (let i = 0; i < lips.length; i++) {
+      for (let j = i + 1; j < lips.length; j++) {
+        const A = lips[i]!, B = lips[j]!;
+        if (A.face === B.face) continue;
+        for (const [u, v] of bridgeSpans(A, B, bridgeW, faces)) {
+          // nudge inside each tile so point-in-face doesn't land on the boundary
+          const ka = addNode(A.face, nudgeInto(u, faces[A.face]!));
+          const kb = addNode(B.face, nudgeInto(v, faces[B.face]!));
+          link(ka, kb);
+          link(kb, ka);
+        }
+      }
+    }
+  }
+
   // keep only chords that stay on the tile, concave faces have some that leave it
   const chords = new Map<number, Set<string>>();
   faces.forEach((f, fi) => {
@@ -372,7 +482,75 @@ export function buildCorridor(
   for (const key of gapKeys) {
     if (!point.has(key)) continue;
   }
-  return { mids, faceOf, point, chords, cost, band, refused };
+  return { mids, faceOf, point, chords, cost, band, refused, bridges };
+}
+
+/** Lip scan samples for finding the stretch in reach of the other lip. */
+const LIP_SAMPLES = 32;
+
+/** Bridge hop cost in pattern diagonals. Well above crease prices, below BAND_STRIDE. Not calibrated. */
+const BRIDGE_TOLL_DIAGS = 20;
+
+/** Pattern bounding-box diagonal. Copy of patternDiag to avoid an import cycle. */
+function bboxDiag(faces: FlatFace[]): number {
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const f of faces) for (const p of f.poly) {
+    if (p.x < minX) minX = p.x; if (p.x > maxX) maxX = p.x;
+    if (p.y < minY) minY = p.y; if (p.y > maxY) maxY = p.y;
+  }
+  return Number.isFinite(minX) ? Math.hypot(maxX - minX, maxY - minY) : 0;
+}
+
+/**
+ * Point pairs, one per lip, at most `bridgeW` apart with only air between. Quarter points of the
+ * reachable stretch. Drops corner-only contacts, touching points, and pairs with material between.
+ */
+function bridgeSpans(
+  A: { a: Vec2; b: Vec2 }, B: { a: Vec2; b: Vec2 }, bridgeW: number, faces: FlatFace[],
+): [Vec2, Vec2][] {
+  const L = len(sub(A.b, A.a));
+  if (L < 1e-12) return [];
+  // The first stretch of A within reach of B, as a parameter range along A.
+  let lo = -1, hi = -1;
+  for (let k = 0; k <= LIP_SAMPLES; k++) {
+    const t = k / LIP_SAMPLES;
+    const p = add(A.a, scale(sub(A.b, A.a), t));
+    const near = segPointDist(B.a, B.b, p) <= bridgeW;
+    if (near && lo < 0) lo = t;
+    if (near) hi = t;
+    else if (lo >= 0) break;
+  }
+  if (lo < 0) return [];
+  const out: [Vec2, Vec2][] = [];
+  for (const q of EDGE_CROSSINGS) {
+    const p = add(A.a, scale(sub(A.b, A.a), lo + (hi - lo) * q));
+    const foot = footOnSeg(p, B.a, B.b);
+    if (!foot) continue; // its perpendicular misses B: a corner contact or a lip that has swung past
+    const span = len(sub(foot, p));
+    if (span <= 1e-9 * L || span > bridgeW) continue;
+    const mid = scale(add(p, foot), 0.5);
+    if (pointInFace(faces, mid) >= 0) continue; // material between the lips: not a hole
+    out.push([p, foot]);
+  }
+  return out;
+}
+
+/** Foot of the perpendicular from `p` onto ab, or null if outside the segment. */
+function footOnSeg(p: Vec2, a: Vec2, b: Vec2): Vec2 | null {
+  const d = sub(b, a);
+  const l2 = d.x * d.x + d.y * d.y;
+  if (l2 < 1e-24) return null;
+  const t = ((p.x - a.x) * d.x + (p.y - a.y) * d.y) / l2;
+  if (t <= 1e-9 || t >= 1 - 1e-9) return null;
+  return add(a, scale(d, t));
+}
+
+/** Nudge `p` toward the face centroid so it's inside, off the boundary. */
+function nudgeInto(p: Vec2, f: FlatFace): Vec2 {
+  const toC = sub(f.centroid, p);
+  const d = len(toC);
+  if (d < 1e-12) return p;
+  return add(p, scale(unit(toC), d * 1e-6));
 }
 
 /** Waypoints from tile from to tile to, pads excluded. taken makes waypoints the other net used dearer. */
@@ -482,6 +660,22 @@ export function searchCorridor(
           prev.set(k, at);
           heap.push(k, pack(nextWorst, w));
         }
+      }
+    }
+    // across a bridgeable cut from this lip node, priced and banded as a cut
+    for (const b of c.bridges.get(at) ?? []) {
+      const k = b.to;
+      const m = c.point.get(k);
+      if (!m || c.refused.has(k)) continue;
+      const cuts = theirs ? crossesAny(here, m, theirs) : false;
+      if (cuts && strict) continue;
+      const w = best + cost(k, Math.sqrt(dist2(here, m))) * (cuts ? TERMINAL_TOLL : 1) + b.price;
+      const nextWorst = Math.max(worst, banded ? b.band : 0);
+      if (pack(nextWorst, w) < pack(worstOf.get(k) ?? Infinity, dist.get(k) ?? Infinity)) {
+        dist.set(k, w);
+        worstOf.set(k, nextWorst);
+        prev.set(k, at);
+        heap.push(k, pack(nextWorst, w));
       }
     }
   }
