@@ -46,9 +46,9 @@ export class AppController {
     private readonly electronicsPlanning: ElectronicsPlanningAdapter = defaultElectronicsPlanning,
   ) {
     // 3D Sim folds what the viewer shows, else the loaded model
-    this.sim.setProvider(() => {
+    this.sim.setProvider((requestedMaterial) => {
       const { model, viewerShown, simMaterial } = this.store.getState();
-      return resolveSimScene(model, viewerShown, simMaterial);
+      return resolveSimScene(model, viewerShown, requestedMaterial ?? simMaterial);
     });
     // sim Vinyl/3D-printed tabs set the material, the provider rebuilds on the next loadWorld()
     this.sim.onMaterialChange((material) => this.store.update({ simMaterial: material }));

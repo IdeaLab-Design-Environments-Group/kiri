@@ -26,6 +26,8 @@ const FREE_PER_STEP_EASE = 0.014;
 const GUIDE_RELEASE_PER_FRAME = 1 / 60;
 /** |targetFold − foldPercent| below this counts as "at the target fold". */
 export const FOLD_REACHED_EPS = 1e-3;
+/** Max time a warmToTarget burst may block the main thread, in ms. */
+export const WARM_BUDGET_MS = 120;
 
 /** Drives one fold scene's solver over time. Owns `foldPercent`; the view owns everything visual. */
 export class FoldRunner {
@@ -156,9 +158,13 @@ export class FoldRunner {
     return worst;
   }
 
-  /** Run frames to the target without drawing, via frame(), for a modal opened mid-fold. */
-  warmToTarget(maxFrames = 2000): void {
+  /** Run frames to the target without drawing, time-boxed, the animation loop does the rest. */
+  warmToTarget(maxFrames = 2000, budgetMs = WARM_BUDGET_MS): void {
     if (!this.toGoal || this.target < FOLD_REACHED_EPS) return; // a free fold has to be watched
-    for (let i = 0; i < maxFrames && !this.settled(); i++) this.frame();
+    const until = Date.now() + Math.max(0, budgetMs);
+    for (let i = 0; i < maxFrames && !this.settled(); i++) {
+      this.frame();
+      if (Date.now() >= until) break;
+    }
   }
 }

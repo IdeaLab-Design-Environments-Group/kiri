@@ -5,6 +5,8 @@ export const TILE_INSET_FRAC = 0.16;
 /** Range of the sim's Gap slider, same fraction as TILE_INSET_FRAC. Stops tiles vanishing or fusing. */
 export const MIN_TILE_GAP = 0.02;
 export const MAX_TILE_GAP = 0.45;
+/** Printed tile thickness as a fraction of the flat bbox diagonal. Shared by render and closure limit. */
+export const TILE_THICK_FRAC = 0.018;
 /** Subdivision cap = detail level + DETAIL_OFFSET, so the 0–4 slider spans caps 1–5 */
 export const DETAIL_OFFSET = 1;
 /** Default detail level, a cap of DETAIL_OFFSET with the offset */

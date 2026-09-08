@@ -1,8 +1,8 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import type { FoldDrive, FoldNet, FoldScene, FoldSolver, SimMaterial } from "../sim/index.js";
-import { FoldRunner, FOLD_REACHED_EPS, meanTensileStrain } from "../sim/index.js";
-import { DEFAULT_MAX_SUBDIV, MAX_TILE_GAP, MIN_TILE_GAP, TILE_INSET_FRAC } from "../model/tile-subdiv.js";
+import { applyPrintedClosure, FoldRunner, FOLD_REACHED_EPS, meanTensileStrain } from "../sim/index.js";
+import { DEFAULT_MAX_SUBDIV, MAX_TILE_GAP, MIN_TILE_GAP, TILE_INSET_FRAC, TILE_THICK_FRAC } from "../model/tile-subdiv.js";
 import type { AnchoredMesh } from "../model/trace-anchor.js";
 import { GND_COLOUR, PWR_COLOUR } from "../model/net-palette.js";
 import { SVGPCB_COLOURS } from "../model/part-render.js";
@@ -21,9 +21,7 @@ const COLOR_CUT = 0x000000;
 const COLOR_TILE = 0xdfe3e8;
 const COLOR_CLOTH = 0x5a5048;
 const COLOR_HINGE = 0xb08d57;
-/** Printed tile thickness as a fraction of bbox diagonal, visual only */
-const TILE_THICK_FRAC = 0.018;
-// `TILE_INSET_FRAC` (tile shrink toward centroid) is shared with the STL export via `tile-subdiv.ts`.
+// tile inset and thickness live in tile-subdiv.ts, shared with STL export and the closure limit
 
 /** Freeze after this many consecutive frames whose max node motion is below the settle threshold. */
 const SETTLE_FRAMES = 10;
@@ -463,8 +461,8 @@ export class SimCanvas implements SimView {
   /** Printed tile layer: one prism per face, inset at cut edges, rebuilt from folded positions */
   private buildPrintedTiles(net: FoldNet): void {
     if (!this.fold) return;
-    const pos = this.fold.model.position;
-    // visual thickness from model size, physics is ratio-based
+    // thickness from the flat pattern, as applyPrintedClosure uses, so a mid-fold rebuild keeps it
+    const pos = this.fold.model.rest;
     let minX = Infinity, minY = Infinity, minZ = Infinity, maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
     for (let i = 0; i < pos.length; i += 3) {
       minX = Math.min(minX, pos[i]); maxX = Math.max(maxX, pos[i]);
@@ -474,6 +472,8 @@ export class SimCanvas implements SimView {
     const diag = Math.hypot(maxX - minX, maxY - minY, maxZ - minZ) || 1;
     // tiles extrude to the +normal side, the cloth mesh stays on the hinge plane
     this.tileT = diag * TILE_THICK_FRAC;
+    // re-derive the closure limit for these tiles, so a wider Gap lets the model fold further
+    applyPrintedClosure(this.fold.model, { gapFrac: this.tileInset, thickFrac: TILE_THICK_FRAC });
 
     if (this.thickMesh) { // drop the old tile mesh before rebuilding this layer
       this.group.remove(this.thickMesh);

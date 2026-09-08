@@ -114,6 +114,8 @@ export interface BarHingeModel {
     assignment: EdgeAssignment[];
     /** Printed mode: per-crease max |fold angle|, θ_max = 2·atan(g/t). Undefined = vinyl. */
     thetaMax?: Float32Array;
+    /** Printed mode: unclipped fold angles, so re-deriving the gap limit doesn't ratchet targets down. */
+    designTheta?: Float32Array;
     /** Seam hinges only: far-lip node taped to n3/n4, or −1. Their gap gates the hinge moment. */
     seamPeer3?: Int32Array;
     seamPeer4?: Int32Array;

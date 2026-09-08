@@ -3,6 +3,7 @@
  * Forward fold scales every crease target by foldPercent, cuts open via splitCuts.
  */
 import type { FoldFile } from "../model/fold-file.js";
+import { TILE_INSET_FRAC, TILE_THICK_FRAC } from "../model/tile-subdiv.js";
 import { type CreaseParams, processFold, type WorkFold } from "./fold-ops.js";
 import { type BarHingeModel, DEFAULT_PARAMS, type SolverParams, TILE_COLLIDE_SIGN } from "./model.js";
 import type { EdgeAssignment, FoldNet, FoldNetEdge } from "./foldnet.js";
@@ -49,19 +50,18 @@ export const PRINTED_PARAMS: SolverParams = {
   rigidFacets: true,
 };
 
-/** Fabrication geometry for the printed thickness limit (mm). */
-export interface PrintedParams {
-  /** Tile thickness (printed wall, mm). */
-  thicknessMm: number;
-  /** Bare-fabric hinge gap between tiles at a fold line (mm). */
-  gapMm: number;
+/** Printed tile geometry as fractions of the flat pattern, matching the render and STL export */
+export interface PrintedTiles {
+  /** Tile shrink toward its centroid: the Gap slider, `TILE_INSET_FRAC` by default. */
+  gapFrac: number;
+  /** Tile height as a fraction of the flat pattern's bounding-box diagonal. */
+  thickFrac: number;
 }
-export const DEFAULT_PRINTED: PrintedParams = { thicknessMm: 1.2, gapMm: 1.0 };
+export const DEFAULT_PRINTED_TILES: PrintedTiles = { gapFrac: TILE_INSET_FRAC, thickFrac: TILE_THICK_FRAC };
 
-/** Tile-side fold limit θ_max = 2·atan(g/t) before tiles collide, the fabric side is unlimited */
-export function printedThetaMax(p: PrintedParams): number {
-  const t = Math.max(p.thicknessMm, 1e-6);
-  return 2 * Math.atan(p.gapMm / t);
+/** Tile-side fold limit θ_max = 2·atan(g/t), any units as long as g and t agree */
+export function printedThetaMax(gap: number, thickness: number): number {
+  return 2 * Math.atan(Math.max(gap, 0) / Math.max(thickness, 1e-9));
 }
 
 /** True when a fold file has the vertices/faces/edges needed to simulate. */
@@ -742,8 +742,8 @@ export interface BuildSceneOptions {
   printed?: boolean;
   /** Hard-pin declared goal vertices, only for the verify.ts transport audit */
   pinDeclaredGoal?: boolean;
-  /** Printed thickness/gap (mm); defaults to the file's meta or DEFAULT_PRINTED. */
-  printedParams?: PrintedParams;
+  /** Printed tile geometry (fractions of the pattern); defaults to `DEFAULT_PRINTED_TILES`. */
+  printedTiles?: PrintedTiles;
 }
 
 export function buildSceneFromFold(
@@ -780,32 +780,59 @@ export function buildSceneFromFold(
 
   // Printed: cap creases at θ_max and clamp targets. Guided files fold live, so the barrier
   // acts throughout the fold.
-  if (opts.printed) {
-    const pp = opts.printedParams ?? printedParamsFromMeta(fold) ?? DEFAULT_PRINTED;
-    applyPrintedClosure(model, pp);
-  }
+  if (opts.printed) applyPrintedClosure(model, opts.printedTiles);
 
   const net = netFromModel(processed, model, cutPairs);
   const solver = new FoldSolver(model);
   return { net, model, solver, material: opts.printed ? "printed" : "vinyl" };
 }
 
-/** Printed thickness from the file's architecture meta, if any (gap stays default) */
-function printedParamsFromMeta(fold: FoldFile): PrintedParams | null {
-  const arch = (fold as Record<string, unknown>)["fkld:meta_architecture"] as
-    | { materialThickness?: number }
-    | undefined;
-  const t = arch?.materialThickness;
-  return typeof t === "number" && t > 0 ? { thicknessMm: t, gapMm: DEFAULT_PRINTED.gapMm } : null;
+/**
+ * θ_max = 2·atan(g/t) per crease, with t = thickFrac·bbox diagonal and g = gapFrac·(r₁ + r₂) inradii.
+ * M/V get the limit, F gets 0 (one fused tile), seams stay unlimited. Tile side only.
+ */
+export function applyPrintedClosure(model: BarHingeModel, tiles: PrintedTiles = DEFAULT_PRINTED_TILES): void {
+  const c = model.creases;
+  const rest = model.rest;
+  const lo = [Infinity, Infinity, Infinity];
+  const hi = [-Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < rest.length; i += 3) {
+    for (let d = 0; d < 3; d++) {
+      if (rest[i + d] < lo[d]) lo[d] = rest[i + d];
+      if (rest[i + d] > hi[d]) hi[d] = rest[i + d];
+    }
+  }
+  const diag = Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) || 1;
+  const t = Math.max(tiles.thickFrac * diag, 1e-9);
+  const gapFrac = Math.max(tiles.gapFrac, 0);
+
+  // Keep the design angles so a Gap change re-clips from them. Re-check size each call since
+  // buildSeamCreases grows the arrays.
+  if (c.designTheta?.length !== c.count) c.designTheta = Float32Array.from(c.targetTheta);
+  if (c.thetaMax?.length !== c.count) c.thetaMax = new Float32Array(c.count);
+  const design = c.designTheta;
+  const thetaMax = c.thetaMax;
+  const seam = c.seamPeer3;
+  for (let i = 0; i < c.count; i++) {
+    const a = c.assignment[i];
+    if (seam && seam[i] >= 0) thetaMax[i] = Math.PI; // taped joint, no tile limit
+    else if (a === "F") thetaMax[i] = 0; // one fused tile: no gap, nothing to fold about
+    else {
+      const g = gapFrac * (inradius(rest, c.n3[i], c.n4[i], c.n1[i]) + inradius(rest, c.n3[i], c.n4[i], c.n2[i]));
+      thetaMax[i] = printedThetaMax(g, t);
+    }
+    c.targetTheta[i] = TILE_COLLIDE_SIGN * design[i] > thetaMax[i] ? TILE_COLLIDE_SIGN * thetaMax[i] : design[i];
+  }
 }
 
-/** Set per-crease θ_max and clamp targets on the tile side only (same side as forces.ts barrier) */
-function applyPrintedClosure(model: BarHingeModel, pp: PrintedParams): void {
-  const thetaMax = printedThetaMax(pp);
-  const c = model.creases;
-  c.thetaMax = new Float32Array(c.count);
-  for (let i = 0; i < c.count; i++) {
-    c.thetaMax[i] = thetaMax;
-    if (TILE_COLLIDE_SIGN * c.targetTheta[i] > thetaMax) c.targetTheta[i] = TILE_COLLIDE_SIGN * thetaMax;
-  }
+/** Inradius 2·area/perimeter of triangle a,b,c, the tile's pinch depth per unit Gap */
+function inradius(p: Float32Array, a: number, b: number, c: number): number {
+  const ux = p[3 * b] - p[3 * a], uy = p[3 * b + 1] - p[3 * a + 1], uz = p[3 * b + 2] - p[3 * a + 2];
+  const vx = p[3 * c] - p[3 * a], vy = p[3 * c + 1] - p[3 * a + 1], vz = p[3 * c + 2] - p[3 * a + 2];
+  const twiceArea = Math.hypot(uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx);
+  const peri =
+    Math.hypot(ux, uy, uz) +
+    Math.hypot(vx, vy, vz) +
+    Math.hypot(vx - ux, vy - uy, vz - uz);
+  return peri > 0 ? twiceArea / peri : 0;
 }

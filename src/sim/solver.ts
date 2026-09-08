@@ -64,6 +64,15 @@ export class FoldSolver {
 
   /** Enable penalty self-collision and refresh dt, since contact stiffness affects stability */
   enableCollision(params: CollisionParams = DEFAULT_COLLISION): void {
+    const active = this.model.collide?.params;
+    // collision neighbourhood is costly to rebuild on large meshes, so only when the policy changes
+    if (
+      active &&
+      active.thickness === params.thickness &&
+      active.k === params.k &&
+      active.damp === params.damp &&
+      active.maxForce === params.maxForce
+    ) return;
     this.model.collide = buildCollisionState(this.model, params);
     this.dt = computeDt(this.model);
   }
