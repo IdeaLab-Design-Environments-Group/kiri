@@ -208,20 +208,20 @@
     .swatch { display: inline-block; width: 18px; height: 2px; vertical-align: middle; margin-right: 4px; }
     .swatch.dashed { background: repeating-linear-gradient(90deg, currentColor 0, currentColor 2px, transparent 2px, transparent 4px); }
     .legend-item { display: flex; align-items: center; padding: 1px 0; font-size: 10px; }
-    /* non-scaling strokes keep widths and dashes in CSS px */
-    svg polygon, svg line, svg circle, svg path { vector-effect: non-scaling-stroke; }
+    /* non-scaling strokes keep widths in CSS px, labelSize sets font size in user units */
+    svg polygon, svg line, svg circle, svg path, svg text { vector-effect: non-scaling-stroke; }
     /* opaque silhouette under the faces, so darts read as slits in solid paper */
     svg .body-fill { stroke: none; fill: var(--body); fill-opacity: 1; }
     svg .face { stroke: none; fill-opacity: 0.45; }
     svg .face.top { fill: var(--face-top); }
     svg .face.bot { fill: var(--face-bot); }
     svg .face-text {
-      fill: var(--muted); font-size: 9px; text-anchor: middle;
+      fill: var(--muted); text-anchor: middle;
       font-family: ui-monospace, monospace;
       paint-order: stroke; stroke: white; stroke-width: 2;
     }
     svg .vert-text {
-      fill: var(--ink); font-size: 9px; text-anchor: middle;
+      fill: var(--ink); text-anchor: middle;
       font-family: ui-monospace, monospace;
       paint-order: stroke; stroke: white; stroke-width: 2;
     }
@@ -423,12 +423,22 @@
   }
 
   // ---- rendering ------------------------------------------------------------
+  /** Font size in viewBox user units for a LABEL_PX label, since the 2x2 viewBox reads px as units */
+  const LABEL_PX = 9;
+  function labelSize(svg) {
+    const box = svg.getBoundingClientRect ? svg.getBoundingClientRect() : null;
+    const side = box ? Math.min(box.width, box.height) : 0;
+    return LABEL_PX * 2 / Math.max(side, 1);   // an unrendered canvas still gets a sane number
+  }
+
   function render() {
     if (!currentFile) return;
     const svg = document.getElementById('canvas');
     svg.innerHTML = '';
     svg.setAttribute('viewBox', '-1 -1 2 2');
     svg.setAttribute('preserveAspectRatio', 'xMidYMid meet');
+
+    const label = labelSize(svg);   // user units per label, for every text below
 
     const model = buildModel(currentFile);
     if (!model.vs.length) {
@@ -469,6 +479,7 @@
         const t = document.createElementNS(NS, 'text');
         t.setAttribute('x', f.p[0]); t.setAttribute('y', f.p[1]);
         t.setAttribute('class', 'face-text');
+        t.setAttribute('font-size', label);
         t.textContent = `f${f.i}`;
         svg.appendChild(t);
       }
@@ -510,7 +521,8 @@
         const t = document.createElementNS(NS, 'text');
         t.setAttribute('x', m[0]); t.setAttribute('y', m[1]);
         t.setAttribute('class', 'vert-text');
-        t.setAttribute('dy', -0.005);
+        t.setAttribute('font-size', label);
+        t.setAttribute('dy', -label * 0.6);   // clear of the edge it annotates
         t.textContent = `θ=${theta.toFixed(2)}`;
         svg.appendChild(t);
       }
@@ -534,8 +546,9 @@
         svg.appendChild(c);
 
         const tx = document.createElementNS(NS, 'text');
-        tx.setAttribute('x', v.p[0]); tx.setAttribute('y', v.p[1] + 0.005);
+        tx.setAttribute('x', v.p[0]); tx.setAttribute('y', v.p[1] + label * 0.35);
         tx.setAttribute('class', 'vert-text');
+        tx.setAttribute('font-size', label);
         tx.textContent = `${v.i}`;
         svg.appendChild(tx);
       }
