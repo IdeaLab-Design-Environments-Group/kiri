@@ -1,14 +1,18 @@
 /** Pure commands for editing a Circuit, so the page keeps gestures and the model keeps the rules. */
-import type {
-  Circuit,
-  Led,
-  Net,
-  PartFlip,
-  PlacedPart,
-  Resistor,
-  Switch,
-  Terminal,
+import {
+  BATTERY_GND_PAD,
+  BATTERY_PART,
+  BATTERY_PWR_PAD,
+  type Circuit,
+  type Led,
+  type Net,
+  type PartFlip,
+  type PlacedPart,
+  type Resistor,
+  type Switch,
+  type Terminal,
 } from "./electronics.js";
+import { GND_NET_ID, PWR_NET_ID } from "./net-palette.js";
 import type { ManualWire } from "./manual-wire.js";
 
 export interface CircuitCommand {
@@ -47,12 +51,28 @@ export function appendLegacyPart(kind: Exclude<PartListKind, "part">, point: Res
   return { apply: (c) => ({ ...c, [field]: [...legacyItems(c, kind), point] }) };
 }
 
+/**
+ * Toggle the battery on this face. Its terminals go on PWR and GND, since + is PWR and − is GND.
+ * Only seeded when the circuit declares both nets, a terminal on a missing net is a fault.
+ */
 export function toggleBattery(face: number): CircuitCommand {
   return {
-    apply: (c) => ({
-      ...c,
-      battery: c.battery?.face === face ? null : { face },
-    }),
+    apply: (c) => {
+      const off = c.battery?.face === face;
+      const others = (c.terminals ?? []).filter((t) => t.part !== BATTERY_PART);
+      const declared = new Set((c.nets ?? []).map((n) => n.id));
+      const seeded = declared.has(PWR_NET_ID) && declared.has(GND_NET_ID)
+        ? [
+          { part: BATTERY_PART, pad: BATTERY_PWR_PAD, net: PWR_NET_ID },
+          { part: BATTERY_PART, pad: BATTERY_GND_PAD, net: GND_NET_ID },
+        ]
+        : [];
+      return {
+        ...c,
+        battery: off ? null : { face },
+        terminals: off ? others : [...others, ...seeded],
+      };
+    },
   };
 }
 

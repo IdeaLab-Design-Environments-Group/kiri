@@ -30,9 +30,16 @@ export interface Net {
   color?: string;
 }
 
+/** Terminal.part for battery terminals. Negative so it never collides with a parts index. */
+export const BATTERY_PART = -1;
+
+/** The battery's two terminals, named as they are drawn on the sheet. */
+export const BATTERY_PWR_PAD = "+";
+export const BATTERY_GND_PAD = "−";
+
 /** One pad of one part and its net. Pads are named so footprint regeneration can't repoint them. */
 export interface Terminal {
-  /** Index into Circuit.parts */
+  /** Index into Circuit.parts, or BATTERY_PART for a battery terminal */
   part: number;
   /** The pad's own name in its footprint. */
   pad: string;

@@ -2,7 +2,15 @@
  * Netlist resolution: which flat-pattern points each declared net must join, plus every malformed entry.
  * Part x/y are pattern units, footprint pads are mm, converted via TAPE_MM and the tape width.
  */
-import type { Circuit, PlacedPart, Terminal, Vec2 } from "./electronics.js";
+import {
+  BATTERY_GND_PAD,
+  BATTERY_PART,
+  BATTERY_PWR_PAD,
+  type Circuit,
+  type PlacedPart,
+  type Terminal,
+  type Vec2,
+} from "./electronics.js";
 import {
   isTerminal, nearestTerminalMm, padAt, terminals, type Footprint,
 } from "./footprint.js";
@@ -113,6 +121,8 @@ export function resolveNetlist(
   tapeMm: number,
   /** Nets the bus already laid rails for, by Trace2D.net */
   railNets: ReadonlySet<string> = new Set(),
+  /** Battery terminals from batteryTerminals. Absent means no battery, and a terminal naming one is a fault. */
+  batteryPads?: { pwr: Vec2; gnd: Vec2 },
 ): Netlist {
   const faults: NetlistFault[] = [];
   const parts = circuit.parts ?? [];
@@ -135,9 +145,49 @@ export function resolveNetlist(
   for (const n of circuit.nets ?? []) points.set(n.id, []);
 
   const seen = new Set<string>();
+  /** Nets the battery is on. The bus reaches these at the battery. */
+  const batteryNets = new Set<string>();
   for (const t of circuit.terminals ?? []) {
     if (!byId.has(t.net)) {
       faults.push({ kind: "no-such-net", why: `no net "${t.net}"`, net: t.net, part: t.part, pad: t.pad });
+      continue;
+    }
+    // battery has no footprint, its terminals are the drawn squares in batteryPads.
+    // skip only if the bus already lays a rail for that net, else route to it like any terminal
+    if (t.part === BATTERY_PART) {
+      if (railNets.has(t.net)) {
+        batteryNets.add(t.net);
+        continue;
+      }
+      const at = batteryPads && (t.pad === BATTERY_PWR_PAD
+        ? batteryPads.pwr
+        : t.pad === BATTERY_GND_PAD ? batteryPads.gnd : undefined);
+      if (!at) {
+        faults.push({
+          kind: "no-such-part",
+          why: batteryPads
+            ? `the battery has no terminal "${t.pad}"`
+            : `a terminal is on the battery, and there is no battery on this side`,
+          part: t.part,
+          pad: t.pad,
+          net: t.net,
+        });
+        continue;
+      }
+      const batKey = `${t.part}:${t.pad}`;
+      if (seen.has(batKey)) {
+        faults.push({
+          kind: "duplicate-terminal",
+          why: `the battery's "${t.pad}" is on more than one net`,
+          part: t.part,
+          pad: t.pad,
+          net: t.net,
+        });
+        continue;
+      }
+      seen.add(batKey);
+      // full tape width, the terminal square is wider than a tape
+      points.get(t.net)!.push({ part: t.part, pad: t.pad, at, padWidth: tapeW });
       continue;
     }
     const part = parts[t.part];
@@ -211,7 +261,8 @@ export function resolveNetlist(
   const nets: ResolvedNet[] = [];
   for (const n of circuit.nets ?? []) {
     const pts = points.get(n.id)!;
-    if (pts.length < 2 && !(pts.length === 1 && railNets.has(n.id))) {
+    // a battery net is never short of terminals, the bus rail connects it
+    if (pts.length < 2 && !(pts.length === 1 && railNets.has(n.id)) && !batteryNets.has(n.id)) {
       faults.push({
         kind: "single-terminal-net",
         why:

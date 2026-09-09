@@ -292,9 +292,19 @@ const edgeKeyOf = (a: number, b: number): string => (a < b ? `${a}_${b}` : `${b}
 function creaseRefused(g: GapEdge, tapeW: number, tapeMm: number, sheet: SheetSpec): boolean {
   if (sheet.strainLimit == null) return false;
   if (g.dihedral == null) return false;
-  const mmPerUnit = tapeW > 0 ? tapeMm / tapeW : 0;
-  const hingeMm = Math.hypot(g.legB.x - g.legA.x, g.legB.y - g.legA.y) * mmPerUnit;
+  const hingeMm = measuredHingeMm(g, tapeW, tapeMm);
+  if (hingeMm == null) return false; // no bending member stated: no strain to be over the limit
   return overStrainLimit(hingeMm, g.dihedral, sheet);
+}
+
+/**
+ * Bend zone width in mm for this crossing, or null if unknown. Measured on printed builds from the
+ * cut gap. Vinyl is scored, so no width, and it falls back to mountain full price, else free.
+ */
+function measuredHingeMm(g: GapEdge, tapeW: number, tapeMm: number): number | null {
+  const mmPerUnit = tapeW > 0 ? tapeMm / tapeW : 0;
+  const w = Math.hypot(g.legB.x - g.legA.x, g.legB.y - g.legA.y) * mmPerUnit;
+  return w > 0 ? w : null;
 }
 
 function creaseBand(
@@ -306,10 +316,10 @@ function creaseBand(
 ): number {
   // a cut is severed material, always the top band
   if (g.assignment === "C") return cap;
-  if (g.dihedral == null) return g.assignment === "M" ? cap : 0;
-  const mmPerUnit = tapeW > 0 ? tapeMm / tapeW : 0;
-  const hingeMm = Math.hypot(g.legB.x - g.legA.x, g.legB.y - g.legA.y) * mmPerUnit;
-  return strainBand(hingeMm, g.dihedral, sheet, undefined, cap);
+  const hingeMm = g.dihedral == null ? null : measuredHingeMm(g, tapeW, tapeMm);
+  // no fold angle or no measured hinge: fall back to the M/V classification
+  if (hingeMm == null) return g.assignment === "M" ? cap : 0;
+  return strainBand(hingeMm, g.dihedral!, sheet, undefined, cap);
 }
 
 /** Largest tensile strain on any crease in the pattern, for traceformCreaseFraction. */
@@ -317,15 +327,12 @@ function patternEpsMax(gaps: GapEdge[], tapeW: number, tapeMm: number, sheet: Sh
   let max = 0;
   for (const g of gaps) {
     if (g.dihedral == null) continue;
-    const eps = foldStrain(hingeMmOf(g, tapeW, tapeMm), g.dihedral, sheet);
+    const hingeMm = measuredHingeMm(g, tapeW, tapeMm);
+    if (hingeMm == null) continue; // nothing measurable to grade against -- see `measuredHingeMm`
+    const eps = foldStrain(hingeMm, g.dihedral, sheet);
     if (eps > max) max = eps;
   }
   return max;
-}
-
-function hingeMmOf(g: GapEdge, tapeW: number, tapeMm: number): number {
-  const mmPerUnit = tapeW > 0 ? tapeMm / tapeW : 0;
-  return Math.hypot(g.legB.x - g.legA.x, g.legB.y - g.legA.y) * mmPerUnit;
 }
 
 /** With `epsMax > 0` grade creases against the worst one, else clip at fatigue. Closure is full price. */
@@ -333,12 +340,12 @@ function creaseFraction(
   g: GapEdge, tapeW: number, tapeMm: number, sheet: SheetSpec, epsMax = 0,
 ): number {
   if (g.assignment === "C") return 1;
-  if (g.dihedral == null) return g.assignment === "M" ? 1 : 0;
-  const hingeMm = hingeMmOf(g, tapeW, tapeMm);
+  const hingeMm = g.dihedral == null ? null : measuredHingeMm(g, tapeW, tapeMm);
+  if (hingeMm == null) return g.assignment === "M" ? 1 : 0;
   if (epsMax > 0) {
-    return traceformCreaseFraction(hingeMm, g.dihedral, epsMax, sheet);
+    return traceformCreaseFraction(hingeMm, g.dihedral!, epsMax, sheet);
   }
-  return creaseCostFraction(hingeMm, g.dihedral, sheet);
+  return creaseCostFraction(hingeMm, g.dihedral!, sheet);
 }
 
 /** Travel network over edge midpoints, with chords across each face so a second net has other routes. */

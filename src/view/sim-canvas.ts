@@ -1,8 +1,8 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
-import type { FoldDrive, FoldNet, FoldScene, FoldSolver, SimMaterial } from "../sim/index.js";
+import type { BarHingeModel, FoldDrive, FoldNet, FoldScene, FoldSolver, SimMaterial } from "../sim/index.js";
 import { applyPrintedClosure, FoldRunner, FOLD_REACHED_EPS, meanTensileStrain } from "../sim/index.js";
-import { DEFAULT_MAX_SUBDIV, MAX_TILE_GAP, MIN_TILE_GAP, TILE_INSET_FRAC, TILE_THICK_FRAC } from "../model/tile-subdiv.js";
+import { DEFAULT_MAX_SUBDIV, MAX_TILE_GAP, MIN_TILE_GAP, planSubTiles, TILE_INSET_FRAC, TILE_THICK_FRAC } from "../model/tile-subdiv.js";
 import type { AnchoredMesh } from "../model/trace-anchor.js";
 import { GND_COLOUR, PWR_COLOUR } from "../model/net-palette.js";
 import { SVGPCB_COLOURS } from "../model/part-render.js";
@@ -85,8 +85,11 @@ export class SimCanvas implements SimView {
   private thickPos: Float32Array | null = null;
   private thickAttr: THREE.BufferAttribute | null = null;
   private thickMesh: THREE.Mesh | null = null;
+  /** Per printed tile, its parent face's three vertex indices. A face may hold several tiles */
   private tileFaces: number[] | null = null;
-  private tileDetail = DEFAULT_MAX_SUBDIV; // max adaptive subdivision, shared with the STL export
+  /** Per printed tile, its three corners in the parent face's barycentric coords (9 floats each). */
+  private tileBary: Float32Array | null = null;
+  private tileDetail = DEFAULT_MAX_SUBDIV; // Detail level: how far a hard-folding face is split up
   private tileInset = TILE_INSET_FRAC; // tile shrink toward centroid (Gap slider), shared with export
   private tileT = 0; // one-sided extrude thickness (model units)
   private tileSign: Float32Array | null = null; // per-face ±1: extrude side, made consistent across mixed winding
@@ -472,9 +475,6 @@ export class SimCanvas implements SimView {
     const diag = Math.hypot(maxX - minX, maxY - minY, maxZ - minZ) || 1;
     // tiles extrude to the +normal side, the cloth mesh stays on the hinge plane
     this.tileT = diag * TILE_THICK_FRAC;
-    // re-derive the closure limit for these tiles, so a wider Gap lets the model fold further
-    applyPrintedClosure(this.fold.model, { gapFrac: this.tileInset, thickFrac: TILE_THICK_FRAC });
-
     if (this.thickMesh) { // drop the old tile mesh before rebuilding this layer
       this.group.remove(this.thickMesh);
       this.thickGeo?.dispose();
@@ -482,9 +482,8 @@ export class SimCanvas implements SimView {
       this.thickMesh = null;
     }
 
-    this.tileFaces = net.faces.flat();
-    const ff = this.tileFaces;
-    const nTris = ff.length / 3;
+    const ff = net.faces.flat();
+    const nFaces = ff.length / 3;
     const r = this.fold.model.rest;
     // extrude every tile to one side of the mean normal so mixed winding can't flip some
     const edgeFaces = new Map<string, number>();
@@ -505,24 +504,42 @@ export class SimCanvas implements SimView {
       // pinching a lone rim would scallop the outline the SVG export cuts straight
       return (edgeFaces.get(key) ?? 0) >= 2; // interior fold (M/V) or a true slit → hinge between tiles
     };
-    this.tileSign = new Float32Array(nTris);
-    this.tileEdgePinch = [];
+    // one extrude side per face against the mean normal, sub-tiles inherit their parent's
     let mx = 0, my = 0, mz = 0;
     const nrm: number[][] = [];
+    const facePinch: boolean[][] = [];
     for (let f = 0; f < ff.length; f += 3) {
       const ia = ff[f], ib = ff[f + 1], ic = ff[f + 2], a = ia * 3, b = ib * 3, c = ic * 3;
       const nx = (r[b + 1] - r[a + 1]) * (r[c + 2] - r[a + 2]) - (r[b + 2] - r[a + 2]) * (r[c + 1] - r[a + 1]);
       const ny = (r[b + 2] - r[a + 2]) * (r[c] - r[a]) - (r[b] - r[a]) * (r[c + 2] - r[a + 2]);
       const nz = (r[b] - r[a]) * (r[c + 1] - r[a + 1]) - (r[b + 1] - r[a + 1]) * (r[c] - r[a]);
       nrm.push([nx, ny, nz]); mx += nx; my += ny; mz += nz;
-      this.tileEdgePinch.push([isPinch(ia, ib), isPinch(ib, ic), isPinch(ic, ia)]); // edges AB, BC, CA
+      facePinch.push([isPinch(ia, ib), isPinch(ib, ic), isPinch(ic, ia)]); // edges AB, BC, CA
     }
+    const faceSign = new Float32Array(nFaces);
     for (let i = 0; i < nrm.length; i++) {
-      this.tileSign[i] = nrm[i][0] * mx + nrm[i][1] * my + nrm[i][2] * mz >= 0 ? 1 : -1;
+      faceSign[i] = nrm[i][0] * mx + nrm[i][1] * my + nrm[i][2] * mz >= 0 ? 1 : -1;
     }
 
+    // Detail slider: at 0 each face is one tile, higher splits hard-folding faces via planSubTiles
+    // the split is coplanar and adds no crease to the solver
+    const { depths, tiles } = planSubTiles(faceFoldScores(this.fold.model, nFaces), facePinch, this.tileDetail);
+    // closure limit depends on the split and Gap: finer tiles have narrower gaps and close sooner
+    applyPrintedClosure(this.fold.model, { gapFrac: this.tileInset, thickFrac: TILE_THICK_FRAC, subdivDepths: depths });
+    this.tileFaces = [];
+    this.tileBary = new Float32Array(tiles.length * 9);
+    this.tileEdgePinch = [];
+    this.tileSign = new Float32Array(tiles.length);
+    tiles.forEach((tile, i) => {
+      const f = tile.face * 3;
+      this.tileFaces!.push(ff[f], ff[f + 1], ff[f + 2]);
+      for (let k = 0; k < 3; k++) this.tileBary!.set(tile.bary[k], i * 9 + k * 3);
+      this.tileEdgePinch!.push(tile.pinch);
+      this.tileSign![i] = faceSign[tile.face];
+    });
+
     // Each tile is a 6-gon prism (3 corners + 3 edge midpoints): top fan (6 tris) + 6 side quads (12).
-    this.thickPos = new Float32Array(nTris * 18 * 3 * 3);
+    this.thickPos = new Float32Array(tiles.length * 18 * 3 * 3);
     this.thickGeo = new THREE.BufferGeometry();
     this.thickAttr = new THREE.BufferAttribute(this.thickPos, 3);
     this.thickAttr.setUsage(THREE.DynamicDrawUsage);
@@ -539,12 +556,12 @@ export class SimCanvas implements SimView {
     this.updatePrintedTiles();
   }
 
-  /** Set the fold-adaptive detail cap (shared with the export) and rebuild the printed tiles. */
-  setTileDetail(cap: number): void {
-    const v = Math.max(0, Math.floor(cap));
+  /** Set the fold-adaptive detail level (shared with the export) and rebuild the printed tiles. */
+  setTileDetail(level: number): void {
+    const v = Math.max(0, Math.floor(level));
     if (v === this.tileDetail) return;
     this.tileDetail = v;
-    if (this.material === "printed" && this.net) this.buildPrintedTiles(this.net);
+    this.rebuildTiles();
   }
 
   /** Set the inter-tile gap (shrink-toward-centroid fraction, shared with the export) and rebuild. */
@@ -552,22 +569,40 @@ export class SimCanvas implements SimView {
     const v = Math.min(MAX_TILE_GAP, Math.max(MIN_TILE_GAP, frac));
     if (v === this.tileInset) return;
     this.tileInset = v;
-    if (this.material === "printed" && this.net) this.buildPrintedTiles(this.net);
+    this.rebuildTiles();
+  }
+
+  /** Re-lay printed tiles after a Detail or Gap change and wake the fold to settle on the new limit */
+  private rebuildTiles(): void {
+    if (this.material !== "printed" || !this.net) return;
+    this.buildPrintedTiles(this.net);
+    this.frozen = false;
+    this.settledFrames = 0;
+    this.framesAtTarget = 0;
+    this.prevPos = this.fold?.model.position.slice() ?? null;
   }
 
   /** Refill the printed tile buffer: each tri a 6-gon prism, midpoints pinched, corners full */
   private updatePrintedTiles(): void {
-    const faces = this.tileFaces, pinchFlags = this.tileEdgePinch, out = this.thickPos;
-    if (!faces || !pinchFlags || !out || !this.fold) return;
+    const faces = this.tileFaces, bary = this.tileBary, pinchFlags = this.tileEdgePinch, out = this.thickPos;
+    if (!faces || !bary || !pinchFlags || !out || !this.fold) return;
     const p = this.fold.model.position;
     const t = this.tileT, inset = this.tileInset, sign = this.tileSign;
     type V = [number, number, number];
     let o = 0;
     const push = (v: V): void => { out[o++] = v[0]; out[o++] = v[1]; out[o++] = v[2]; };
     for (let f = 0, fi = 0; f < faces.length; f += 3, fi++) {
-      const A: V = [p[faces[f] * 3], p[faces[f] * 3 + 1], p[faces[f] * 3 + 2]];
-      const B: V = [p[faces[f + 1] * 3], p[faces[f + 1] * 3 + 1], p[faces[f + 1] * 3 + 2]];
-      const C: V = [p[faces[f + 2] * 3], p[faces[f + 2] * 3 + 1], p[faces[f + 2] * 3 + 2]];
+      // corners are barycentric over the parent face's folded vertices, so sub-tiles stay in its plane
+      const i0 = faces[f] * 3, i1 = faces[f + 1] * 3, i2 = faces[f + 2] * 3, w = fi * 9;
+      const corner = (k: number): V => {
+        const wa = bary[w + k * 3], wb = bary[w + k * 3 + 1], wc = bary[w + k * 3 + 2];
+        return [
+          p[i0] * wa + p[i1] * wb + p[i2] * wc,
+          p[i0 + 1] * wa + p[i1 + 1] * wb + p[i2 + 1] * wc,
+          p[i0 + 2] * wa + p[i1 + 2] * wb + p[i2 + 2] * wc,
+        ];
+      };
+      const A = corner(0), B = corner(1), C = corner(2);
       const ux = B[0] - A[0], uy = B[1] - A[1], uz = B[2] - A[2];
       const vx = C[0] - A[0], vy = C[1] - A[1], vz = C[2] - A[2];
       let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
@@ -639,6 +674,7 @@ export class SimCanvas implements SimView {
     this.thickGeo?.dispose();
     this.thickGeo = null;
     this.thickPos = null;
+    this.tileBary = null;
     this.thickAttr = null;
     this.thickMesh = null;
     this.tileFaces = null;
@@ -652,6 +688,21 @@ export class SimCanvas implements SimView {
 }
 
 /** AKDE uniform pyramid: N lateral tris + 6N molecule tris = 7N faces. */
+/** Per-face score for the tile split: sharpest designTheta on its creases, seam hinges excluded */
+function faceFoldScores(model: BarHingeModel, faceCount: number): number[] {
+  const scores = new Array<number>(faceCount).fill(0);
+  const c = model.creases;
+  const theta = c.designTheta ?? c.targetTheta;
+  const scored = c.count - (model.seamCreases ?? 0);
+  for (let i = 0; i < scored; i++) {
+    const t = Math.abs(theta[i]);
+    const f1 = c.face1[i], f2 = c.face2[i];
+    if (f1 >= 0 && f1 < faceCount) scores[f1] = Math.max(scores[f1], t);
+    if (f2 >= 0 && f2 < faceCount) scores[f2] = Math.max(scores[f2], t);
+  }
+  return scores;
+}
+
 function isUniformPyramidShell(net: FoldNet): boolean {
   const N = net.meta.N;
   return N > 0 && net.faces.length === 7 * N;

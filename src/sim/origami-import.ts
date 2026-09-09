@@ -56,6 +56,8 @@ export interface PrintedTiles {
   gapFrac: number;
   /** Tile height as a fraction of the flat pattern's bounding-box diagonal. */
   thickFrac: number;
+  /** Per-face Detail split depth, a tile split d times opens 1/2^d of the gap. Default one tile */
+  subdivDepths?: number[];
 }
 export const DEFAULT_PRINTED_TILES: PrintedTiles = { gapFrac: TILE_INSET_FRAC, thickFrac: TILE_THICK_FRAC };
 
@@ -788,8 +790,8 @@ export function buildSceneFromFold(
 }
 
 /**
- * θ_max = 2·atan(g/t) per crease, with t = thickFrac·bbox diagonal and g = gapFrac·(r₁ + r₂) inradii.
- * M/V get the limit, F gets 0 (one fused tile), seams stay unlimited. Tile side only.
+ * θ_max = 2·atan(g/t) per crease, with t = thickFrac·bbox diagonal and g = gapFrac·(r₁ + r₂), r
+ * scaled by 1/2^depth on split faces. M/V get the limit, F gets 0, seams stay unlimited.
  */
 export function applyPrintedClosure(model: BarHingeModel, tiles: PrintedTiles = DEFAULT_PRINTED_TILES): void {
   const c = model.creases;
@@ -813,12 +815,18 @@ export function applyPrintedClosure(model: BarHingeModel, tiles: PrintedTiles = 
   const design = c.designTheta;
   const thetaMax = c.thetaMax;
   const seam = c.seamPeer3;
+  const depths = tiles.subdivDepths;
+  /** Linear shrink of face f's tiles: 2^depth, 1 for a single tile */
+  const split = (f: number): number => (depths && f >= 0 && f < depths.length ? 2 ** depths[f] : 1);
   for (let i = 0; i < c.count; i++) {
     const a = c.assignment[i];
     if (seam && seam[i] >= 0) thetaMax[i] = Math.PI; // taped joint, no tile limit
     else if (a === "F") thetaMax[i] = 0; // one fused tile: no gap, nothing to fold about
     else {
-      const g = gapFrac * (inradius(rest, c.n3[i], c.n4[i], c.n1[i]) + inradius(rest, c.n3[i], c.n4[i], c.n2[i]));
+      const g = gapFrac * (
+        inradius(rest, c.n3[i], c.n4[i], c.n1[i]) / split(c.face1[i])
+        + inradius(rest, c.n3[i], c.n4[i], c.n2[i]) / split(c.face2[i])
+      );
       thetaMax[i] = printedThetaMax(g, t);
     }
     c.targetTheta[i] = TILE_COLLIDE_SIGN * design[i] > thetaMax[i] ? TILE_COLLIDE_SIGN * thetaMax[i] : design[i];

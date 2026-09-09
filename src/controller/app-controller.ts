@@ -88,6 +88,14 @@ export class AppController {
 
     // Electronics modal edits the circuit, the next render plans routes and pushes the preview
     this.electronics.onEdit((circuit) => this.updateCircuit(circuit));
+    // one material app-wide. The printed build has hinge gaps between tiles and vinyl does not,
+    // so routing and folding have to use the same one
+    this.electronics.onMaterialChange((material) => this.store.update({ simMaterial: material }));
+    // "Folded form": the model page's 3D sim on the editor's material, with the planned copper
+    this.electronics.onOpenForm(() => {
+      this.electronics.close();
+      void this.sim.open();
+    });
 
     // Model changes → re-render every view (fires once immediately with state).
     this.store.subscribe((state) => this.render(state));
@@ -109,6 +117,8 @@ export class AppController {
     this.electronics.setPattern(simObject);
     // the sim gap is the build's only gap, Electronics re-derives tiles and gaps from it
     this.electronics.setTileGap(state.simTileGap);
+    // …and the material, so the editor draws and routes the build the sim folds.
+    this.electronics.setMaterial(state.simMaterial);
     this.sim.setTraces(this.tracesForSim(simObject));
   }
 
@@ -188,6 +198,21 @@ export class AppController {
     } catch (err) {
       const { msg, kind } = statusFromError(err, "create");
       this.store.setStatus(msg, kind);
+    }
+  }
+
+  /**
+   * Load a bundled example by slug, same path as loadSample.
+   * Errors go to the status line since the page has already returned to the model.
+   */
+  async loadExample(slug: string): Promise<void> {
+    const name = `${slug}.fkld`;
+    try {
+      const model = await fetchSample(`./examples/${name}`, name);
+      this.apply(model);
+      if (model.kind === "fold") this.viewer.show(model.object, model.name);
+    } catch {
+      this.store.setStatus(`Could not load ${name} (serve over http to read the examples).`, "bad");
     }
   }
 

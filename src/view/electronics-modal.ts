@@ -1,6 +1,7 @@
 /**
- * Electronics editor: place LEDs, the battery and parts on the flat pattern, with copper routed live.
- * Manual mode routes on request (see autoRoute, replan). Coordinates are flat pattern mm.
+ * Electronics editor: place LEDs, the battery and parts on the flat pattern and plan their copper.
+ * Copper is planned only by the Route button. Auto replans placement edits, never net edits.
+ * See autoRoute, Replan, replan. Coordinates are flat pattern mm.
  */
 import {
   type Circuit,
@@ -9,6 +10,7 @@ import {
   type Led,
   type TilePoly,
   type Vec2,
+  BATTERY_PART,
   flatFaces,
   flatPoints,
   dist2,
@@ -66,6 +68,11 @@ import { DEFAULT_SHEET, type SheetSpec } from "../model/fold-strain.js";
 import { placement } from "../model/parts.js";
 import { type Footprint, terminals } from "../model/footprint.js";
 import type { Component } from "../model/footprint.js";
+import type { SimMaterial } from "../sim/index.js";
+import {
+  batteryParts, carrierFrameParts, centreOf, closedPath, fmt, inRing, isZero,
+  ratsnestParts, substrateParts,
+} from "./electronics-draw.js";
 import { R_1206, SW_SPDT } from "../model/library.js";
 import {
   defaultElectronicsDesign,
@@ -142,9 +149,16 @@ import { TILE_INSET_FRAC } from "../model/tile-subdiv.js";
 import { type ManualWire, type WireContext, manualTraces } from "../model/manual-wire.js";
 import { WireTool, type WireHost } from "./wire-tool.js";
 // scene emitter for the ratsnest overlay, see draw()
-import { sceneSvg, type SceneItem } from "./pcb-scene.js";
 import type { FoldFile } from "../model/fold-file.js";
 import { HOME, currentRoute, goToRoute, onRouteChange } from "./route.js";
+
+/** Whether a key target is a text field, so shortcuts skip typing. Tag check for the test DOM */
+function isTyping(target: unknown): boolean {
+  const el = target as { tagName?: string; isContentEditable?: boolean } | null;
+  if (!el) return false;
+  const tag = (el.tagName ?? "").toUpperCase();
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || el.isContentEditable === true;
+}
 
 /** Editor route, #/electronics. Back leaves it */
 const ROUTE = "electronics";
@@ -184,6 +198,12 @@ const PART_PICK_FLOOR_MM = 2;
 /** Minimum selection ring radius in sheet mm, so tiny parts like LED_0603 get a visible ring */
 const SELECT_RING_FLOOR_MM = 1.7;
 
+/**
+ * How an edit affects the plan. auto: plan if Auto is on. now: always plan (Clear all).
+ * later: mark stale (net edits). none: copper unaffected (rename, recolour, empty net).
+ */
+type Replan = "auto" | "now" | "later" | "none";
+
 /** Copper view: separate strips, or a carrier frame holding every trace on thin tabs */
 type ViewMode = "strips" | "carrier";
 
@@ -208,11 +228,12 @@ export class ElectronicsModal {
   /** Route segment buttons, keyed by the autoRoute value they set */
   private readonly autoButtons = new Map<boolean, HTMLButtonElement>();
   private routeBtn!: HTMLButtonElement;
-  /** Replan copper on every edit. Off, edits leave copper as is. View state, kept out of the Circuit */
-  private autoRoute = true;
+  /** Replan on every edit, off by default. Net edits never replan, see Replan. View state only */
+  private autoRoute = false;
   private readonly placeButtons = new Map<PlaceMode, HTMLButtonElement>();
   private readonly mirrorButtons = new Map<keyof Mirror, HTMLButtonElement>();
   private readonly sideButtons = new Map<Side, HTMLButtonElement>();
+  private readonly buildButtons = new Map<SimMaterial, HTMLButtonElement>();
   /** Library picker, one control for the whole library */
   private readonly partSelect: HTMLSelectElement;
   /** Picker search, needed with this many footprints */
@@ -258,6 +279,12 @@ export class ElectronicsModal {
   private sheetSpec: SheetSpec = DEFAULT_SHEET;
   /** Tile gap fraction from the sim Gap slider, must track it so placement matches the print */
   private tileGap = TILE_INSET_FRAC;
+  /** Build material, shared with the 3D sim. Printed has cut hinge gaps, vinyl is one scored sheet */
+  private material: SimMaterial = "vinyl";
+  /** Called when the Build toggle changes, so the controller can share it with the sim */
+  private materialHandler: (m: SimMaterial) => void = () => {};
+  /** Asked for the folded form of the current build */
+  private formHandler: () => void = () => {};
   /** Last tap's pick, an LED or a rail part, or null */
   private selected: Selection | null = null;
   /**
@@ -423,6 +450,12 @@ export class ElectronicsModal {
       btn.addEventListener("click", () => this.toggleMirror(axis));
       this.mirrorButtons.set(axis, btn);
     }
+    for (const btn of this.overlay.querySelectorAll<HTMLButtonElement>(".el-build")) {
+      const m: SimMaterial = btn.dataset.material === "printed" ? "printed" : "vinyl";
+      btn.addEventListener("click", () => this.selectMaterial(m, "user"));
+      this.buildButtons.set(m, btn);
+    }
+    this.overlay.querySelector(".el-form")!.addEventListener("click", () => this.formHandler());
     for (const btn of this.overlay.querySelectorAll<HTMLButtonElement>(".el-face")) {
       const side: Side = btn.dataset.side === "outside" ? "outside" : "inside";
       btn.addEventListener("click", () => this.selectSide(side));
@@ -440,10 +473,12 @@ export class ElectronicsModal {
     this.svg.addEventListener("wheel", (e) => this.onWheel(e), { passive: false });
     // X is a held modifier for the wire tool, so keyup matters too
     document.addEventListener("keyup", (e) => {
-      if (!this.overlay.hidden) this.wire.onKey(e);
+      if (!this.overlay.hidden && !isTyping(e.target)) this.wire.onKey(e);
     });
     document.addEventListener("keydown", (e) => {
       if (this.overlay.hidden) return;
+      // skip shortcuts while typing, R and Backspace would hit the selection
+      if (isTyping(e.target)) return;
       if (this.wire.onKey(e)) return this.renderStatus();
       if (e.key === "Escape") {
         // Escape only closes the parts menu. Back leaves the page
@@ -481,7 +516,8 @@ export class ElectronicsModal {
     this.trigger.classList.add("is-active");
     // load the rest of the library on open and refill the picker, held so tests can await it
     this.libraryReady = loadRestOfLibrary().then(() => this.fillPalette());
-    this.emit(); // ask the controller for a fresh plan now that we're showing
+    // "none": showing the page is not an edit, so copper is not marked stale
+    this.emit("none");
   }
 
   /** Hide the editor, show the model page */
@@ -549,13 +585,48 @@ export class ElectronicsModal {
     if (!this.overlay.hidden) this.render();
   }
 
-  /** Rebuild drawn and clickable geometry from the pattern and gap */
+  /** Gap for this build: the Gap slider when printed, 0 for vinyl where creases are scored */
+  private buildGap(): number {
+    return this.material === "printed" ? this.tileGap : 0;
+  }
+
+  /** Rebuild drawn and clickable geometry from pattern, build and gap */
   private rebuildGeometry(): void {
     const fold = this.fold;
+    const gap = this.buildGap();
     this.faces = fold ? flatFaces(fold) : [];
-    this.tiles = fold ? tilePolys(fold, this.faces, this.tileGap) : [];
-    this.gaps = fold ? gapGraph(fold, this.faces, this.tileGap).gaps : [];
+    this.tiles = fold ? tilePolys(fold, this.faces, gap) : [];
+    this.gaps = fold ? gapGraph(fold, this.faces, gap).gaps : [];
     this.points = fold ? flatPoints(fold) : [];
+  }
+
+  /** Switch build. Parts keep their faces, copper is replanned. from stops store and toggle echoing */
+  private selectMaterial(m: SimMaterial, from: "user" | "store"): void {
+    if (m === this.material) return;
+    this.material = m;
+    this.rebuildGeometry();
+    this.syncButtons();
+    if (from === "user") this.materialHandler(m);
+    if (!this.overlay.hidden) {
+      this.render();
+      this.renderNets();
+      this.renderStatus();
+    }
+  }
+
+  /** Set the build from the store */
+  setMaterial(m: SimMaterial): void {
+    this.selectMaterial(m, "store");
+  }
+
+  /** Called when the Build toggle changes */
+  onMaterialChange(handler: (m: SimMaterial) => void): void {
+    this.materialHandler = handler;
+  }
+
+  /** Called when Folded form is pressed */
+  onOpenForm(handler: () => void): void {
+    this.formHandler = handler;
   }
 
   /** Set the print size and re-plan, since tape is a fixed 3.25mm whatever the sheet */
@@ -808,7 +879,7 @@ export class ElectronicsModal {
     this.select(null);
     this.syncButtons();
     // Clear always replans, even with Auto off. Forced inside emit
-    this.emit(true);
+    this.emit("now");
   }
 
   /** Sync active state on toggle buttons */
@@ -835,6 +906,10 @@ export class ElectronicsModal {
     for (const [s, btn] of this.sideButtons) {
       btn.classList.toggle("is-active", s === this.side);
       btn.setAttribute("aria-pressed", s === this.side ? "true" : "false");
+    }
+    for (const [m, btn] of this.buildButtons) {
+      btn.classList.toggle("is-active", m === this.material);
+      btn.setAttribute("aria-pressed", m === this.material ? "true" : "false");
     }
   }
 
@@ -951,7 +1026,8 @@ export class ElectronicsModal {
       this.runCommand(appendLed(led));
       this.select({ kind: "led", index: this.circuit.leds.length - 1 });
     }
-    this.emit();
+    // battery and LEDs only join PWR and GND, so defer like a net edit, see Replan
+    this.emit("later");
   }
 
   /** Router positions for placed library parts, defaults to empty for older plans */
@@ -1224,7 +1300,7 @@ export class ElectronicsModal {
     const colour = (raw ?? "").trim();
     if (!colour) return;
     this.runCommand(recolourNetCommand(id, colour));
-    this.emit();
+    this.emit("none"); // a colour is how the net is drawn, not where its copper runs
   }
 
   /**
@@ -1285,9 +1361,9 @@ export class ElectronicsModal {
     }
   }
 
-  /** Select a placed part from the list, same as a canvas click */
+  /** Select a part from the list like a canvas click. Battery is BATTERY_PART, selectable only here */
   private selectPart(index: number): void {
-    if (!(this.circuit.parts ?? [])[index]) return;
+    if (index === BATTERY_PART ? !this.circuit.battery : !(this.circuit.parts ?? [])[index]) return;
     this.select({ kind: "part", index }, "picked");
     this.renderSidebar();
     this.render();
@@ -1403,7 +1479,7 @@ export class ElectronicsModal {
     }
     this.runCommand(addNetCommand(this.mintNet(name)));
     this.netNew.value = "";
-    this.emit();
+    this.emit("none"); // a net with no pads on it yet has no copper to plan
   }
 
   /** Rename a net, keeping its id and pads */
@@ -1419,7 +1495,7 @@ export class ElectronicsModal {
       return;
     }
     this.runCommand(renameNetCommand(id, name));
-    this.emit();
+    this.emit("none"); // the id is what the terminals hold, so the runs are the same runs
   }
 
   /** Whether a name is in use, ignoring exceptId. Case-insensitive */
@@ -1433,8 +1509,9 @@ export class ElectronicsModal {
     const on = this.netTerminals().filter((t) => t.net === id).length;
     const net = this.nets().find((n) => n.id === id);
     this.openNets.delete(id);
+    // always "later": a false stale costs one Route press, stale copper on a deleted net costs a cut file
     this.runCommand(deleteNetCommand(id));
-    this.emit();
+    this.emit("later");
     // set the message after emit, render() rewrites the status line
     if (net) {
       this.statusEl.textContent = on > 0
@@ -1447,8 +1524,9 @@ export class ElectronicsModal {
   private assignPad(part: number, pad: string, net: string): void {
     // open the target branch so the new row is visible
     if (net) this.openNets.add(net);
+    // never replan on pad assignment, see Replan
     this.runCommand(assignPadCommand(part, pad, net));
-    this.emit();
+    this.emit("later");
   }
 
   /** New parts start with no nets on their pads, LEDs included. Placing and wiring are separate steps */
@@ -1515,6 +1593,8 @@ export class ElectronicsModal {
   private rotateSelected(): void {
     const sel = this.selected;
     const part = this.partSelection();
+    // battery has no orientation to turn
+    if (part?.index === BATTERY_PART) return;
     if (part) {
       // free parts rotate a quarter turn with R, seated parts flip on their run
       const free = part.kind === "part" ? (this.circuit.parts ?? [])[part.index] : undefined;
@@ -1586,12 +1666,14 @@ export class ElectronicsModal {
   }
 
   /** Redraw, then notify the controller, it pushes nothing back, so the redraw must happen here */
-  private emit(replanned = false): void {
-    // render first, the nets panel reads derived rows from the new plan.
-    // With Auto off mark stale before rendering. replanned forces a plan for edits like Clear all.
-    if (replanned) this.forceReplan();
-    else if (!this.autoRoute) this.stale = true;
-    this.render();
+  private emit(replan: Replan = "auto"): void {
+    // render first, the nets panel reads derived rows from the new plan. Mark stale before rendering.
+    // "now" forces a plan here. "later" and "none" draw via draw() so Auto cannot replan.
+    if (replan === "now") this.forceReplan();
+    else if (replan === "later") this.stale = true;
+    else if (replan === "auto" && !this.autoRoute) this.stale = true;
+    if (replan === "auto") this.render();
+    else this.draw();
     this.renderNets();
     this.editHandler(cloneCircuit(this.circuit));
   }
@@ -1832,19 +1914,10 @@ export class ElectronicsModal {
   private draw(): void {
     this.applyViewBox(); // keep the current pan/zoom window across re-renders
 
-    const parts: string[] = [];
-    // cloth backing under everything
-    for (const f of this.faces) {
-      if (f.poly.length < 3) continue;
-      const d = "M " + f.poly.map((p, k) => (k === 0 ? "" : "L ") + ptStr(this.tp(p))).join(" ") + " Z";
-      parts.push(`<path d="${d}" class="el-cloth" />`);
-    }
-    // grey printed tiles at 0% fold, the diamonds between them are the gaps an LED bridges
-    for (const t of this.tiles) {
-      if (t.ring.length < 3) continue;
-      const d = "M " + t.ring.map((p, k) => (k === 0 ? "" : "L ") + ptStr(this.tp(p))).join(" ") + " Z";
-      parts.push(`<path d="${d}" class="el-tile" />`);
-    }
+    // substrate for the current build, see electronics-sheet.ts
+    const parts: string[] = substrateParts(
+      this.material, this.faces, this.tiles, this.gaps, (p) => this.tp(p),
+    );
     // carrier view: the frame and tabs
     if (this.viewMode === "carrier" && this.allTraces().length) {
       parts.push(...this.carrierParts());
@@ -1867,22 +1940,19 @@ export class ElectronicsModal {
       const ring = stripOutline(t, this.tapeW(), this.routed.pads);
       if (ring.length < 3) continue;
       const outer = ring.map((p) => this.tp(p));
-      const sub = (r: Vec2[]): string =>
-        "M " + r.map((p, k) => (k === 0 ? "" : "L ") + ptStr(p)).join(" ") + " Z";
       // put windows in the same path so evenodd makes them holes
       const mine = windows.filter((n) => inRing(centreOf(n), outer));
       // inline style since a fill attribute loses to the .el-tape-gnd class rule
       const paint = fill ? ` style="fill:${fill}"` : "";
       parts.push(
-        `<path d="${[sub(outer), ...mine.map(sub)].join(" ")}" class="${cls}"${paint} fill-rule="evenodd" />`,
+        `<path d="${[outer, ...mine].map(closedPath).join(" ")}" class="${cls}"${paint} fill-rule="evenodd" />`,
       );
     }
     // hand-drawn copper over planned tape and under parts, drawn as its cut outline
     for (const t of manualTraces(this.wireContext())) {
       const ring = stripOutline(t, this.tapeW(), this.routed.pads);
       if (ring.length < 3) continue;
-      const d = "M " + ring.map((p, k) => (k === 0 ? "" : "L ") + ptStr(this.tp(p))).join(" ") + " Z";
-      parts.push(`<path d="${d}" class="el-tape el-wire-copper" />`);
+      parts.push(`<path d="${closedPath(ring.map((p) => this.tp(p)))}" class="el-tape el-wire-copper" />`);
     }
     // parts drawn from their footprints with the cut-file code, grouped by layer across the board
     // (copper, mask, drills, labels) like svg-pcb, so masks do not cover neighbours' labels
@@ -1926,39 +1996,11 @@ export class ElectronicsModal {
         parts.push(this.selectionRing(a, b, "el-led-selected"));
       }
     });
-    // ratsnest: a dashed line per connection the router could not lay. kind "wire" so it never reads as tape
-    const rats: SceneItem[] = [];
-    for (const n of this.routed.nets ?? []) {
-      for (const [a, b] of n.ratsnest ?? []) {
-        const p = this.tp(a), q = this.tp(b);
-        rats.push({
-          kind: "wire",
-          d: `M ${ptStr(p)} L ${ptStr(q)}`,
-          cls: "el-ratsnest",
-          // 1px via vector-effect so it does not thin out when zoomed out
-          width: 1,
-        });
-      }
-    }
-    if (rats.length) parts.push(sceneSvg(rats));
-
-    // battery: red PWR and dark GND squares, one pad per net
-    if (this.circuit.battery) {
-      const f = this.faces[this.circuit.battery.face];
-      if (f) {
-        const term = this.defaultTerminals(f.centroid, f.poly);
-        // router's settled size, maybe smaller on a tight tile, so drawn and planned pads match
-        const rSq = term.half * this.scale();
-        const sq = (p: Vec2, cls: string, sign: string): void => {
-          const c = this.tp(p);
-          parts.push(
-            `<rect x="${fmt(c.x - rSq)}" y="${fmt(c.y - rSq)}" width="${fmt(2 * rSq)}" height="${fmt(2 * rSq)}" rx="${fmt(rSq * 0.22)}" class="${cls}" />`,
-          );
-          parts.push(`<text x="${fmt(c.x)}" y="${fmt(c.y)}" class="el-batt-sign" font-size="${fmt(rSq * 1.5)}">${sign}</text>`);
-        };
-        sq(term.gnd, "el-batt el-batt-gnd", "−");
-        sq(term.pwr, "el-batt el-batt-pwr", "+");
-      }
+    parts.push(...ratsnestParts(this.routed.nets, (p) => this.tp(p)));
+    const battFace = this.circuit.battery ? this.faces[this.circuit.battery.face] : null;
+    if (battFace) {
+      const term = this.defaultTerminals(battFace.centroid, battFace.poly);
+      parts.push(...batteryParts(term, term.half * this.scale(), (p) => this.tp(p)));
     }
     // static layer repaints on edits and zoom, live layer is the wire tool's and redraws per move.
     // The tool commits on pointer up.
@@ -2089,22 +2131,7 @@ export class ElectronicsModal {
       keepOff: this.keepOff(), mirror: this.mirror, sheetMm: this.sheetMm, pads: this.routed.pads,
       resistors: this.routed.resistors, switches: this.routed.switches, parts: this.routedParts(),
     });
-    const ring = (r: { x0: number; y0: number; x1: number; y1: number }): string => {
-      const c = [
-        { x: r.x0, y: r.y0 }, { x: r.x1, y: r.y0 }, { x: r.x1, y: r.y1 }, { x: r.x0, y: r.y1 },
-      ];
-      return "M " + c.map((p, i) => (i === 0 ? "" : "L ") + ptStr(p)).join(" ") + " Z";
-    };
-    const parts: string[] = [
-      // outer edge with the window as a hole so it reads as a border
-      `<path d="${ring(out.frame.outer)} ${ring(out.frame.window)}" class="el-carrier" fill-rule="evenodd" />`,
-    ];
-    for (const path of out.tabPaths) {
-      if (path.length < 2) continue;
-      const d = "M " + path.map((p, i) => (i === 0 ? "" : "L ") + ptStr(p)).join(" ");
-      parts.push(`<path d="${d}" class="el-carrier-tab" fill="none" stroke-width="${fmt(this.tapeW() * this.scale())}" />`);
-    }
-    return parts;
+    return carrierFrameParts(out.frame, out.tabPaths, this.tapeW() * this.scale());
   }
 
   /** Pads and battery terminals, where a carrier tab must not grip */
@@ -2213,23 +2240,3 @@ function padMinOf(sh: ResistorShape): number {
   return Number.isFinite(m) ? m : 0;
 }
 
-const isZero = (p: Vec2): boolean => p.x === 0 && p.y === 0;
-const fmt = (n: number): string => (Number.isFinite(n) ? String(Math.round(n * 1000) / 1000) : "0");
-const ptStr = (p: Vec2): string => `${fmt(p.x)} ${fmt(p.y)}`;
-
-/** Mean of a ring's corners, enough to find which strip a small window is in. */
-function centreOf(ring: Vec2[]): Vec2 {
-  let x = 0, y = 0;
-  for (const p of ring) { x += p.x; y += p.y; }
-  return { x: x / ring.length, y: y / ring.length };
-}
-
-/** Winding containment, same as the export */
-function inRing(p: Vec2, ring: Vec2[]): boolean {
-  let w = false;
-  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
-    const a = ring[i]!, b = ring[j]!;
-    if ((a.y > p.y) !== (b.y > p.y) && p.x < ((b.x - a.x) * (p.y - a.y)) / (b.y - a.y) + a.x) w = !w;
-  }
-  return w;
-}

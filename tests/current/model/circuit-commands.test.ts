@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { Circuit } from "../../../src/model/electronics.js";
+import { BATTERY_PART, type Circuit } from "../../../src/model/electronics.js";
 import {
   appendPlacedPart,
   assignPad,
@@ -7,6 +7,7 @@ import {
   cycleLedFlip,
   editCircuit,
   removeSelectedPart,
+  toggleBattery,
 } from "../../../src/model/circuit-commands.js";
 
 describe("circuit commands", () => {
@@ -23,6 +24,55 @@ describe("circuit commands", () => {
     expect(next.parts).toEqual([{ component: "R_1206", x: 1, y: 2, free: true }]);
     expect(next.nets).toEqual(circuit.nets);
     expect(circuit.parts).toBeUndefined();
+  });
+
+  it("gives the battery its two terminals, on PWR and GND, and takes them away with it", () => {
+    // the battery's + is the PWR rail, so its pads go in the parts list
+    const circuit: Circuit = {
+      leds: [],
+      battery: null,
+      nets: [{ id: "pwr", name: "PWR", color: "#f00" }, { id: "gnd", name: "GND", color: "#000" }],
+      terminals: [{ part: 0, pad: "1", net: "pwr" }],
+    };
+
+    const on = editCircuit(circuit, toggleBattery(2));
+    expect(on.battery).toEqual({ face: 2 });
+    expect(on.terminals).toEqual([
+      { part: 0, pad: "1", net: "pwr" },
+      { part: BATTERY_PART, pad: "+", net: "pwr" },
+      { part: BATTERY_PART, pad: "−", net: "gnd" },
+    ]);
+
+    // toggling the same face removes it and its terminals
+    const off = editCircuit(on, toggleBattery(2));
+    expect(off.battery).toBeNull();
+    expect(off.terminals).toEqual([{ part: 0, pad: "1", net: "pwr" }]);
+  });
+
+  it("seeds no battery terminals into a circuit that has not declared the rails", () => {
+    // pre-netlist files have no nets, so a terminal naming a missing net is a fault
+    const circuit: Circuit = { leds: [], battery: null };
+    const on = editCircuit(circuit, toggleBattery(0));
+    expect(on.battery).toEqual({ face: 0 });
+    expect(on.terminals ?? []).toEqual([]);
+  });
+
+  it("leaves the battery's terminals alone when a part below them is removed", () => {
+    // reindexTerminals shifts terminals above the deleted index, and -1 never is
+    const circuit: Circuit = {
+      leds: [],
+      battery: { face: 0 },
+      parts: [{ component: "R_1206", x: 0, y: 0 }, { component: "C_1206", x: 1, y: 1 }],
+      terminals: [
+        { part: BATTERY_PART, pad: "+", net: "pwr" },
+        { part: 1, pad: "1", net: "n2" },
+      ],
+    };
+    const next = editCircuit(circuit, removeSelectedPart({ kind: "part", index: 0 }));
+    expect(next.terminals).toEqual([
+      { part: BATTERY_PART, pad: "+", net: "pwr" },
+      { part: 0, pad: "1", net: "n2" },
+    ]);
   });
 
   it("reindexes terminals when a library part is removed", () => {

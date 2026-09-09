@@ -7,10 +7,11 @@ import { STRAIN_BAND_CAP } from "../../../src/model/fold-strain.js";
 
 const EXAMPLES = new URL("../../../public/examples/", import.meta.url).pathname;
 
-function load(name: string) {
+/** gapFrac picks the build: shipped printed-sheet gap by default, or 0 for scored vinyl. */
+function load(name: string, gapFrac?: number) {
   const fold = JSON.parse(readFileSync(`${EXAMPLES}${name}`, "utf8"));
   const faces = flatFaces(fold);
-  return { faces, gaps: gapGraph(fold, faces).gaps };
+  return { faces, gaps: gapGraph(fold, faces, gapFrac).gaps };
 }
 
 function ledsOn(gaps: { faceA: number; faceB: number }[], max: number): Led[] {
@@ -28,8 +29,8 @@ function ledsOn(gaps: { faceA: number; faceB: number }[], max: number): Led[] {
 }
 
 /** Tension (mountain) and compression (valley) crossings, by the face the copper is on. */
-function crossings(name: string, ledCount: number, creaseFrac?: number, bandCap = 0) {
-  const { faces, gaps } = load(name);
+function crossings(name: string, ledCount: number, creaseFrac?: number, bandCap = 0, gapFrac?: number) {
+  const { faces, gaps } = load(name, gapFrac);
   const leds = ledsOn(gaps, ledCount);
   // bandCap defaults to 0 so the length-only baseline stays length-only, bands steer routes on their own
   const r = planRoutes(faces, gaps, { leds, battery: { face: 0 } },
@@ -76,6 +77,18 @@ describe("model/crease-price", () => {
     // fewer creases crossed, more copper spent
     expect(priced.tension).toBeLessThan(lengthOnly.tension);
     expect(priced.len).toBeGreaterThan(lengthOnly.len);
+  });
+
+  it("still avoids mountains on a vinyl sheet, where there is no hinge to measure a strain across", () => {
+    // Vinyl has no gap, so no bend width: measuredHingeMm falls back to mountain-full-price.
+    // Zero width must never mean zero strain, which would make every crease free.
+    const priced = crossings("church.fkld", 12, undefined, 0, 0);
+    const lengthOnly = crossings("church.fkld", 12, 0, 0, 0);
+    expect(priced.tension).toBeLessThan(lengthOnly.tension);
+    expect(priced.len).toBeGreaterThan(lengthOnly.len);
+
+    // same plan as the strain model: at 0.4mm every tension crossing is past fatigue strain anyway
+    expect(priced).toEqual(crossings("church.fkld", 12));
   });
 
   it("sits on a plateau: the exact penalty value is not a number this system defends", { timeout: 60000 }, () => {

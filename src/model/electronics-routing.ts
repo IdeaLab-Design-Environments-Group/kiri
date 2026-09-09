@@ -221,6 +221,11 @@ export interface RoutedCircuit {
   nets: RoutedNet[];
   /** Netlist faults, separate from routing faults. Always an array. */
   netFaults: NetlistFault[];
+  /**
+   * Whether the plan's circuit had a battery. Recorded since the live circuit may be newer than the plan.
+   * Missing reads as no battery.
+   */
+  battery?: boolean;
   /** LEDs whose package does not fit their hinge. Subset of unreachable, since the fix differs. */
   unseated: number[];
 }
@@ -282,7 +287,7 @@ export function planRoutes(
     );
     return {
       traces: only.traces, pads, unreachable, unseated: [], resistors: [], switches: [], parts: [],
-      nets: only.nets, netFaults: only.faults,
+      nets: only.nets, netFaults: only.faults, battery: !!circuit.battery,
     };
   }
 
@@ -318,11 +323,12 @@ export function planRoutes(
     });
   });
   if (!targets.length) {
-    // no LEDs, but declared nets still get routed
-    const only = routeDeclaredNets(circuit, faces, gaps, tapeW, [], sheet, tapeMm);
+    // No LEDs, but declared nets may still need routing.
+    // Pass the battery squares so the netlist can reach them, see netlist.ts BATTERY_PART.
+    const only = routeDeclaredNets(circuit, faces, gaps, tapeW, [], sheet, tapeMm, term);
     return {
       traces: only.traces, pads, unreachable, unseated: [], resistors: [], switches: [], parts: [],
-      nets: only.nets, netFaults: only.faults,
+      nets: only.nets, netFaults: only.faults, battery: !!circuit.battery,
     };
   }
 
@@ -338,11 +344,12 @@ export function planRoutes(
   }
   unreachable.sort((a, b) => a - b);
   if (!targets.length) {
-    // no LEDs, but declared nets still get routed
-    const only = routeDeclaredNets(circuit, faces, gaps, tapeW, [], sheet, tapeMm);
+    // No LEDs, but declared nets may still need routing.
+    // Pass the battery squares so the netlist can reach them, see netlist.ts BATTERY_PART.
+    const only = routeDeclaredNets(circuit, faces, gaps, tapeW, [], sheet, tapeMm, term);
     return {
       traces: only.traces, pads, unreachable, unseated: [], resistors: [], switches: [], parts: [],
-      nets: only.nets, netFaults: only.faults,
+      nets: only.nets, netFaults: only.faults, battery: !!circuit.battery,
     };
   }
 
@@ -899,7 +906,7 @@ export function planRoutes(
 
   const busTraces = [...seatLedLegs(partTraces, targets, pads), ...swLands, ...partLands];
   // Route declared nets after the bus, around it. Bus copper is pinned to hinges, nets can go anywhere.
-  const netted = routeDeclaredNets(circuit, faces, gaps, tapeW, busTraces, sheet, tapeMm);
+  const netted = routeDeclaredNets(circuit, faces, gaps, tapeW, busTraces, sheet, tapeMm, term);
 
   return {
     traces: [...busTraces, ...netted.traces],
@@ -911,6 +918,7 @@ export function planRoutes(
     parts: placedParts,
     nets: netted.nets,
     netFaults: netted.faults,
+    battery: !!circuit.battery,
   };
 }
 
@@ -927,6 +935,8 @@ function routeDeclaredNets(
   bus: Trace2D[],
   sheet: SheetSpec = DEFAULT_SHEET,
   tapeMm: number = TAPE_MM,
+  /** Battery terminal squares for the netlist to route to, see netlist.ts BATTERY_PART */
+  batteryPads?: { pwr: Vec2; gnd: Vec2 },
 ): { traces: Trace2D[]; nets: RoutedNet[]; faults: NetlistFault[] } {
   if (!circuit.nets?.length) return { traces: [], nets: [], faults: [] };
   // keep rail widths so nets clear the narrowed rail
@@ -935,7 +945,8 @@ function routeDeclaredNets(
     pts: t.pts,
     ...(t.widths ? { widths: t.widths } : t.width !== undefined ? { widths: t.pts.map(() => t.width!) } : {}),
   }));
-  const { nets, faults, fields, pads } = resolveNetlist(circuit, tapeW, tapeMm, new Set(rails.map((r) => r.net)));
+  const { nets, faults, fields, pads } =
+    resolveNetlist(circuit, tapeW, tapeMm, new Set(rails.map((r) => r.net)), batteryPads);
   if (!nets.length) return { traces: [], nets: [], faults };
   // Bus goes in as rails only. Passed also as obstacles, the untagged copy blocks every tap.
   const routed = planNets(nets, faces, gaps, tapeW, [], sheet, tapeMm, rails, fields, pads);
