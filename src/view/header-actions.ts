@@ -1,10 +1,9 @@
-/** Header action bar: Create pyramid, Load sample, Kirigamize, plus a 3D Sim slot. Emits intents only */
+/** Header action bar: Create pyramid and Kirigamize, after any page triggers. Emits intents only */
 import { el } from "./dom.js";
 
 export class HeaderActions {
   readonly element: HTMLElement;
   private readonly createBtn: HTMLButtonElement;
-  private readonly sampleBtn: HTMLButtonElement;
   private readonly kirigamizeBtn: HTMLButtonElement;
 
   constructor() {
@@ -12,27 +11,20 @@ export class HeaderActions {
     this.createBtn = el("button", "sim-trigger") as HTMLButtonElement;
     this.createBtn.type = "button";
     this.createBtn.textContent = "Create pyramid";
-    this.sampleBtn = el("button", "sim-trigger") as HTMLButtonElement;
-    this.sampleBtn.type = "button";
-    this.sampleBtn.textContent = "Load sample";
     this.kirigamizeBtn = el("button", "export-trigger") as HTMLButtonElement;
     this.kirigamizeBtn.type = "button";
     this.kirigamizeBtn.textContent = "Kirigamize ▶";
     this.kirigamizeBtn.disabled = true;
   }
 
-  /** Append after earlier triggers to keep order: [3D Sim] [Create pyramid] [Load sample] [Kirigamize ▶] */
+  /** Append after earlier triggers to keep order: [3D Sim] … [Create pyramid] [Kirigamize ▶] */
   appendActionButtons(): void {
-    this.element.append(this.createBtn, this.sampleBtn, this.kirigamizeBtn);
+    this.element.append(this.createBtn, this.kirigamizeBtn);
   }
 
   /** Generate an AKDE pyramid with the creation pipeline */
   onCreatePyramid(handler: () => void): void {
     this.createBtn.addEventListener("click", handler);
-  }
-
-  onLoadSample(handler: () => void): void {
-    this.sampleBtn.addEventListener("click", handler);
   }
 
   onKirigamize(handler: () => void): void {

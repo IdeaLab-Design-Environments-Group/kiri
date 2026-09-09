@@ -79,7 +79,6 @@ export class AppController {
     // View intents → controller handlers.
     this.convert.onFileChosen((file) => this.loadFromFile(file));
     this.header.onCreatePyramid(() => this.createPyramid());
-    this.header.onLoadSample(() => void this.loadSample());
     this.header.onKirigamize(() => this.kirigamize());
 
     // pattern editor commits a drawn grid as FKLD and shows it, the serializer feeds its download

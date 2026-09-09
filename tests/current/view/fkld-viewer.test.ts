@@ -60,6 +60,7 @@ interface ViewerApi {
   layers: Record<string, { on: boolean }>;
   canvas: StubEl;
   status: StubEl;
+  sample: StubEl;
   toggles: { name: string; press: (on: boolean) => void }[];
 }
 
@@ -106,6 +107,7 @@ function loadViewer(): ViewerApi {
     ...api,
     canvas: document.getElementById("canvas"),
     status: document.getElementById("status-text"),
+    sample: document.getElementById("load-sample"),
     toggles,
   };
 }
@@ -193,6 +195,17 @@ describe("view/fkld-viewer", () => {
     const rule = /svg polygon,[^{]*\{\s*vector-effect: non-scaling-stroke;/.exec(css);
     expect(rule, "the non-scaling-stroke rule moved or was renamed").not.toBeNull();
     expect(rule![0]).toContain("svg text");
+  });
+
+  it("loads the bundled sample from a button, where the one-entry dropdown used to be", () => {
+    // Load sample is a button here, no one-entry select
+    const html = readFileSync(VIEWER, "utf8");
+    expect(html).toContain('id="load-sample"');
+    expect(html, "the one-entry Example dropdown is back").not.toContain('id="example-select"');
+
+    const viewer = loadViewer();
+    expect(viewer.sample.handlers.click ?? [], "the button is markup with nothing behind it")
+      .toHaveLength(1);
   });
 
   it("states no font-size in CSS pixels for the SVG labels", () => {
