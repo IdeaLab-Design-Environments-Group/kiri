@@ -105,14 +105,15 @@ describe("model/crease-price", () => {
       const flat = crossings("church.fkld", 12, 0, 0);
       const banded = crossings("church.fkld", 12, 0, STRAIN_BAND_CAP);
       expect(flat.tension).toBe(17);
-      expect(banded.tension).toBe(14);
+      // 11 with eps_f derived from foil ductility (3%), it was 14 at 1%, where bands barely separated
+      expect(banded.tension).toBe(11);
       // same trade as the price: fewer crossings, more copper
       expect(banded.tension).toBeLessThan(flat.tension);
       expect(banded.len).toBeGreaterThan(flat.len);
     });
 
     it("adds nothing on top of the crease price on the shipped sheet", { timeout: 60000 }, () => {
-      // at 0.4mm copper fatigues by ~7 deg, so bands all cap equal, see scripts/bench-band.ts for thin sheets
+      // at 0.4mm copper passes the threshold by ~15 deg, so most bands cap equal, see scripts/bench-band.ts
       const priced = crossings("church.fkld", 12, undefined, 0);
       const both = crossings("church.fkld", 12, undefined, STRAIN_BAND_CAP);
       expect(both.tension).toBe(priced.tension);

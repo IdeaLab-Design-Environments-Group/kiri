@@ -1,4 +1,4 @@
-/** strainLimit forbids copper across a hinge, fatigueStrain only prices it. Limit is off by default. */
+/** strainLimit forbids copper across a hinge, routingThresholdStrain only prices it. Off by default. */
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { flatFaces, gapGraph, ledOf, type Led } from "../../../src/model/electronics.js";
@@ -52,11 +52,11 @@ describe("model/strain-limit", () => {
   });
 
   it("scales with the sheet: a thinner substrate passes creases a thicker one is refused", () => {
-    // same pattern and limit, thinner sheet: less copper strain, fewer refused creases
+    // thin sheet refuses fewer creases; 5% limit since at 1% every house crease is refused on both
     const { faces, gaps, tapeW } = on("house.fkld");
     const refusedOn = (substrateMm: number): number =>
       buildCorridor(faces, gaps, patternDiag(faces) * FOLD_PENALTY_FRAC, tapeW, {
-        ...limited(0.01),
+        ...limited(0.05),
         substrateMm,
       }).refused.size;
     expect(refusedOn(0.05)).toBeLessThan(refusedOn(0.8));

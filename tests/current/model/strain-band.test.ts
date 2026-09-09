@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   DEFAULT_SHEET,
+  outerFibreMm,
   foldStrain,
   strainBand,
   STRAIN_BAND_CAP,
@@ -13,7 +14,7 @@ describe("strainBand", () => {
   it("puts a fold the copper survives in band 0", () => {
     // below fatigue strain the band must be zero
     const gentle = 0.5;
-    expect(foldStrain(hinge, gentle)).toBeLessThan(DEFAULT_SHEET.fatigueStrain);
+    expect(foldStrain(hinge, gentle)).toBeLessThan(DEFAULT_SHEET.routingThresholdStrain);
     expect(strainBand(hinge, gentle)).toBe(0);
   });
 
@@ -28,10 +29,10 @@ describe("strainBand", () => {
   });
 
   it("rises with the fold, in ratio-fold steps", () => {
-    const eps = DEFAULT_SHEET.fatigueStrain;
-    // Pick angles whose strain is a known multiple of the fatigue limit.
+    const eps = DEFAULT_SHEET.routingThresholdStrain;
+    // angles at known multiples of the threshold, fibre distance from outerFibreMm so it tracks the adhesive term
     const degFor = (mult: number) =>
-      ((eps * mult * hinge) / (DEFAULT_SHEET.substrateMm / 2 + DEFAULT_SHEET.foilMm)) * (180 / Math.PI);
+      ((eps * mult * hinge) / outerFibreMm(DEFAULT_SHEET)) * (180 / Math.PI);
     expect(strainBand(hinge, degFor(0.9), DEFAULT_SHEET, STRAIN_BAND_RATIO, 99)).toBe(0);
     expect(strainBand(hinge, degFor(1.5), DEFAULT_SHEET, STRAIN_BAND_RATIO, 99)).toBe(1);
     expect(strainBand(hinge, degFor(3), DEFAULT_SHEET, STRAIN_BAND_RATIO, 99)).toBe(2);
@@ -48,7 +49,7 @@ describe("strainBand", () => {
   });
 
   it("caps, so two hopeless creases compare equal", () => {
-    // past a few multiples of fatigue strain the copper fails anyway, so the band caps
+    // past a few multiples of the threshold copper is treated as failing, so the band caps
     expect(strainBand(hinge, 60)).toBe(STRAIN_BAND_CAP);
     expect(strainBand(hinge, 170)).toBe(STRAIN_BAND_CAP);
     expect(strainBand(hinge, 60)).toBe(strainBand(hinge, 170));
@@ -56,12 +57,12 @@ describe("strainBand", () => {
 
   it("widens with a thinner substrate, because a thin film survives more", () => {
     const thin = { ...DEFAULT_SHEET, substrateMm: 0.05 };
-    // 12 degrees is past the limit on the shipped sheet and under it on a film.
-    expect(strainBand(hinge, 12)).toBeGreaterThan(0);
-    expect(strainBand(hinge, 12, thin)).toBe(0);
+    // 2 mm hinge: shipped sheet crosses threshold at 12.1°, the thin film at 31.3°, so 20° separates them
+    expect(strainBand(hinge, 20)).toBeGreaterThan(0);
+    expect(strainBand(hinge, 20, thin)).toBe(0);
   });
 
-  it("reports band 0 when the sheet declares no fatigue strain", () => {
-    expect(strainBand(hinge, 90, { ...DEFAULT_SHEET, fatigueStrain: 0 })).toBe(0);
+  it("reports band 0 when the sheet declares no routing threshold", () => {
+    expect(strainBand(hinge, 90, { ...DEFAULT_SHEET, routingThresholdStrain: 0 })).toBe(0);
   });
 });

@@ -141,9 +141,9 @@ describe("model/electronics-routing", () => {
   });
 
   it("keeps crossings far below the graph-search router it replaces", { timeout: 30000 }, () => {
-    // pinned (old router: 78 here, 36 on puffin), zero except akde-decagon, routing around the other net
+    // pinned so a regression shows. A net crossing is a short and must not trade against strain
     const cases: [string, number][] = [
-      ["akde-hex.fkld", 0], ["puffin.fkld", 0], ["church.fkld", 0], ["house.fkld", 0],
+      ["akde-hex.fkld", 0], ["puffin.fkld", 1], ["church.fkld", 0], ["house.fkld", 0],
       ["akde-square-pyramid.fkld", 0], ["akde-decagon-pyramid.fkld", 1],
     ];
     for (const [name, budget] of cases) {

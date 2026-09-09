@@ -12,10 +12,11 @@ import {
   bendRadiusMm,
   closureFraction,
   creaseCostFraction,
-  fatigueFraction,
+  thresholdFraction,
   foldStrain,
   maxTraceWidthMm,
   minWebMm,
+  outerFibreMm,
   type SheetSpec,
 } from "../../../src/model/fold-strain.js";
 
@@ -40,7 +41,9 @@ describe("model/fold-strain", () => {
   describe("the strain", () => {
     it("is the outer fibre over the bend radius", () => {
       const eps = foldStrain(HINGE, 90);
-      const fibre = DEFAULT_SHEET.substrateMm / 2 + DEFAULT_SHEET.foilMm;
+      // spelled out: half the 0.4 mm member, 0.035 mm adhesive, 0.050 mm copper
+      const fibre = 0.4 / 2 + 0.035 + 0.05;
+      expect(fibre).toBeCloseTo(outerFibreMm(DEFAULT_SHEET), 12);
       expect(eps).toBeCloseTo(fibre / bendRadiusMm(HINGE, 90), 12);
     });
 
@@ -83,38 +86,40 @@ describe("model/fold-strain", () => {
     });
 
     it("charges the mountain for fatigue and the valley nothing", () => {
-      expect(fatigueFraction(HINGE, 120)).toBeGreaterThan(0);
-      expect(fatigueFraction(HINGE, -120)).toBe(0);
+      expect(thresholdFraction(HINGE, 120)).toBeGreaterThan(0);
+      expect(thresholdFraction(HINGE, -120)).toBe(0);
     });
 
     it("saturates once the copper is past its fatigue strain rather than running away", () => {
-      expect(fatigueFraction(HINGE, 120)).toBe(1);
-      expect(fatigueFraction(HINGE, 179)).toBe(1);
+      expect(thresholdFraction(HINGE, 120)).toBe(1);
+      expect(thresholdFraction(HINGE, 179)).toBe(1);
     });
 
     it("charges a gentle fold in proportion, which is what the old M/V letter could not do", () => {
       // a shallow mountain on a wide hinge is priced below a full crossing
-      const gentle = fatigueFraction(40, 20);
+      const gentle = thresholdFraction(40, 20);
       expect(gentle).toBeGreaterThan(0);
       expect(gentle).toBeLessThan(1);
-      expect(fatigueFraction(40, 30)).toBeGreaterThan(gentle);
+      expect(thresholdFraction(40, 30)).toBeGreaterThan(gentle);
     });
 
     it("lets a thinner sheet cross a fold the thicker one could not", () => {
       // below the knee, the only place a sheet property still matters
       const thin: SheetSpec = { ...DEFAULT_SHEET, substrateMm: 0.05 };
-      expect(fatigueFraction(HINGE, 30, thin)).toBeLessThan(fatigueFraction(HINGE, 30));
-      expect(fatigueFraction(HINGE, 30, thin)).toBeGreaterThan(0);
+      // 10 deg: with the tape's datasheet thickness both sheets saturate by 30 deg
+      expect(thresholdFraction(HINGE, 10, thin)).toBeLessThan(thresholdFraction(HINGE, 10));
+      expect(thresholdFraction(HINGE, 10, thin)).toBeGreaterThan(0);
     });
 
     it("saturates past a knee that the sheet thickness sets, and the knee is low", () => {
-      // 0.4mm over 5mm passes 1% strain by ~12 deg, 0.05mm moves the knee to ~48 deg
+      // Strain is c*theta/w with c = h/2 + a + t. Threshold reached at 31 deg on 0.4mm, 79 deg on 0.05mm.
+      // With eps_f at 3% the knee sits inside the corpus fold angles (median 18.9), so the price discriminates.
       const knee = (spec: SheetSpec): number => {
-        for (let deg = 1; deg < 180; deg++) if (fatigueFraction(HINGE, deg, spec) >= 1) return deg;
+        for (let deg = 1; deg < 180; deg++) if (thresholdFraction(HINGE, deg, spec) >= 1) return deg;
         return 180;
       };
-      expect(knee(DEFAULT_SHEET)).toBeLessThan(20);
-      expect(knee({ ...DEFAULT_SHEET, substrateMm: 0.05 })).toBeGreaterThan(40);
+      expect(knee(DEFAULT_SHEET)).toBe(31);
+      expect(knee({ ...DEFAULT_SHEET, substrateMm: 0.05 })).toBe(79);
     });
   });
 
@@ -139,7 +144,7 @@ describe("model/fold-strain", () => {
 
     it("catches the valley that fatigue lets through", () => {
       // a valley is never in tension, so a valley shut flat would otherwise carry copper face to face for free
-      expect(fatigueFraction(HINGE, -175)).toBe(0);
+      expect(thresholdFraction(HINGE, -175)).toBe(0);
       expect(creaseCostFraction(HINGE, -175)).toBeCloseTo(closureFraction(175), 12);
       expect(creaseCostFraction(HINGE, -175)).toBeGreaterThan(0.8);
     });
@@ -174,8 +179,9 @@ describe("model/fold-strain", () => {
     });
 
     it("does not bind on the sheets this system prints, which is worth stating out loud", () => {
-      // on 0.4mm PLA the width bound is far above 3.25mm tape, so the roll governs, thinner sheets change that
-      expect(maxTraceWidthMm(10)).toBeGreaterThan(100);
+      // on a 0.4mm member the bound is 76.6mm vs 3.25mm tape, so the roll governs, goes as the foil thickness cubed
+      expect(maxTraceWidthMm(10)).toBeCloseTo(76.58, 1);
+      expect(maxTraceWidthMm(10)).toBeGreaterThan(10 * TAPE_MM);
       const foil: SheetSpec = { ...DEFAULT_SHEET, substrateMm: 0.05 };
       expect(maxTraceWidthMm(10, foil)).toBeLessThan(TAPE_MM);
     });
@@ -213,7 +219,9 @@ describe("model/fold-strain", () => {
     it("charges a fatiguing mountain at least the full price, and the worst one double", () => {
       // fatiguing mountains pay at least the flat price, up to twice it at the pattern's worst crossing
       expect(creasePrice(twoTiles("M", 180))).toBe(2000);
-      expect(creasePrice(twoTiles("M", 30))).toBeGreaterThanOrEqual(1000);
+      // 45 deg: 30 deg on this hinge is 2.5% strain, under the 3% threshold, so priced as survivable
+      expect(creasePrice(twoTiles("M", 45))).toBeGreaterThanOrEqual(1000);
+      expect(creasePrice(twoTiles("M", 30))).toBeLessThan(1000);
     });
 
     it("charges a gentle mountain less, which the rule it replaces could not", () => {
@@ -247,15 +255,15 @@ describe("model/fold-strain", () => {
     });
 
     it("narrows the tape itself when the sheet is too thin to carry it", () => {
-      // Copper splints the hinge it crosses, on 0.4mm the roll governs, on a 0.02mm film the sheet does.
-      // The bound goes as the cube of the substrate, and 1.5mm tape no longer binds on 0.05mm film.
+      // copper splints the hinge: the roll governs on 0.4mm, the sheet on film. Bound goes as thickness cubed
       const fold = twoTiles("M", 90);
       const faces = flatFaces(fold);
       const roll = tapeWidthFor(faces);
       const film = tapeWidthFor(faces, undefined, { ...DEFAULT_SHEET, substrateMm: 0.02 });
       expect(film).toBeLessThan(roll);
       // on a printable sheet the roll governs
-      expect(tapeWidthFor(faces, undefined, { ...DEFAULT_SHEET, substrateMm: 0.05 })).toBe(roll);
+      expect(tapeWidthFor(faces, undefined, { ...DEFAULT_SHEET, substrateMm: 0.05 })).toBeLessThan(roll);
+      expect(tapeWidthFor(faces, undefined, { ...DEFAULT_SHEET, substrateMm: 0.1 })).toBe(roll);
       expect(tapeWidthFor(faces, undefined, DEFAULT_SHEET)).toBe(roll);
     });
 
@@ -267,10 +275,10 @@ describe("model/fold-strain", () => {
       const faces = flatFaces(fold);
       const { gaps } = gapGraph(fold, faces);
       const leds = [ledOf(gaps[0]!.faceA, gaps[0]!.faceB), ledOf(gaps[1]!.faceA, gaps[1]!.faceB)];
-      const copper = (fatigueStrain: number): number => {
+      const copper = (routingThresholdStrain: number): number => {
         const r = planRoutes(faces, gaps, { leds, battery: { face: 0 } }, undefined, {
           ...DEFAULT_SHEET,
-          fatigueStrain,
+          routingThresholdStrain,
         });
         let len = 0;
         for (const t of r.traces) {
