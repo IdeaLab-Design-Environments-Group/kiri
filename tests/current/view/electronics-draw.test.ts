@@ -1,7 +1,8 @@
 /** Pure electronics canvas layers: printed sheet draws tiles with gaps, vinyl draws no cuts */
 import { describe, expect, it } from "vitest";
 import type { FlatFace, GapEdge, TilePoly, Vec2 } from "../../../src/model/electronics.js";
-import { batteryParts, ratsnestParts, substrateParts } from "../../../src/view/electronics-draw.js";
+import type { Jump } from "../../../src/model/trace-types.js";
+import { batteryParts, jumpLabels, jumpParts, ratsnestParts, substrateParts } from "../../../src/view/electronics-draw.js";
 
 const id = (p: Vec2): Vec2 => p;
 
@@ -68,5 +69,44 @@ describe("view/electronics-draw", () => {
     expect(svg).toContain("−");
     expect(svg).toContain("el-batt-pwr");
     expect(svg).toContain("el-batt-gnd");
+  });
+});
+
+const jump = (pair: number, net = "n1"): Jump => ({
+  a: { x: 0.2, y: 0.5 }, b: { x: 1.8, y: 0.5 }, net, pair, source: "drawn",
+});
+
+describe("view/electronics-draw › jumps", () => {
+  it("numbers the seams, not the jumps -- two rejoins of one cut are both J1", () => {
+    // label names the cut to solder, one seam can carry several lands named J1
+    expect(jumpLabels([jump(7), jump(2)])).toEqual(["J2", "J1"]);
+    expect(jumpLabels([jump(4, "n1"), jump(4, "n2")])).toEqual(["J1", "J1"]);
+    expect(jumpLabels([])).toEqual([]);
+  });
+
+  it("draws each jump as a dashed link between two marked lands, labelled at both ends", () => {
+    const jumps = [jump(2), jump(7)];
+    const items = jumpParts(jumps, jumpLabels(jumps), id);
+    expect(items.filter((i) => i.kind === "wire" && i.cls === "el-jump")).toHaveLength(2);
+    expect(items.filter((i) => i.kind === "dot" && i.cls === "el-jump-land")).toHaveLength(4);
+    const texts = items.filter((i) => i.kind === "text" && i.cls === "el-jump-label");
+    expect(texts).toHaveLength(4);
+    // both ends of one jump share a name
+    expect(texts.map((t) => (t as { value: string }).value)).toEqual(["J1", "J1", "J2", "J2"]);
+  });
+
+  it("puts the lands where the jump's ends are, and the label clear of them", () => {
+    const [j] = [jump(0)];
+    const items = jumpParts([j!], ["J1"], id);
+    const dots = items.filter((i) => i.kind === "dot") as { x: number; y: number }[];
+    expect(dots.map((d) => ({ x: d.x, y: d.y }))).toEqual([j!.a, j!.b]);
+    const texts = items.filter((i) => i.kind === "text") as { x: number; y: number }[];
+    // Offset off the land, so the name does not sit on the ring it names.
+    expect(texts[0]!.x).toBeGreaterThan(j!.a.x);
+    expect(texts[0]!.y).toBeLessThan(j!.a.y);
+  });
+
+  it("draws nothing when there are no jumps", () => {
+    expect(jumpParts([], [], id)).toEqual([]);
   });
 });

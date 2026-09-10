@@ -49,6 +49,8 @@ const OVERLAY_COLOURS: Record<AnchoredMesh["kind"], number> = {
   "batt-pwr": hexColour(SVGPCB_COLOURS.mask),
   "batt-gnd": hexColour(SVGPCB_COLOURS.mask),
   mark: 0xffffff,
+  // jump: hand-soldered wire across a seam, violet to match .el-jump on the flat canvas
+  jump: 0x8b5cf6,
 };
 
 export class SimCanvas implements SimView {

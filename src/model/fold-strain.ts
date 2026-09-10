@@ -1,6 +1,6 @@
 /**
- * Copper strain from folding: ε = c·θ/w, c = h/2 + a + t, see outerFibreMm.
- * Tension (mountain) is charged against routingThresholdStrain, compression only via closureFraction.
+ * Copper strain from folding: ε = c·θ/w, c = h/2 + a + t. Tension (mountain) is priced against
+ * routingThresholdStrain, compression is unpriced though it still raises resistance.
  */
 
 /** Sheet and copper properties, in mm and GPa */
@@ -155,8 +155,8 @@ export function strainBand(
 }
 
 /**
- * Traceform crease price from ε = (h/2 + t)·θ/w, as a fraction in [0, 2].
- * Compression free, survivable ε/ε_f, fatiguing 1 + min(1, ε/εMax), max with closureFraction.
+ * Traceform crease price in [0, 2]: compression free, survivable ε/ε_f, fatiguing 1 + min(1, ε/εMax).
+ * εMax is the pattern's worst strain, so costs don't compare across patterns. Max with closureFraction.
  */
 export function traceformCreaseFraction(
   hingeMm: number,

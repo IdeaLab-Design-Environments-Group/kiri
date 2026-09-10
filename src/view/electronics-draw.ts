@@ -3,6 +3,7 @@
  * Printed draws tiles with hinge gaps, vinyl is one sheet with creases as score lines.
  */
 import type { FlatFace, GapEdge, TilePoly, Vec2 } from "../model/electronics.js";
+import type { Jump } from "../model/trace-types.js";
 import type { SimMaterial } from "../sim/index.js";
 import { sceneSvg, type SceneItem } from "./pcb-scene.js";
 
@@ -106,6 +107,46 @@ export function ratsnestParts(
     }
   }
   return rats.length ? [sceneSvg(rats)] : [];
+}
+
+/** Jump marker sizes in sheet mm, fixed since none is copper, label matches the designator size */
+const JUMP_LAND_R = 0.9;
+const JUMP_LABEL_SIZE = 1.5;
+/** Label offset from the land, up and right of the dashed link */
+const JUMP_LABEL_OFF = 1.2;
+
+// jumpLabels lives in model/ so the export can use it, re-exported for the canvas
+export { jumpLabels } from "../model/manual-jump.js";
+
+/**
+ * Jump: dashed link, land rings and labels at both ends, drawn as "wire" like the ratsnest. The lands
+ * are ordinary Trace2Ds drawn elsewhere. labels is index-aligned with jumps, from jumpLabels.
+ */
+export function jumpParts(jumps: Jump[], labels: string[], tp: (p: Vec2) => Vec2): SceneItem[] {
+  const out: SceneItem[] = [];
+  for (const [i, j] of jumps.entries()) {
+    const a = tp(j.a), b = tp(j.b);
+    out.push({
+      kind: "wire",
+      d: `M ${ptStr(a)} L ${ptStr(b)}`,
+      cls: "el-jump",
+      // one screen pixel via vector-effect, like the ratsnest
+      width: 1,
+    });
+    const label = labels[i] ?? "";
+    for (const c of [a, b]) out.push({ kind: "dot", x: c.x, y: c.y, r: JUMP_LAND_R, cls: "el-jump-land" });
+    for (const c of [a, b]) {
+      out.push({
+        kind: "text",
+        x: c.x + JUMP_LABEL_OFF,
+        y: c.y - JUMP_LABEL_OFF,
+        size: JUMP_LABEL_SIZE,
+        cls: "el-jump-label",
+        value: label,
+      });
+    }
+  }
+  return out;
 }
 
 /** Battery as red PWR and dark GND squares, half is the router's settled size so drawn and planned match */

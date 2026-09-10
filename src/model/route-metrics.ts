@@ -1,6 +1,6 @@
 /** Scores routing plans. Pure functions of laid copper, ranked by PlanKey via lexLess, worst fault first. */
 import type { Vec2 } from "./electronics.js";
-import type { PadPair, Trace2D } from "./trace-types.js";
+import type { Jump, PadPair, Trace2D } from "./trace-types.js";
 import {
   cross,
   isOrigin,
@@ -58,6 +58,25 @@ export function countNetCrossings(traces: Trace2D[]): number {
           if (segsCross(A.pts[a - 1]!, A.pts[a]!, B.pts[b - 1]!, B.pts[b]!)) n++;
         }
       }
+    }
+  }
+  return n;
+}
+
+/**
+ * Pairs of different-net jumps with lands under a tape width apart (strict <).
+ * For scripts and tests only, never part of PlanKey.
+ */
+export function countJumpClashes(jumps: Jump[], tapeW: number): number {
+  let n = 0;
+  for (let i = 0; i < jumps.length; i++) {
+    for (let j = i + 1; j < jumps.length; j++) {
+      const A = jumps[i]!, B = jumps[j]!;
+      if (A.net === B.net) continue; // same-net land pairs are how jumps rejoin a net
+      const shared = [A.a, A.b].some((p) =>
+        [B.a, B.b].some((q) => len(sub(q, p)) < tapeW),
+      );
+      if (shared) n++;
     }
   }
   return n;

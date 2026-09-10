@@ -6,14 +6,11 @@ import {
   type GapEdge,
   type Vec2,
 } from "./electronics.js";
-import {
-  TAPE_MM,
-  batteryTerminals,
-  ledSeat,
-  patternDiag,
-  seatLed,
-  type Trace2D,
-} from "./electronics-routing.js";
+// import from the leaves: electronics-routing.ts reaches manual-jump.ts, so importing it closes a cycle (R11)
+import { TAPE_MM } from "./tape-width.js";
+import { patternDiag } from "./trace-geometry.js";
+import { batteryTerminals, ledSeat, seatLed } from "./pad-landing.js";
+import type { Trace2D } from "./trace-types.js";
 import { padPosition } from "./netlist.js";
 import { footprintById } from "./library.js";
 

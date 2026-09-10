@@ -21,7 +21,9 @@ import {
   type Mirror,
   type PlacedPartMark,
 } from "./copper-svg-export.js";
+import type { Jump } from "./trace-types.js";
 import type { SheetSpec } from "./fold-strain.js";
+import type { FoldAdjacency } from "./fold-adjacency.js";
 
 export interface ElectronicsDesignAdapter {
   route(input: RouteCircuitInput): RoutedCircuit;
@@ -39,6 +41,8 @@ export interface RouteCircuitInput {
   circuit: Circuit;
   sheetMm?: number;
   sheet?: SheetSpec;
+  /** Cuts rejoined when folded, so nets may jump one. Absent routes without jumps. */
+  adjacency?: FoldAdjacency;
 }
 
 export interface TapeMeasureInput {
@@ -67,6 +71,8 @@ export interface CopperExportInput {
   resistors?: { a: Vec2; b: Vec2 }[];
   switches?: { a: Vec2; b: Vec2; flip?: boolean }[];
   parts?: PlacedPartMark[];
+  /** Jumps on this side. The carrier marks them, both files count them. */
+  jumps?: Jump[];
 }
 
 export interface CarrierExportInput extends CopperExportInput {
@@ -74,13 +80,16 @@ export interface CarrierExportInput extends CopperExportInput {
 }
 
 export const defaultElectronicsDesign: ElectronicsDesignAdapter = {
-  route: ({ faces, gaps, circuit, sheetMm, sheet }) => planRoutes(faces, gaps, circuit, sheetMm, sheet),
+  route: ({ faces, gaps, circuit, sheetMm, sheet, adjacency }) =>
+    planRoutes(faces, gaps, circuit, sheetMm, sheet, undefined, undefined, undefined, adjacency ?? null),
   tapeWidth: ({ faces, sheetMm, sheet, circuit }) => tapeWidthFor(faces, sheetMm, sheet, circuit),
   tapeMm: ({ faces, sheetMm, sheet, circuit }) => tapeMmFor(faces, sheetMm, sheet, circuit),
   batteryTerminals: ({ centre, diag, poly, tapeW }) => batteryTerminals(centre, diag, poly, tapeW),
   patternDiag,
-  strips: ({ fold, traces, tapeW, baseName, pads, mirror, sheetMm, resistors, switches, parts }) =>
-    buildCopperSvgExport(fold, traces, tapeW, baseName, pads, mirror, sheetMm, resistors, switches, parts),
-  carrier: ({ fold, traces, tapeW, baseName, keepOff, mirror, sheetMm, pads, resistors, switches, parts }) =>
-    buildCopperCarrierExport(fold, traces, tapeW, baseName, keepOff, mirror, sheetMm, pads, resistors, switches, parts),
+  strips: ({ fold, traces, tapeW, baseName, pads, mirror, sheetMm, resistors, switches, parts, jumps }) =>
+    buildCopperSvgExport(fold, traces, tapeW, baseName, pads, mirror, sheetMm, resistors, switches, parts, jumps),
+  carrier: ({ fold, traces, tapeW, baseName, keepOff, mirror, sheetMm, pads, resistors, switches, parts, jumps }) =>
+    buildCopperCarrierExport(
+      fold, traces, tapeW, baseName, keepOff, mirror, sheetMm, pads, resistors, switches, parts, jumps,
+    ),
 };

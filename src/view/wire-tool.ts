@@ -12,8 +12,7 @@ import {
   type WireVertex,
 } from "../model/manual-wire.js";
 import { checkWire, type WireFault } from "../model/wire-rules.js";
-import { terminals } from "../model/footprint.js";
-import { footprintById } from "../model/library.js";
+import { dist, netOf, snapVertex } from "./wire-snap.js";
 import { ptStr, sceneSvg, type SceneItem } from "./pcb-scene.js";
 
 /** What the tool needs of the editor, in ElectronicsModal's own terms. DOM is one innerHTML */
@@ -298,55 +297,9 @@ export class WireTool {
 
   // ---- hit-testing and snapping -------------------------------------------
 
-  /**
-   * Snap by priority: part pad, LED leg, battery terminal, else none. Nearness only within a tier.
-   * Returns a symbolic vertex so the wire follows a moved part. No grid.
-   */
+  /** Where a tap attaches, via snapVertex in wire-snap.ts */
   private snap(at: Vec2): WireVertex {
-    const r = this.host.snapRadiusFlat();
-    for (const tier of this.snapTargets()) {
-      const best = this.nearestVertex(tier, at, r);
-      if (best) return best;
-    }
-    return { kind: "free", x: at.x, y: at.y };
-  }
-
-  /** Everything a wire can attach to, in snap priority order: pads, then LED legs, then battery terminals. */
-  private snapTargets(): WireVertex[][] {
-    const c = this.host.context().circuit;
-    const pads: WireVertex[] = [];
-    (c.parts ?? []).forEach((part, i) => {
-      const fp = footprintById(part.component);
-      if (!fp) return;
-      // terminals only, mounting pegs carry no signal
-      for (const [name] of terminals(fp)) pads.push({ kind: "pad", part: i, pad: name });
-    });
-    const legs: WireVertex[] = [];
-    (c.leds ?? []).forEach((_, i) => {
-      legs.push({ kind: "led", led: i, leg: 0 });
-      legs.push({ kind: "led", led: i, leg: 1 });
-    });
-    const batt: WireVertex[] = c.battery
-      ? [{ kind: "battery", side: "pwr" }, { kind: "battery", side: "gnd" }]
-      : [];
-    return [pads, legs, batt];
-  }
-
-  /** The nearest of these vertices to `at` within `r`, by where each one currently resolves. */
-  private nearestVertex(list: WireVertex[], at: Vec2, r: number): WireVertex | null {
-    const ctx = this.host.context();
-    let best: WireVertex | null = null;
-    let bestD = r;
-    for (const v of list) {
-      const p = resolveVertex(v, ctx);
-      if (!p) continue; // dangling: the part is gone, or the hinge under the chip is
-      const d = dist(p, at);
-      if (d <= bestD) {
-        bestD = d;
-        best = v;
-      }
-    }
-    return best;
+    return snapVertex(at, this.host.context(), this.host.snapRadiusFlat());
   }
 
   /** Handle under a tap, on the draft or the selected wire only. Dangling vertices can be grabbed */
@@ -405,19 +358,9 @@ export class WireTool {
     return `w${n}`;
   }
 
-  /**
-   * Net a run of vertices is drawn on, first answer wins. Avoids false crosses-net errors.
-   * LED legs name no net, the router picks which leg takes which rail.
-   */
+  /** Net of a run of vertices, via netOf in wire-snap.ts */
   private netOf(pts: WireVertex[]): string | undefined {
-    const c = this.host.circuit();
-    for (const v of pts) {
-      if (v.kind === "battery") return v.side;
-      if (v.kind !== "pad") continue;
-      const t = (c.terminals ?? []).find((t) => t.part === v.part && t.pad === v.pad);
-      if (t) return t.net;
-    }
-    return undefined;
+    return netOf(pts, this.host.circuit());
   }
 
   /** Fill in an edited wire's inferred net, never overwriting one it has */
@@ -532,10 +475,6 @@ export class WireTool {
 /** Placed vertices the copper runs through, dangling ones dropped as resolveWire does */
 function onWire(placed: (Placed | null)[]): Vec2[] {
   return placed.filter((p): p is Placed => !!p && !p.dangling).map((p) => p.at);
-}
-
-function dist(a: Vec2, b: Vec2): number {
-  return Math.hypot(a.x - b.x, a.y - b.y);
 }
 
 /** Distance from p to segment ab, for hit-testing a wire */

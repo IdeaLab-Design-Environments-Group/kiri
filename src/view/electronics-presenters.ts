@@ -315,6 +315,8 @@ export interface StatusInput {
   wiring: boolean;
   wireFaults: readonly { kind: string; why: string }[];
   wireDrawing: boolean;
+  /** Hand-drawn jump count, absent when there is no jump tool */
+  jumpCount?: number;
   stale: boolean;
   autoRoute: boolean;
   /** Parts on rails, see placedCount */
@@ -352,6 +354,9 @@ export function statusLine(input: StatusInput): string {
   // hand wire count, plus faults on the wire being drawn
   const wires = input.wireCount;
   if (wires > 0) msg += ` · ${wires} hand wire${wires === 1 ? "" : "s"}`;
+  // jumps listed beside wires, each is a pair of lands to solder after folding
+  const jumps = input.jumpCount ?? 0;
+  if (jumps > 0) msg += ` · ${jumps} jump${jumps === 1 ? "" : "s"}`;
   if (input.wiring) {
     // errors: cannot be cut. Warnings: can, at a cost. Rules from wire-rules.ts to match isBuildable
     const faults = input.wireFaults;

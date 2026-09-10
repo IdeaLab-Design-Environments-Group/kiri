@@ -26,8 +26,9 @@ import {
   type SheetSpec,
 } from "./fold-strain.js";
 import { CALIBRATED_DEMAND, tapeMmForDemand, traceDemand } from "./tape-demand.js";
-import { resolveNetlist, type NetlistFault } from "./netlist.js";
-import { planNets, type RoutedNet } from "./net-routing.js";
+// netlist routing, see net-routing.ts
+import { routeDeclaredNets } from "./net-routing.js";
+import type { FoldAdjacency } from "./fold-adjacency.js";
 import { type Box, type Footprint, type Pad, padAt, padSize } from "./footprint.js";
 import {
   add,
@@ -85,7 +86,12 @@ export type {
 } from "./trace-types.js";
 
 export { crossesAny, patternDiag, ptKey, segsCross } from "./trace-geometry.js";
+
+/** RoutedCircuit from routed-circuit.ts, re-exported */
+export { EMPTY_ROUTE, type RoutedCircuit } from "./routed-circuit.js";
+import type { RoutedCircuit } from "./routed-circuit.js";
 import { type Target, nearestTour, tourOf, twoOpt } from "./led-tour.js";
+import { seatLedLegs } from "./led-legs.js";
 import { asTree, dodgeChips, junctions, straighten } from "./trace-shaping.js";
 import {
   SWITCH_GAP_MM,
@@ -204,37 +210,6 @@ export {
   type PlanKey,
 } from "./route-metrics.js";
 
-/** One strip of copper tape: centreline and net */
-export interface RoutedCircuit {
-  traces: Trace2D[];
-  /** Aligned with circuit.leds, unroutable ones get zeroed pads */
-  pads: PadPair[];
-  /** LEDs with no copper: no battery, no gap, no path, or no seat (see seatLed). Their pads are zeroed. */
-  unreachable: number[];
-  /** Where each resistor landed: the two ends of the break its leads bridge */
-  resistors: PartSpan[];
-  /** Same for each switch: the break between its second and third pin */
-  switches: PartSpan[];
-  /** Every other library part, with the component id it was placed from. Empty array if none. */
-  parts: PartPlacement[];
-  /** Per declared net: copper laid and unreached terminals. Empty if the circuit has no nets. */
-  nets: RoutedNet[];
-  /** Netlist faults, separate from routing faults. Always an array. */
-  netFaults: NetlistFault[];
-  /**
-   * Whether the plan's circuit had a battery. Recorded since the live circuit may be newer than the plan.
-   * Missing reads as no battery.
-   */
-  battery?: boolean;
-  /** LEDs whose package does not fit their hinge. Subset of unreachable, since the fix differs. */
-  unseated: number[];
-}
-
-/** Where a placed library part landed */
-export const EMPTY_ROUTE: RoutedCircuit = {
-  traces: [], pads: [], unreachable: [], unseated: [], resistors: [], switches: [], parts: [], nets: [], netFaults: [],
-};
-
 /** Extra cost to pass a hinge with an LED on it. Finite so dead-end tiles stay reachable. */
 /** Pad step-off and max shortcut reach toward the mate pad, as fractions of the LED's pad gap */
 const PAD_STEP_OFF = 0.5;
@@ -273,6 +248,11 @@ export function planRoutes(
    */
   bandCap: number = STRAIN_BAND_CAP,
   graded: boolean = true,
+  /**
+   * Cuts the folded artifact rejoins, so declared nets may cross them. See fold-adjacency.ts.
+   * Bus stays jump-free (D9 / P4). Null matches routing without jumps.
+   */
+  adjacency: FoldAdjacency | null = null,
 ): RoutedCircuit {
   // append new optional params, never insert: an inserted one compiles and silently gets the wrong argument
   const pads: PadPair[] = circuit.leds.map(() => ({ pwr: { x: 0, y: 0 }, gnd: { x: 0, y: 0 } }));
@@ -283,11 +263,12 @@ export function planRoutes(
     // still route the netlist, it needs no battery
     const only = routeDeclaredNets(
       circuit, faces, gaps, tapeWidthFor(faces, sheetMm, sheet, circuit), [], sheet,
-      tapeMmFor(faces, sheetMm, sheet, circuit),
+      tapeMmFor(faces, sheetMm, sheet, circuit), undefined, adjacency,
     );
     return {
       traces: only.traces, pads, unreachable, unseated: [], resistors: [], switches: [], parts: [],
       nets: only.nets, netFaults: only.faults, battery: !!circuit.battery,
+      ...(only.jumps.length ? { jumps: only.jumps } : {}),
     };
   }
 
@@ -325,14 +306,16 @@ export function planRoutes(
   if (!targets.length) {
     // No LEDs, but declared nets may still need routing.
     // Pass the battery squares so the netlist can reach them, see netlist.ts BATTERY_PART.
-    const only = routeDeclaredNets(circuit, faces, gaps, tapeW, [], sheet, tapeMm, term);
+    const only = routeDeclaredNets(circuit, faces, gaps, tapeW, [], sheet, tapeMm, term, adjacency);
     return {
       traces: only.traces, pads, unreachable, unseated: [], resistors: [], switches: [], parts: [],
       nets: only.nets, netFaults: only.faults, battery: !!circuit.battery,
+      ...(only.jumps.length ? { jumps: only.jumps } : {}),
     };
   }
 
-  // Drop LEDs on islands the battery cannot reach. Crease crossing penalty scales with the diagonal.
+  // drop LEDs the battery can't reach over material
+  // crossing penalty scales with the bbox diagonal as in the paper (D9 / P4)
   const corridor = buildCorridor(
     faces, gaps, patternDiag(faces) * creasePenaltyFrac, tapeW, sheet, tapeMm, bandCap, graded);
   const reach = reachableFaces(corridor, battery.face);
@@ -346,10 +329,11 @@ export function planRoutes(
   if (!targets.length) {
     // No LEDs, but declared nets may still need routing.
     // Pass the battery squares so the netlist can reach them, see netlist.ts BATTERY_PART.
-    const only = routeDeclaredNets(circuit, faces, gaps, tapeW, [], sheet, tapeMm, term);
+    const only = routeDeclaredNets(circuit, faces, gaps, tapeW, [], sheet, tapeMm, term, adjacency);
     return {
       traces: only.traces, pads, unreachable, unseated: [], resistors: [], switches: [], parts: [],
       nets: only.nets, netFaults: only.faults, battery: !!circuit.battery,
+      ...(only.jumps.length ? { jumps: only.jumps } : {}),
     };
   }
 
@@ -906,7 +890,7 @@ export function planRoutes(
 
   const busTraces = [...seatLedLegs(partTraces, targets, pads), ...swLands, ...partLands];
   // Route declared nets after the bus, around it. Bus copper is pinned to hinges, nets can go anywhere.
-  const netted = routeDeclaredNets(circuit, faces, gaps, tapeW, busTraces, sheet, tapeMm, term);
+  const netted = routeDeclaredNets(circuit, faces, gaps, tapeW, busTraces, sheet, tapeMm, term, adjacency);
 
   return {
     traces: [...busTraces, ...netted.traces],
@@ -919,95 +903,7 @@ export function planRoutes(
     nets: netted.nets,
     netFaults: netted.faults,
     battery: !!circuit.battery,
+    ...(netted.jumps.length ? { jumps: netted.jumps } : {}),
   };
-}
-
-/** Does a tape strip from a to b stay on the material. Checks both strip edges. Shared with wire rules. */
-/**
- * Route the author's declared nets clear of the bus and each other.
- * Bus runs come tagged with their rail net, so a net named pwr or gnd taps that rail.
- */
-function routeDeclaredNets(
-  circuit: Circuit,
-  faces: FlatFace[],
-  gaps: GapEdge[],
-  tapeW: number,
-  bus: Trace2D[],
-  sheet: SheetSpec = DEFAULT_SHEET,
-  tapeMm: number = TAPE_MM,
-  /** Battery terminal squares for the netlist to route to, see netlist.ts BATTERY_PART */
-  batteryPads?: { pwr: Vec2; gnd: Vec2 },
-): { traces: Trace2D[]; nets: RoutedNet[]; faults: NetlistFault[] } {
-  if (!circuit.nets?.length) return { traces: [], nets: [], faults: [] };
-  // keep rail widths so nets clear the narrowed rail
-  const rails = bus.map((t) => ({
-    net: t.net,
-    pts: t.pts,
-    ...(t.widths ? { widths: t.widths } : t.width !== undefined ? { widths: t.pts.map(() => t.width!) } : {}),
-  }));
-  const { nets, faults, fields, pads } =
-    resolveNetlist(circuit, tapeW, tapeMm, new Set(rails.map((r) => r.net)), batteryPads);
-  if (!nets.length) return { traces: [], nets: [], faults };
-  // Bus goes in as rails only. Passed also as obstacles, the untagged copy blocks every tap.
-  const routed = planNets(nets, faces, gaps, tapeW, [], sheet, tapeMm, rails, fields, pads);
-  return { traces: routed.traces, nets: routed.nets, faults };
-}
-
-/**
- * Copper under each LED leg, laid as an extension of the rail that ends on the pad.
- * Always laid, outboard of where the rail stops, skipped where the rail already runs down the leg.
- */
-function seatLedLegs(laid: Trace2D[], targets: Target[], pads: PadPair[]): Trace2D[] {
-  // Worked on a copy: `laid` is the routed set and the caller still holds it.
-  const runs: Trace2D[] = laid.map((t) => ({ ...t, pts: [...t.pts] }));
-  for (const t of targets) {
-    const pair = pads[t.slot];
-    if (!pair?.component) continue;
-    for (const net of ["pwr", "gnd"] as const) {
-      const own = net === "pwr" ? pair.pwr : pair.gnd;
-      const mate = net === "pwr" ? pair.gnd : pair.pwr;
-      const axis = unit(sub(own, mate));
-      const anchor = add(own, scale(axis, t.reach));
-      const already = runs.some(
-        (r) =>
-          r.net === net &&
-          r.pts.some(
-            (p, i) =>
-              i > 0 &&
-              ((near(p, own) && near(r.pts[i - 1]!, anchor)) ||
-                (near(p, anchor) && near(r.pts[i - 1]!, own))),
-          ),
-      );
-      if (already) continue;
-      // Extend the run ending on this pad, but only if the leg continues the run's direction.
-      // A run arriving from outboard would fold back and spike copper into the chip's body gap.
-      const host = runs.find((r) => r.net === net && (near(r.pts[0]!, own) || near(r.pts[r.pts.length - 1]!, own)));
-      if (host) {
-        const atEnd = near(host.pts[host.pts.length - 1]!, own);
-        const prev = atEnd ? host.pts[host.pts.length - 2] : host.pts[1];
-        // Which way the run was travelling as it arrived, against the way the leg goes.
-        const came = prev ? unit(sub(own, prev)) : axis;
-        const carriesOn = came.x * axis.x + came.y * axis.y > 0;
-        if (carriesOn) {
-          if (atEnd) host.pts.push(anchor);
-          else host.pts.unshift(anchor);
-          continue;
-        }
-        // Run reaches the pad at an angle, so its square end cap pokes into the body gap.
-        // Bring the last stretch onto the LED axis so the cap sits square to the gap.
-        if (prev && Math.abs(came.x * axis.x + came.y * axis.y) < 0.999) {
-          // outboard side, inboard would lay copper across the gap
-          const along = anchor;
-          if (atEnd) host.pts.splice(host.pts.length - 1, 0, along);
-          else host.pts.splice(1, 0, along);
-        }
-      } else {
-        // Separate full-width stub along the leg where no run ends on this pad.
-        // A run passing the pad is narrowed by landingWidth, which leaves the pad under-covered.
-        runs.push({ net, pts: [own, anchor] });
-      }
-    }
-  }
-  return runs;
 }
 

@@ -19,6 +19,8 @@ import {
 } from "../model/electronics-routing.js";
 import { DEFAULT_SHEET, type SheetSpec } from "../model/fold-strain.js";
 import { manualTraces } from "../model/manual-wire.js";
+import { jumpLandTraces, manualJumps } from "../model/manual-jump.js";
+import { foldAdjacency } from "../model/fold-adjacency.js";
 
 /** The flat pattern the electronics tool currently targets, or null if none is shown. */
 export function resolveElectronicsTarget(
@@ -53,18 +55,30 @@ export function resolveFoldedCopperOverlay({
   sheet = DEFAULT_SHEET,
 }: FoldedOverlayInput): AnchoredMesh[] {
   const circuit = stored ?? EMPTY_CIRCUIT;
-  if (!fold || (!circuit.leds.length && !circuit.battery && !circuit.wires?.length)) return [];
+  // skip empty circuits so they don't route every frame, a lone jump still counts as content
+  const bare =
+    !circuit.leds.length && !circuit.battery && !circuit.wires?.length && !circuit.jumps?.length;
+  if (!fold || bare) return [];
   try {
     const faces = flatFaces(fold);
     const gaps = gapGraph(fold, faces, tileGap).gaps;
-    const routed = planRoutes(faces, gaps, circuit, sheetMm, sheet);
+    // fold adjacency is per pattern and the costly part of a jump, compute once
+    const adjacency = foldAdjacency(fold, faces);
+    const routed = planRoutes(faces, gaps, circuit, sheetMm, sheet, undefined, undefined, undefined, adjacency);
     const tapeW = tapeWidthFor(faces, sheetMm, sheet, circuit);
     const face = circuit.battery ? faces[circuit.battery.face] : null;
     const term = face
       ? batteryTerminals(face.centroid, patternDiag(faces), face.poly, tapeW)
       : null;
     const drawn = manualTraces({ faces, gaps, circuit, tapeW });
-    return anchorOverlay([...drawn, ...routed.traces], routed.pads, term, tapeW, faces);
+    const jumps = manualJumps({ faces, gaps, circuit, tapeW, adjacency });
+    // jump lands are plain copper (D8), only the ribbon across the seam is a jump
+    const lands = jumpLandTraces(jumps, tapeW, faces);
+    // router jumps join the drawn ones, their lands are already in routed.traces
+    return anchorOverlay(
+      [...drawn, ...lands, ...routed.traces], routed.pads, term, tapeW, faces,
+      [...jumps, ...(routed.jumps ?? [])],
+    );
   } catch {
     return [];
   }
