@@ -38,7 +38,7 @@ exportModal.mountTrigger(header.element); // …then Export SVG…
 electronics.mountTrigger(header.element); // …then Electronics (LED copper-tape routing)…
 examples.mountTrigger(header.element); // then Examples
 tutorials.mountTrigger(header.element); // then Tutorials
-header.appendActionButtons(); // …then Create / Load sample / Kirigamize ▶
+header.appendActionButtons(); // …then Create / Load sample / cut&fold ▶
 document.querySelector(".app-header")?.appendChild(header.element);
 
 // ---- Controller -----------------------------------------------------------

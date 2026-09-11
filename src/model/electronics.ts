@@ -5,7 +5,6 @@
  */
 import type { FoldFile } from "./fold-file.js";
 import type { ManualWire } from "./manual-wire.js";
-import type { ManualJump } from "./manual-jump.js";
 import { TILE_INSET_FRAC } from "./tile-subdiv.js";
 export interface Vec2 {
   x: number;
@@ -55,8 +54,6 @@ export interface Terminal {
   terminals?: Terminal[];
   /** Copper the author drew by hand. Fixed: the router treats it as an obstacle, never re-plans it. */
   wires?: ManualWire[];
-  /** Hand-drawn seam rejoins to solder after folding, see ManualJump. Absent means none. */
-  jumps?: ManualJump[];
   leds: Led[];
   battery: Battery | null;
   /** Series resistors. Optional so circuits saved before they existed still load. */

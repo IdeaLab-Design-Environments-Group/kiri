@@ -126,27 +126,6 @@ export interface CorridorBridge {
   price: number;
   /** Maximised along the route, like a crease's `band`. */
   band: number;
-  /**
-   * Hop kind, default "bridge" across a narrow opening. A "jump" links two lips soldered after folding,
-   * so its flat length is free and it has no strain band.
-   */
-  kind?: "bridge" | "jump";
-  /** For a jump: index into `FoldAdjacency.pairs` of the seam it crosses. */
-  pair?: number;
-}
-
-/** Hand-soldered rejoin across a cut: lands a and b on the two lips of seam pair. Never part of a Trace2D. */
-export interface Jump {
-  a: Vec2;
-  b: Vec2;
-  net: string;
-  pair: number;
-  /** Drawn by the author with the Jump tool, or emitted by the router. */
-  source: "drawn" | "routed";
-  /** The `ManualJump.id` a drawn jump came from. */
-  id?: string;
-  dirA?: Vec2;
-  dirB?: Vec2;
 }
 
 /** Unordered key for the edge between two vertex ids. */

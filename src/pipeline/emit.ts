@@ -6,7 +6,7 @@
 import { KEYS, validateEdgeCutTypes, validateMoleculeArrays } from "@dayangac/fkld";
 import { computeTheta, computeW } from "@kirigami/model/geometry.js";
 import type { FoldFile } from "../model/fold-file.js";
-import { edgeKey, edgeLength } from "./mesh.js";
+import { edgeLength } from "./mesh.js";
 import {
   PipelineError,
   type CutPlan,
@@ -18,30 +18,6 @@ import {
 
 /** Per-vertex driven flag key, read by src/sim/fold-adapter.ts */
 export const DRIVEN_KEY = "fkld:vertices_driven";
-
-/**
- * Lip peer per edge: [peerEdge, aligned] on the two C edges of a cut, else null.
- * aligned = 1 when matching indices meet on folding. Unregistered fkld: key, copied in fold-adjacency.ts.
- */
-export const LIP_PEER_KEY = "fkld:edges_lipPeer";
-
-/** Lip-peer array for LIP_PEER_KEY. A lip missing one edge leaves both entries null. */
-export function lipPeerArray(sheet: Sheet): ([number, 0 | 1] | null)[] {
-  const peer = new Array<[number, 0 | 1] | null>(sheet.edges.length).fill(null);
-  const byKey = new Map<string, number>();
-  sheet.edges.forEach((e, i) => byKey.set(edgeKey(e.a, e.b), i));
-  for (const lip of sheet.lips) {
-    const eA = byKey.get(edgeKey(lip.lipA[0], lip.lipA[1]));
-    const eB = byKey.get(edgeKey(lip.lipB[0], lip.lipB[1]));
-    if (eA === undefined || eB === undefined) continue;
-    const firstA = sheet.edges[eA].a === lip.lipA[0];
-    const firstB = sheet.edges[eB].a === lip.lipB[0];
-    const aligned = firstA === firstB ? 1 : 0;
-    peer[eA] = [eB, aligned];
-    peer[eB] = [eA, aligned];
-  }
-  return peer;
-}
 
 export interface EmitOptions {
   creator?: string;
@@ -111,9 +87,6 @@ export function emitFkld(sheet: Sheet, opts: EmitOptions): FoldFile {
     }
   }
 
-  // --- fold adjacency: which two C edges are one cut's lips -----------------
-  const lipPeer = lipPeerArray(sheet);
-
   const file: FoldFile = {
     file_spec: 1.2,
     file_creator: opts.creator ?? "Kiri",
@@ -143,7 +116,6 @@ export function emitFkld(sheet: Sheet, opts: EmitOptions): FoldFile {
       sheet: { ...sheet.sheetRect },
     },
     [DRIVEN_KEY]: driven,
-    [LIP_PEER_KEY]: lipPeer,
     file_frames: [
       {
         frame_classes: ["foldedForm"],
@@ -165,19 +137,6 @@ export function emitFkld(sheet: Sheet, opts: EmitOptions): FoldFile {
   });
   if (!molRes.ok) {
     throw new PipelineError("emit", `molecule validation failed: ${molRes.errors[0]?.message}`, molRes.errors);
-  }
-
-  for (let e = 0; e < nE; e++) {
-    const entry = lipPeer[e];
-    if (entry === null) continue;
-    const [p, aligned] = entry;
-    if (edges_assignment[e] !== "C" || edges_assignment[p] !== "C") {
-      throw new PipelineError("emit", `lip peer on non-cut edge ${e}→${p} (${edges_assignment[e]}/${edges_assignment[p]})`);
-    }
-    const back = lipPeer[p];
-    if (back === null || back[0] !== e || back[1] !== aligned) {
-      throw new PipelineError("emit", `lip peer is not symmetric at edge ${e} (peer ${p})`);
-    }
   }
 
   return file;

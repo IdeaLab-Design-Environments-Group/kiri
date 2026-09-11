@@ -97,7 +97,7 @@ describe("model/wire-export", () => {
     expect(traces).toHaveLength(1);
 
     const out = buildCopperSvgExport(ctx.fold as never, traces, ctx.tapeW);
-    expect(out.counts).toEqual({ pwr: 1, gnd: 0, jumps: 0 });
+    expect(out.counts).toEqual({ pwr: 1, gnd: 0 });
 
     // emitted ring is the trace's strip outline on the sheet, same geometry as a routed run
     const { T } = sheetFrame(ctx.fold as never);
@@ -166,7 +166,7 @@ describe("model/wire-export", () => {
     expect(traces).toEqual([]);
 
     const out = buildCopperSvgExport(ctx.fold as never, traces, ctx.tapeW);
-    expect(out.counts).toEqual({ pwr: 0, gnd: 0, jumps: 0 });
+    expect(out.counts).toEqual({ pwr: 0, gnd: 0 });
     expect(ringsOf(out.svg, "pwr")).toHaveLength(0);
     expect(anchorOverlay(traces, [], null, ctx.tapeW, ctx.faces)).toEqual([]);
   });

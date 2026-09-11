@@ -16,7 +16,7 @@ describe("view/header-actions", () => {
     const children = Array.from(header.element.children) as any[];
     // [Create pyramid] [Kirigamize ▶]. Load sample is in the viewer toolbar
     expect(children.map((c) => c.tagName)).toEqual(["button", "button"]);
-    expect(children.map((c) => c.textContent)).toEqual(["Create pyramid", "Kirigamize ▶"]);
+    expect(children.map((c) => c.textContent)).toEqual(["create pyramid", "cut&fold ▶"]);
   });
 
   it("fires registered handlers and toggles disabled state", () => {

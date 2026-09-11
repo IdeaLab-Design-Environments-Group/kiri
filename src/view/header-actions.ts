@@ -1,4 +1,4 @@
-/** Header action bar: Create pyramid and Kirigamize, after any page triggers. Emits intents only */
+/** Header action bar: Create pyramid and cut&fold, after any page triggers. Emits intents only */
 import { el } from "./dom.js";
 
 export class HeaderActions {
@@ -10,14 +10,14 @@ export class HeaderActions {
     this.element = el("div", "header-actions");
     this.createBtn = el("button", "sim-trigger") as HTMLButtonElement;
     this.createBtn.type = "button";
-    this.createBtn.textContent = "Create pyramid";
+    this.createBtn.textContent = "create pyramid";
     this.kirigamizeBtn = el("button", "export-trigger") as HTMLButtonElement;
     this.kirigamizeBtn.type = "button";
-    this.kirigamizeBtn.textContent = "Kirigamize ▶";
+    this.kirigamizeBtn.textContent = "cut&fold ▶";
     this.kirigamizeBtn.disabled = true;
   }
 
-  /** Append after earlier triggers to keep order: [3D Sim] … [Create pyramid] [Kirigamize ▶] */
+  /** Append after earlier triggers to keep order: [3D Sim] … [Create pyramid] [cut&fold ▶] */
   appendActionButtons(): void {
     this.element.append(this.createBtn, this.kirigamizeBtn);
   }

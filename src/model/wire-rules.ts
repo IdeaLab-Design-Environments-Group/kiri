@@ -23,12 +23,10 @@ import {
 import { toFlat, type WireContext } from "./manual-wire.js";
 import { bridgeSpanFor } from "./tape-width.js";
 
-/** Wire and jump problems: five errors, four warnings, three checkJump faults */
+/** What can be wrong with a hand-drawn wire. First four are errors, last four warnings. */
 export type WireFaultKind =
   | "off-body" | "spans-cut" | "over-led" | "crosses-net" | "too-close"  // errors: not buildable
-  | "unweedable" | "fold-fatigue" | "acute-join" | "dangling"            // warnings: allowed, costly
-  | "jump-not-adjacent" | "jump-land-clash"                              // errors: not buildable
-  | "jump-unanchored";                                                   // warning: allowed, costly
+  | "unweedable" | "fold-fatigue" | "acute-join" | "dangling";           // warnings: allowed, costly
 
 /** One thing wrong with one wire, and the point on the pattern to show the author. */
 export interface WireFault {
@@ -41,28 +39,22 @@ export interface WireFault {
   net?: string;
   /** Index into `circuit.leds`, where the fault is about one chip. */
   led?: number;
-  /** Jump.id for a jump's fault. Own field since net is the other net in a two-net fault. */
-  jump?: string;
 }
 
 /** Faults that make the wire unbuildable. A circuit carrying one of these must not be cut. */
 export const ERRORS: ReadonlySet<WireFaultKind> = new Set<WireFaultKind>([
   "off-body", "spans-cut", "over-led", "crosses-net", "too-close",
-  // jump not joining two lips of one cut, or its land on another net's copper
-  "jump-not-adjacent", "jump-land-clash",
 ]);
 
 /** Buildable but costly faults: weaker sheet, harder weed, shorter fold life */
 export const WARNINGS: ReadonlySet<WireFaultKind> = new Set<WireFaultKind>([
-  // jump-unanchored is a jump's dangling, normal mid-edit
-  "unweedable", "fold-fatigue", "acute-join", "dangling", "jump-unanchored",
+  "unweedable", "fold-fatigue", "acute-join", "dangling",
 ]);
 
 /** Every kind, written out so the test that the severity split is total isn't circular */
 export const ALL_WIRE_FAULT_KINDS: readonly WireFaultKind[] = [
   "off-body", "spans-cut", "over-led", "crosses-net", "too-close",
   "unweedable", "fold-fatigue", "acute-join", "dangling",
-  "jump-not-adjacent", "jump-land-clash", "jump-unanchored",
 ];
 
 /** Buildable when no fault is in ERRORS. Warnings don't block. */

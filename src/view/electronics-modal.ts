@@ -52,8 +52,10 @@ import {
   buildCopperCarrierExport,
   buildCopperSvgExport,
   frameMirrored,
+  type ResistorShape,
   mirrorPoint,
   partShape,
+  resistorShape,
   stripOutline,
   switchShape,
 } from "../model/copper-svg-export.js";
@@ -69,9 +71,8 @@ import type { Component } from "../model/footprint.js";
 import type { SimMaterial } from "../sim/index.js";
 import {
   batteryParts, carrierFrameParts, centreOf, closedPath, fmt, inRing, isZero,
-  jumpParts, ratsnestParts, substrateParts,
+  ratsnestParts, substrateParts,
 } from "./electronics-draw.js";
-import { sceneSvg } from "./pcb-scene.js";
 import { R_1206, SW_SPDT } from "../model/library.js";
 import {
   defaultElectronicsDesign,
@@ -86,6 +87,8 @@ import {
   OFFERED,
   PART_BY_ID,
   PART_GROUPS,
+  ledPart,
+  ledPitch,
   loadRestOfLibrary,
   matches,
   paletteCount,
@@ -98,17 +101,6 @@ import {
   carrierExport,
   stripsExport,
 } from "./electronics-export.js";
-import {
-  type PartDrawContext,
-  drawnParts,
-  freeParts,
-  ledPads,
-  nearestOnRail,
-  padLabelsFit,
-  partShapeOf,
-  renderScale,
-  selectionRing,
-} from "./electronics-modal-parts.js";
 import { shellMarkup } from "./electronics-shell.js";
 import {
   type NetPanelRow,
@@ -156,10 +148,6 @@ import {
 import { TILE_INSET_FRAC } from "../model/tile-subdiv.js";
 import { type ManualWire, type WireContext, manualTraces } from "../model/manual-wire.js";
 import { WireTool, type WireHost } from "./wire-tool.js";
-import { JumpTool, type JumpHost } from "./jump-tool.js";
-import { EMPTY_ADJACENCY, foldAdjacency, type FoldAdjacency } from "../model/fold-adjacency.js";
-import { jumpLabels, jumpLandTraces, manualJumps } from "../model/manual-jump.js";
-import type { Jump } from "../model/trace-types.js";
 // scene emitter for the ratsnest overlay, see draw()
 import type { FoldFile } from "../model/fold-file.js";
 import { HOME, currentRoute, goToRoute, onRouteChange } from "./route.js";
@@ -178,10 +166,10 @@ const ROUTE = "electronics";
 const MARGIN = 8; // mm, must match the SVG export
 
 /**
- * What the next canvas click does. `wire` hands off to WireTool, `jump` to JumpTool (joins two lips
- * of a cut once folded). `resistor` and `switch` are legacy, any other value is a Component.id.
+ * What the next canvas click does. `wire` hands off to WireTool, `resistor` and `switch` are legacy
+ * tools kept for old circuits, any other value is a Component.id.
  */
-type Tool = "led" | "battery" | "wire" | "jump" | "resistor" | "switch" | (string & {});
+type Tool = "led" | "battery" | "wire" | "resistor" | "switch" | (string & {});
 
 /** Where the next part goes: `gap` across a hinge (router picks sides), `free` on a tile where dropped */
 type PlaceMode = "gap" | "free";
@@ -207,6 +195,9 @@ type PlacedOnRail = { x: number; y: number; flip?: boolean };
 /** Minimum pick target for a placed part, in sheet mm */
 const PART_PICK_FLOOR_MM = 2;
 
+/** Minimum selection ring radius in sheet mm, so tiny parts like LED_0603 get a visible ring */
+const SELECT_RING_FLOOR_MM = 1.7;
+
 /**
  * How an edit affects the plan. auto: plan if Auto is on. now: always plan (Clear all).
  * later: mark stale (net edits). none: copper unaffected (rename, recolour, empty net).
@@ -216,6 +207,15 @@ type Replan = "auto" | "now" | "later" | "none";
 /** Copper view: separate strips, or a carrier frame holding every trace on thin tabs */
 type ViewMode = "strips" | "carrier";
 
+/** View fraction a pad must reach before its pin name shows, later than designators */
+const PAD_LABEL_VIEW_FRACTION = 0.035;
+
+/** Assumed canvas width in px when the element cannot report one (headless DOM) */
+const CANVAS_PX = 900;
+
+/** Screen px per rendered mm for partSvg's text floor; 18 is where glyphs become legible */
+const PX_PER_RENDERED_MM = 18;
+
 export class ElectronicsModal {
   private readonly overlay: HTMLElement;
   private readonly trigger: HTMLButtonElement;
@@ -224,8 +224,6 @@ export class ElectronicsModal {
   private readonly toolButtons = new Map<Tool, HTMLButtonElement>();
   /** Hand-drawn copper. Inert unless the wire tool is armed, every handler returns false */
   private readonly wire: WireTool;
-  /** Hand-drawn jumps. Inert unless the jump tool is armed, like the wire tool */
-  private readonly jump: JumpTool;
   private readonly viewButtons = new Map<ViewMode, HTMLButtonElement>();
   /** Route segment buttons, keyed by the autoRoute value they set */
   private readonly autoButtons = new Map<boolean, HTMLButtonElement>();
@@ -296,8 +294,6 @@ export class ElectronicsModal {
   private selectedByPick = false;
   private fold: FoldFile | null = null;
   private faces: FlatFace[] = [];
-  /** Cuts the folded artifact rejoins, cached with faces and rebuilt with the geometry */
-  private adjacency: FoldAdjacency = EMPTY_ADJACENCY;
   private tiles: TilePoly[] = [];
   private gaps: GapEdge[] = [];
   private points: Vec2[] = [];
@@ -353,7 +349,7 @@ export class ElectronicsModal {
     this.trigger = document.createElement("button");
     this.trigger.type = "button";
     this.trigger.className = "sim-trigger";
-    this.trigger.textContent = "Electronics";
+    this.trigger.textContent = "electronics";
     this.trigger.disabled = true;
     // navigates to the editor route
     this.trigger.className = "sim-trigger el-nav";
@@ -375,7 +371,6 @@ export class ElectronicsModal {
     this.svg = this.overlay.querySelector(".el-svg")!;
     // create before the first render, draw() repaints through it
     this.wire = new WireTool(this.wireHost());
-    this.jump = new JumpTool(this.jumpHost());
     this.statusEl = this.overlay.querySelector(".el-status")!;
     this.partSelect = this.overlay.querySelector(".el-part")!;
     this.partSearch = this.overlay.querySelector(".el-part-search")!;
@@ -485,7 +480,6 @@ export class ElectronicsModal {
       // skip shortcuts while typing, R and Backspace would hit the selection
       if (isTyping(e.target)) return;
       if (this.wire.onKey(e)) return this.renderStatus();
-      if (this.jump.onKey(e)) return this.renderStatus();
       if (e.key === "Escape") {
         // Escape only closes the parts menu. Back leaves the page
         if (this.menuOpen) this.setMenuOpen(false);
@@ -601,7 +595,6 @@ export class ElectronicsModal {
     const fold = this.fold;
     const gap = this.buildGap();
     this.faces = fold ? flatFaces(fold) : [];
-    this.adjacency = fold ? foldAdjacency(fold, this.faces) : EMPTY_ADJACENCY;
     this.tiles = fold ? tilePolys(fold, this.faces, gap) : [];
     this.gaps = fold ? gapGraph(fold, this.faces, gap).gaps : [];
     this.points = fold ? flatPoints(fold) : [];
@@ -697,7 +690,6 @@ export class ElectronicsModal {
     this.selectedByPick = false;
     // disarming the wire tool abandons a half-drawn wire
     this.wire.setActive(tool === "wire");
-    this.jump.setActive(tool === "jump");
     this.syncButtons();
   }
 
@@ -863,7 +855,7 @@ export class ElectronicsModal {
     if (open) this.fillPalette();
   }
 
-  /** New hinge LED. Package left unset so it means the default 1206, see electronics-palette.ts ledPart */
+  /** New hinge LED. Package left unset so it means the default 1206, see ledPart */
   private newLed(a: number, b: number): Led {
     return { a, b };
   }
@@ -969,7 +961,7 @@ export class ElectronicsModal {
         this.emit();
         return;
       }
-      const near = nearestOnRail(this.routed.traces, flat);
+      const near = this.nearestOnRail(flat);
       // only parts placement() accepts (max three terminals) can seat in a rail, others always stand free
       const canSeat = placement(part.footprint).placeable;
       const onRail = canSeat && near && near.dist <= this.pickRadius();
@@ -986,7 +978,7 @@ export class ElectronicsModal {
     }
     if (this.tool === "resistor" || this.tool === "switch") {
       // store the click as a point and snap at plan time, since runs move when the circuit does
-      const near = nearestOnRail(this.routed.traces, flat);
+      const near = this.nearestOnRail(flat);
       if (!near || near.dist > this.pickRadius()) return;
       const existing = (this.tool === "switch" ? this.circuit.switches : this.circuit.resistors) ?? [];
       this.runCommand(appendLegacyPart(this.tool === "switch" ? "switch" : "resistor", { x: near.point.x, y: near.point.y }));
@@ -1040,7 +1032,29 @@ export class ElectronicsModal {
 
   /** Router positions for placed library parts, defaults to empty for older plans */
   private routedParts(): { component: string; a: Vec2; b: Vec2; flip?: boolean; source?: number }[] {
-    return [...(this.routed.parts ?? []), ...freeParts(this.circuit.parts ?? [], this.tapeW(), this.tapeMm())];
+    return [...(this.routed.parts ?? []), ...this.freeParts()];
+  }
+
+  /**
+   * Free parts with a/b endpoints made from drop point and rotation, partFit.gap long.
+   * The router skips free parts, so without this they would not be drawn.
+   */
+  private freeParts(): { component: string; a: Vec2; b: Vec2; flip?: boolean; source?: number }[] {
+    const out: { component: string; a: Vec2; b: Vec2; flip?: boolean; source?: number }[] = [];
+    (this.circuit.parts ?? []).forEach((p, source) => {
+      if (!p.free) return;
+      const fp = footprintById(p.component);
+      if (!fp) return; // part missing from the library, skip it
+      // span from the router's freeSpan, which carries the inline flip rule
+      const { a, b } = freeSpan(p, fp, this.tapeW(), this.tapeMm());
+      out.push({
+        component: p.component,
+        a, b,
+        ...(p.flip === undefined ? {} : { flip: p.flip }),
+        source,
+      });
+    });
+    return out;
   }
 
   /** Parts placed on rails across all three lists */
@@ -1048,6 +1062,26 @@ export class ElectronicsModal {
     return (this.circuit.parts ?? []).length
       + (this.circuit.resistors ?? []).length
       + (this.circuit.switches ?? []).length;
+  }
+
+  /** Nearest point on any run, where a resistor would break the copper, either rail works in series */
+  private nearestOnRail(p: Vec2): { point: Vec2; dist: number; rot: number } | null {
+    let best: { point: Vec2; dist: number; rot: number } | null = null;
+    for (const t of this.routed.traces) {
+      for (let i = 1; i < t.pts.length; i++) {
+        const a = t.pts[i - 1]!, b = t.pts[i]!;
+        const l2 = (b.x - a.x) ** 2 + (b.y - a.y) ** 2;
+        if (l2 < 1e-18) continue;
+        const u = Math.max(0, Math.min(1, ((p.x - a.x) * (b.x - a.x) + (p.y - a.y) * (b.y - a.y)) / l2));
+        const q = { x: a.x + (b.x - a.x) * u, y: a.y + (b.y - a.y) * u };
+        const d = Math.hypot(p.x - q.x, p.y - q.y);
+        // run direction here, so the part is stored at its seated angle
+        if (!best || d < best.dist) {
+          best = { point: q, dist: d, rot: (Math.atan2(b.y - a.y, b.x - a.x) * 180) / Math.PI };
+        }
+      }
+    }
+    return best;
   }
 
   /** Part under a tap at p, nearest first, or null. Pick target is the part's own size on the sheet */
@@ -1095,26 +1129,6 @@ export class ElectronicsModal {
     };
   }
 
-  /** Callbacks JumpTool uses: the wire host plus fold adjacency and sheet. Nothing cached */
-  private jumpHost(): JumpHost {
-    return {
-      ...this.wireHost(),
-      adjacency: () => this.adjacency,
-      sheet: () => this.sheetSpec,
-      drawnJumps: () => this.circuit.jumps ?? [],
-    };
-  }
-
-  /** Hand-drawn jumps resolved against wire context and fold adjacency. Router jumps are P2 */
-  private allJumps(): Jump[] {
-    return manualJumps({ ...this.wireContext(), adjacency: this.adjacency });
-  }
-
-  /** Solder land stubs at each jump end as plain Trace2D, so exports need no jump branch (D8) */
-  private jumpLands(): Trace2D[] {
-    return jumpLandTraces(this.allJumps(), this.tapeW(), this.faces);
-  }
-
   /** Faces, gaps and tape width that wire ends resolve against, same as the router */
   private wireContext(): WireContext {
     return { faces: this.faces, gaps: this.gaps, circuit: this.circuit, tapeW: this.tapeW() };
@@ -1125,7 +1139,7 @@ export class ElectronicsModal {
    * planRoutes does not read circuit.wires, so the router still ignores drawn copper.
    */
   private allTraces(): Trace2D[] {
-    return [...this.routed.traces, ...manualTraces(this.wireContext()), ...this.jumpLands()];
+    return [...this.routed.traces, ...manualTraces(this.wireContext())];
   }
 
   /** Drawn wires the strips file drops because their net is neither pwr nor gnd, for the status line */
@@ -1157,7 +1171,7 @@ export class ElectronicsModal {
       // empty-state message
       const empty = document.createElement("p");
       empty.className = "el-side-empty";
-      empty.textContent = "No nets yet — name one above to declare it.";
+      empty.textContent = "no nets yet — name one above to declare it.";
       this.netList.appendChild(empty);
       this.renderSidebar();
       return;
@@ -1402,7 +1416,7 @@ export class ElectronicsModal {
       name.dataset.pad = pad.pad;
       name.setAttribute("list", list.id);
       name.setAttribute("aria-label", `Net for pad ${pad.pad}`);
-      name.title = "Type a net name. A name that is not yet a net declares it; empty takes the pad off.";
+      name.title = "type a net name. A name that is not yet a net declares it; empty takes the pad off.";
       name.addEventListener("change", () => this.wirePad(sel.index, pad.pad, name.value));
 
       row.appendChild(tag);
@@ -1594,7 +1608,7 @@ export class ElectronicsModal {
     }
     const led = sel ? this.circuit.leds[sel.index] : undefined;
     if (!led || !sel) {
-      this.statusEl.textContent = "Select a component first, then press R to turn it round";
+      this.statusEl.textContent = "select a component first, then press R to turn it round";
       return;
     }
     // R cycles: router's choice, turned round, back to router's choice. A pinned LED can force a
@@ -1611,7 +1625,7 @@ export class ElectronicsModal {
     const { items } = this.listFor(sel.kind);
     const item = items[sel.index];
     if (!item) {
-      this.statusEl.textContent = "Select a component first, then press R to turn it round";
+      this.statusEl.textContent = "select a component first, then press R to turn it round";
       return;
     }
     this.runCommand(cyclePartFlip(sel as CommandPartSelection, this.plannedPartFlip(sel)));
@@ -1791,7 +1805,6 @@ export class ElectronicsModal {
   private onPointerDown(e: PointerEvent): void {
     // wire tool repaints only its layer, so refresh the status here or faults show one edit late
     if (this.wire.onPointerDown(e)) return this.renderStatus();
-    if (this.jump.onPointerDown(e)) return this.renderStatus();
     // A click on the canvas is a placement, and it puts the library away first.
     if (this.menuOpen) this.setMenuOpen(false);
     if (e.button !== 0) return;
@@ -1813,7 +1826,6 @@ export class ElectronicsModal {
 
   private onPointerMove(e: PointerEvent): void {
     if (this.wire.onPointerMove(e)) return this.renderStatus();
-    if (this.jump.onPointerMove(e)) return this.renderStatus();
     // drag paints the ghost into the live layer only, a full replan per move is too slow
     if (this.partDrag) {
       const flat = this.clientToFlat(e);
@@ -1839,7 +1851,6 @@ export class ElectronicsModal {
 
   private onPointerUp(e: PointerEvent): void {
     if (this.wire.onPointerUp(e)) return this.renderStatus();
-    if (this.jump.onPointerUp(e)) return this.renderStatus();
     const drag = this.partDrag;
     this.partDrag = null;
     if (drag) {
@@ -1870,8 +1881,9 @@ export class ElectronicsModal {
   /** Plan regardless of mode. Used by new pattern, Clear all and the Route button */
   private forceReplan(): void {
     this.routed = this.fold
-      ? this.design.route({ faces: this.faces, gaps: this.gaps, circuit: this.circuit,
-          sheetMm: this.sheetMm, sheet: this.sheetSpec, adjacency: this.adjacency })
+      ? this.design.route({
+          faces: this.faces, gaps: this.gaps, circuit: this.circuit, sheetMm: this.sheetMm, sheet: this.sheetSpec,
+        })
       : EMPTY_ROUTE;
     this.stale = false;
   }
@@ -1901,8 +1913,6 @@ export class ElectronicsModal {
   /** Repaint from the current plan without re-routing */
   private draw(): void {
     this.applyViewBox(); // keep the current pan/zoom window across re-renders
-    // gather part context once per repaint
-    const pc = this.partContext();
 
     // substrate for the current build, see electronics-sheet.ts
     const parts: string[] = substrateParts(
@@ -1916,7 +1926,7 @@ export class ElectronicsModal {
     const windows = [
       ...this.routed.switches.map((w) =>
         switchShape(this.tp(w.a), this.tp(w.b), w.flip, this.frameFlipped())?.notch),
-      ...pc.parts.map((p) => partShapeOf(pc, p)?.notch),
+      ...this.routedParts().map((p) => this.partShapeOf(p)?.notch),
     ].filter((n): n is Vec2[] => !!n && n.length >= 3);
 
     // tape under the components so pads stay readable
@@ -1939,19 +1949,19 @@ export class ElectronicsModal {
       );
     }
     // hand-drawn copper over planned tape and under parts, drawn as its cut outline
-    for (const t of [...manualTraces(this.wireContext()), ...this.jumpLands()]) {
+    for (const t of manualTraces(this.wireContext())) {
       const ring = stripOutline(t, this.tapeW(), this.routed.pads);
       if (ring.length < 3) continue;
       parts.push(`<path d="${closedPath(ring.map((p) => this.tp(p)))}" class="el-tape el-wire-copper" />`);
     }
     // parts drawn from their footprints with the cut-file code, grouped by layer across the board
     // (copper, mask, drills, labels) like svg-pcb, so masks do not cover neighbours' labels
-    const drawn = drawnParts(pc);
+    const drawn = this.drawnParts();
     if (drawn.length) {
       const tags = designators(drawn);
       const board = drawn.map((d, i) => partLayers(d.footprint, d.shape, tags[i]!, {
-        labels: padLabelsFit(d.shape, this.view.w),
-        scale: renderScale(this.svg, this.view.w),
+        labels: this.padLabelsFit(d.shape),
+        scale: this.renderScale(),
         style: "svgpcb",
       }));
       const layer = (id: string, cls: string, pick: (l: PartLayers) => string[]): void => {
@@ -1971,25 +1981,22 @@ export class ElectronicsModal {
     const selPart = this.partSelection();
     const selSpan = selPart ? this.routedSpanFor(selPart) : null;
     if (selSpan) {
-      parts.push(selectionRing(this.tp(selSpan.a), this.tp(selSpan.b), "el-part-selected"));
+      parts.push(this.selectionRing(this.tp(selSpan.a), this.tp(selSpan.b), "el-part-selected"));
     }
     this.drawnZoomStep = this.zoomStep();
     // LED pads are drawn with the other parts. Here only the selected and unreached rings
     this.circuit.leds.forEach((led, i) => {
-      const pads = ledPads(pc, led, i);
+      const pads = this.ledPads(led, i);
       if (!pads) return;
       const a = this.tp(pads.pwr), b = this.tp(pads.gnd);
       if (this.routed.unreachable.includes(i)) {
-        parts.push(selectionRing(a, b, "el-led-orphan"));
+        parts.push(this.selectionRing(a, b, "el-led-orphan"));
       }
       if (this.selected?.kind === "led" && this.selected.index === i) {
-        parts.push(selectionRing(a, b, "el-led-selected"));
+        parts.push(this.selectionRing(a, b, "el-led-selected"));
       }
     });
     parts.push(...ratsnestParts(this.routed.nets, (p) => this.tp(p)));
-    // jump marks over copper, under parts
-    const jumps = this.allJumps();
-    if (jumps.length) parts.push(sceneSvg(jumpParts(jumps, jumpLabels(jumps), (p) => this.tp(p))));
     const battFace = this.circuit.battery ? this.faces[this.circuit.battery.face] : null;
     if (battFace) {
       const term = this.defaultTerminals(battFace.centroid, battFace.poly);
@@ -1998,19 +2005,47 @@ export class ElectronicsModal {
     // static layer repaints on edits and zoom, live layer is the wire tool's and redraws per move.
     // The tool commits on pointer up.
     this.svg.innerHTML = `<g class="el-static">${parts.join("")}</g><g class="el-live"></g>`;
-    // live layer was replaced, repaint it. Only the armed tool paints, an inactive one clears the layer
-    (this.tool === "jump" ? this.jump : this.wire).paint();
+    // live layer was replaced with the canvas, repaint it
+    this.wire.paint();
     this.renderStatus();
   }
 
-  /** Editor state the part drawings read, as plain data. Once per repaint, see draw */
-  private partContext(): PartDrawContext {
+  /** Selection ring around a part's two ends, floored at SELECT_RING_FLOOR_MM */
+  private selectionRing(a: Vec2, b: Vec2, cls: string): string {
+    const c = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+    const r = Math.max(Math.hypot(b.x - a.x, b.y - a.y) * 0.75, SELECT_RING_FLOOR_MM);
+    return `<circle cx="${fmt(c.x)}" cy="${fmt(c.y)}" r="${fmt(r)}" class="${cls}" />`;
+  }
+
+  /**
+   * LED pad positions in flat units, or null if its hinge is gone. Router pads when routed (pwr is anode).
+   * Unrouted LEDs are drawn at their own pitch centred on the hinge.
+   */
+  private ledPads(led: Led, i: number): { pwr: Vec2; gnd: Vec2 } | null {
+    const gap = gapForLed(this.gaps, led);
+    if (!gap) return null;
+    const planned = this.routed.pads[i];
+    if (planned && !isZero(planned.pwr) && !isZero(planned.gnd)) {
+      return { pwr: planned.pwr, gnd: planned.gnd };
+    }
+    // lie along the hinge legs, or across the shared edge when the legs coincide
+    let ax = gap.legA.x - gap.legB.x, ay = gap.legA.y - gap.legB.y;
+    if (Math.hypot(ax, ay) < 1e-6) {
+      const [e0, e1] = gap.ends;
+      ax = -(e1.y - e0.y); ay = e1.x - e0.x;
+    }
+    const al = Math.hypot(ax, ay) || 1;
+    ax /= al; ay /= al;
+    // flat units, so convert the mm half-pitch out of the print scale
+    const sep = ledPitch(ledPart(led).footprint) / 2 / (this.scale() || 1);
+    const mid = gap.point;
     return {
-      gaps: this.gaps, routed: this.routed, parts: this.routedParts(), leds: this.circuit.leds,
-      tp: (p) => this.tp(p), scale: this.scale(), frameFlipped: this.frameFlipped(),
+      pwr: { x: mid.x + ax * sep, y: mid.y + ay * sep },
+      gnd: { x: mid.x - ax * sep, y: mid.y - ay * sep },
     };
   }
 
+  /** Drawn shape of a placed library part, in sheet mm */
   /** Draw the dragged part's outline at the cursor in the live layer, so its pads show during the drag */
   private paintPartGhost(): void {
     const d = this.partDrag;
@@ -2034,6 +2069,52 @@ export class ElectronicsModal {
     // no designator on the ghost, it would read as a second part
     this.liveLayer().innerHTML =
       `<g class="el-part-ghost">${partSvg(fp, shape, "", { labels: false, style: "svgpcb" }).join("")}</g>`;
+  }
+
+  private partShapeOf(p: { component: string; a: Vec2; b: Vec2; flip?: boolean }): ResistorShape | null {
+    const fp = PART_BY_ID.get(p.component)?.footprint;
+    return fp ? partShape(fp, this.tp(p.a), this.tp(p.b), p.flip, this.frameFlipped()) : null;
+  }
+
+  /** All canvas parts with footprints, in cut-file order so designators match the files */
+  private drawnParts(): { component: string; footprint: Footprint; shape: ResistorShape }[] {
+    const out: { component: string; footprint: Footprint; shape: ResistorShape }[] = [];
+    const add = (component: string, footprint: Footprint, shape: ResistorShape | null): void => {
+      if (shape) out.push({ component, footprint, shape });
+    };
+    for (const r of this.routed.resistors) {
+      // The same shape the cut files draw, so the canvas cannot drift from them.
+      add("R_1206", R_1206, resistorShape(this.tp(r.a), this.tp(r.b), this.frameFlipped()));
+    }
+    for (const w of this.routed.switches) {
+      add("SW_SPDT", SW_SPDT, switchShape(this.tp(w.a), this.tp(w.b), w.flip, this.frameFlipped()));
+    }
+    // other library parts, drawn from their footprints by the generic shape
+    for (const p of this.routedParts()) {
+      const fp = PART_BY_ID.get(p.component)?.footprint;
+      if (fp) add(p.component, fp, this.partShapeOf(p));
+    }
+    // LEDs last, matching cut file order so designators agree. Drawn inline, pad 1 on PWR.
+    // No flip passed, the turn already chose which hinge leg is PWR.
+    this.circuit.leds.forEach((led, i) => {
+      const pads = this.ledPads(led, i);
+      if (!pads) return;
+      const c = ledPart(led);
+      add(c.id, c.footprint,
+        partShape(c.footprint, this.tp(pads.pwr), this.tp(pads.gnd), undefined, this.frameFlipped()));
+    });
+    return out;
+  }
+
+  /** True when the part's pads are large enough on screen to hold pin names */
+  private padLabelsFit(sh: ResistorShape): boolean {
+    return padMinOf(sh) >= this.view.w * PAD_LABEL_VIEW_FRACTION;
+  }
+
+  /** Rendered units per sheet mm, so partSvg can drop text too small to read */
+  private renderScale(): number {
+    const px = (this.svg as { clientWidth?: number }).clientWidth || CANVAS_PX;
+    return px / Math.max(this.view.w, 1e-9) / PX_PER_RENDERED_MM;
   }
 
   /** Zoom quantised into 1.25x steps, label decisions change only between steps */
@@ -2080,7 +2161,7 @@ export class ElectronicsModal {
       design: this.design, fold: this.fold, traces: this.allTraces(), tapeW: this.tapeW(), side,
       mirror: this.mirror, sheetMm: this.sheetMm, pads: this.routed.pads, resistors: this.routed.resistors,
       switches: this.routed.switches, parts: this.routedParts(), keepOff: this.keepOff(),
-      unlayeredWires: this.unlayeredWires(), jumps: this.allJumps(),
+      unlayeredWires: this.unlayeredWires(),
     };
   }
 
@@ -2137,7 +2218,6 @@ export class ElectronicsModal {
       wiring: this.tool === "wire",
       wireFaults: this.wire.faults(),
       wireDrawing: this.wire.drawing(),
-      jumpCount: (this.circuit.jumps ?? []).length,
       stale: this.stale,
       autoRoute: this.autoRoute,
       placedCount: this.placedCount(),
@@ -2150,3 +2230,13 @@ export class ElectronicsModal {
     });
   }
 }
+
+/** Smallest pad dimension of a part in sheet mm, which decides if a name fits */
+function padMinOf(sh: ResistorShape): number {
+  let m = Infinity;
+  for (const l of sh.leads) {
+    m = Math.min(m, l.width, Math.hypot(l.b.x - l.a.x, l.b.y - l.a.y));
+  }
+  return Number.isFinite(m) ? m : 0;
+}
+

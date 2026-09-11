@@ -10,8 +10,6 @@ import {
   pointInFace,
 } from "./electronics.js";
 import type { Corridor, CorridorBridge } from "./trace-types.js";
-import { addJumpLinks } from "./corridor-jumps.js";
-import type { FoldAdjacency } from "./fold-adjacency.js";
 import {
   DEFAULT_SHEET,
   creaseCostFraction,
@@ -366,8 +364,6 @@ export function buildCorridor(
   bandCap: number = STRAIN_BAND_CAP,
   /** Grade crease prices against the worst crossing. Clipping saturates within a few degrees. */
   graded: boolean = true,
-  /** Cuts rejoined when folded, adding jump hops. Null must give the exact no-adjacency corridor. */
-  adjacency: FoldAdjacency | null = null,
 ): Corridor {
   const epsMax = graded ? patternEpsMax(gaps, tapeW, tapeMm, sheet) : 0;
   const mids = new Map<number, Vec2[]>();
@@ -375,7 +371,6 @@ export function buildCorridor(
   const point = new Map<string, Vec2>();
   const cost = new Map<string, number>();
   const band = new Map<string, number>();
-  const chords = new Map<number, Set<string>>();
 
   // Crossing penalties from Nakaya et al., "4D Leaf Circuits" (SCF '25), Algorithm 1.
   // Traces over mountain folds and valleys past 170° fail early. Cuts are added since tape there spans a hole.
@@ -476,13 +471,8 @@ export function buildCorridor(
     }
   }
 
-  // build the corridor here so addJumpLinks can register nodes before the chord loop
-  const c: Corridor = { mids, faceOf, point, chords, cost, band, refused, bridges };
-  if (adjacency && adjacency.pairs.length > 0) {
-    addJumpLinks(c, faces, adjacency, bboxDiag(faces), bandCap);
-  }
-
   // keep only chords that stay on the tile, concave faces have some that leave it
+  const chords = new Map<number, Set<string>>();
   faces.forEach((f, fi) => {
     const list = mids.get(fi) ?? [];
     const ok = new Set<string>();
@@ -499,7 +489,7 @@ export function buildCorridor(
   for (const key of gapKeys) {
     if (!point.has(key)) continue;
   }
-  return c;
+  return { mids, faceOf, point, chords, cost, band, refused, bridges };
 }
 
 /** Lip scan samples for finding the stretch in reach of the other lip. */
@@ -684,19 +674,6 @@ export function searchCorridor(
       const k = b.to;
       const m = c.point.get(k);
       if (!m || c.refused.has(k)) continue;
-      // Jumps aren't planar copper: no crossing checks, flat price, no band.
-      // Lip nodes taken by another net are refused, a toll on a zero step does nothing.
-      if (b.kind === "jump") {
-        if (blocked.has(k) && !mine?.has(k)) continue;
-        const w = best + cost(k, 0) + b.price;
-        if (pack(worst, w) < pack(worstOf.get(k) ?? Infinity, dist.get(k) ?? Infinity)) {
-          dist.set(k, w);
-          worstOf.set(k, worst);
-          prev.set(k, at);
-          heap.push(k, pack(worst, w));
-        }
-        continue;
-      }
       const cuts = theirs ? crossesAny(here, m, theirs) : false;
       if (cuts && strict) continue;
       const w = best + cost(k, Math.sqrt(dist2(here, m))) * (cuts ? TERMINAL_TOLL : 1) + b.price;

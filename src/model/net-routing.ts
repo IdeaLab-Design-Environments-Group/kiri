@@ -2,21 +2,17 @@
  * Netlist router: each net is a tree over the corridor graph, routed one at a time, hardest first.
  * Used nodes only get a toll, so the clearOf gate alone prevents shorts. Unroutable nets are reported.
  */
-import type { Circuit, FlatFace, GapEdge, Vec2 } from "./electronics.js";
+import type { FlatFace, GapEdge, Vec2 } from "./electronics.js";
+import { pointInFace } from "./electronics.js";
 // import from the owning modules, the router imports this file
-import { FOLD_PENALTY_FRAC, TAPE_MM } from "./tape-width.js";
+import { FOLD_PENALTY_FRAC, MIN_LAND_FRAC, TAPE_MM, weedGapFor } from "./tape-width.js";
 import { STRAIN_BAND_CAP } from "./fold-strain.js";
 import { buildCorridor, searchCorridor } from "./corridor.js";
 import { patternDiag, ptKey } from "./trace-geometry.js";
-import type { Corridor, Jump, PadField, Trace2D } from "./trace-types.js";
-import type { FoldAdjacency } from "./fold-adjacency.js";
-// author jumps and their lands. manual-jump.ts doesn't import this file, so no cycle.
-import { jumpLandTraces, manualJumps } from "./manual-jump.js";
-import { DEFAULT_SHEET, type SheetSpec } from "./fold-strain.js";
-import { resolveNetlist, type NetPoint, type NetlistFault, type PadObstacle, type ResolvedNet } from "./netlist.js";
-// clearance gate and leg layer, both leaves that don't import back
-import { type Laid, padClearanceFor, weedFloorFor } from "./net-clearance.js";
-import { type LegRules, faceOfPoint, layPath } from "./net-legs.js";
+import { narrowedTo } from "./pad-landing.js";
+import type { Corridor, PadField, Trace2D } from "./trace-types.js";
+import { DEFAULT_SHEET, minWebMm, type SheetSpec } from "./fold-strain.js";
+import type { NetPoint, PadObstacle, ResolvedNet } from "./netlist.js";
 
 /** Result for one net */
 export interface RoutedNet {
@@ -35,16 +31,12 @@ export interface RoutedNet {
    * Computed here since stranded indexes ResolvedNet.points, which the view lacks.
    */
   ratsnest?: [Vec2, Vec2][];
-  /** Seam jumps this net's routes take. Absent when none. */
-  jumps?: Jump[];
 }
 
 export interface NetRouting {
   nets: RoutedNet[];
   /** All nets' copper, flattened for cut files and canvas */
   traces: Trace2D[];
-  /** Seam jumps across all nets, soldered after folding. Empty without adjacency. Lands are in traces. */
-  jumps: Jump[];
   /** Number of orderings tried. Diagnostic for the rip-up search. */
   orders: number;
 }
@@ -55,43 +47,214 @@ const MAX_ORDERS = 4;
 /** Extra orders the rip-up search may request. Cheap when routing succeeds, and blame names the blocker. */
 const RIPUP_TRIES = 6;
 
+/** Face under a terminal, -1 if the pad is off every face */
+function faceOfPoint(faces: FlatFace[], p: Vec2): number {
+  return pointInFace(faces, p);
+}
+
 /** Minimum spanning tree over straight-line distance, approximating corridor cost */
-function spanningEdges(points: NetPoint[], joined: [number, number][] = []): [number, number][] {
-  // author-joined pair enters the tree with its mate at no cost and emits no edge
-  const mates = new Map<number, number[]>();
-  for (const [i, j] of joined) {
-    mates.set(i, [...(mates.get(i) ?? []), j]);
-    mates.set(j, [...(mates.get(j) ?? []), i]);
-  }
-  const inTree: number[] = [];
-  const rest = new Set(points.map((_, i) => i));
-  const admit = (i: number): void => {
-    if (!rest.has(i)) return;
-    rest.delete(i);
-    inTree.push(i);
-    for (const m of mates.get(i) ?? []) admit(m);
-  };
+function spanningEdges(points: NetPoint[]): [number, number][] {
+  const inTree = [0];
   const out: [number, number][] = [];
-  admit(0);
-  while (rest.size) {
+  const rest = points.map((_, i) => i).slice(1);
+  while (rest.length) {
     let best = Infinity, bi = 0, bj = 0;
     for (const i of inTree) {
-      for (const j of rest) {
+      for (let k = 0; k < rest.length; k++) {
+        const j = rest[k]!;
         const d = Math.hypot(points[i]!.at.x - points[j]!.at.x, points[i]!.at.y - points[j]!.at.y);
-        if (d < best) { best = d; bi = i; bj = j; }
+        if (d < best) { best = d; bi = i; bj = k; }
       }
     }
-    out.push([bi, bj]);
-    admit(bj);
+    const j = rest.splice(bj, 1)[0]!;
+    out.push([bi, j]);
+    inTree.push(j);
   }
   return out;
 }
 
-/** Two points of one net the author already joined by a drawn jump. The tree treats them as connected. */
-export interface PreJoin {
-  net: string;
-  a: Vec2;
-  b: Vec2;
+/** Segment to segment distance */
+/**
+ * Closest approach of two segments: distance plus parameters t and u.
+ * Handles crossing segments, which a min over endpoint projections gets wrong. t, u give widths at that spot.
+ */
+function nearestOn(
+  p: Vec2, q: Vec2, r: Vec2, s: Vec2,
+): { d: number; t: number; u: number } {
+  const dx = q.x - p.x, dy = q.y - p.y;
+  const ex = s.x - r.x, ey = s.y - r.y;
+  const fx = p.x - r.x, fy = p.y - r.y;
+  const a = dx * dx + dy * dy, b = dx * ex + dy * ey, c = ex * ex + ey * ey;
+  const d = dx * fx + dy * fy, e = ex * fx + ey * fy;
+  const den = a * c - b * b;
+
+  let t: number, u: number;
+  if (den > 1e-18) {
+    // not parallel: unconstrained closest approach, clamped onto both segments
+    t = Math.max(0, Math.min(1, (b * e - c * d) / den));
+    u = Math.max(0, Math.min(1, (a * e - b * d) / den));
+    // clamping t moves the best u, so re-solve u for the clamped t and re-clamp
+    u = c > 1e-18 ? Math.max(0, Math.min(1, (b * t + e) / c)) : 0;
+    t = a > 1e-18 ? Math.max(0, Math.min(1, (b * u - d) / a)) : 0;
+  } else {
+    // parallel or degenerate: project endpoints and keep the nearest pairing
+    t = 0;
+    u = c > 1e-18 ? Math.max(0, Math.min(1, e / c)) : 0;
+    const alt = a > 1e-18 ? Math.max(0, Math.min(1, -d / a)) : 0;
+    const at = (tt: number, uu: number): number =>
+      Math.hypot(p.x + dx * tt - (r.x + ex * uu), p.y + dy * tt - (r.y + ey * uu));
+    if (at(alt, 0) < at(t, u)) { t = alt; u = 0; }
+  }
+  return {
+    d: Math.hypot(p.x + dx * t - (r.x + ex * u), p.y + dy * t - (r.y + ey * u)),
+    t,
+    u,
+  };
+}
+
+/** Distance only, from nearestOn */
+function segSegDist(p: Vec2, q: Vec2, r: Vec2, s: Vec2): number {
+  return nearestOn(p, q, r, s).d;
+}
+
+/** True if leg a-b stays at least min from every line. Clearance, since non-crossing runs can still touch. */
+function clearOf(
+  a: Vec2, b: Vec2, lines: Laid[], weed: number, wa: number, wb: number, full: number,
+): boolean {
+  return hitBy(a, b, lines, weed, wa, wb, full) === null;
+}
+
+/** Edge distance from segment a-b to a closed polygon, 0 if inside */
+function segToPoly(a: Vec2, b: Vec2, poly: Vec2[]): number {
+  if (poly.length < 2) return Infinity;
+  let d = Infinity;
+  for (let i = 0; i < poly.length; i++) {
+    const p = poly[i]!, q = poly[(i + 1) % poly.length]!;
+    d = Math.min(d, segSegDist(a, b, p, q));
+    if (d === 0) return 0;
+  }
+  // segment fully inside touches no edge, so check endpoint winding
+  return inPoly(a, poly) || inPoly(b, poly) ? 0 : d;
+}
+
+/** Point in closed polygon, crossing rule */
+function inPoly(p: Vec2, poly: Vec2[]): boolean {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const a = poly[i]!, b = poly[j]!;
+    if ((a.y > p.y) !== (b.y > p.y) && p.x < ((b.x - a.x) * (p.y - a.y)) / (b.y - a.y) + a.x) {
+      inside = !inside;
+    }
+  }
+  return inside;
+}
+
+/** True if the pad is on this net or duplicates one of its pads (XIAO ESP32C3 has 14 such pairs) */
+function padIsMine(pad: PadObstacle, mine: string, own: Vec2[]): boolean {
+  if (pad.net === mine) return true;
+  return own.some((q) => segToPoly(q, q, pad.outline) < 1e-9);
+}
+
+/**
+ * The pad leg a-b would run over, or null. Own pads pass, other nets' and unwired pads block.
+ * Margin is the copper half-width plus PAD_CLEARANCE_MM, read per segment.
+ */
+function padHitBy(
+  a: Vec2, b: Vec2, pads: PadObstacle[], mine: string, gap: number, wa: number, wb: number,
+  own: Vec2[] = [],
+): PadObstacle | null {
+  for (const pad of pads) {
+    if (padIsMine(pad, mine, own)) continue;
+    if (segToPoly(a, b, pad.outline) < Math.max(wa, wb) / 2 + gap) return pad;
+  }
+  return null;
+}
+
+/**
+ * Widest copper at p before touching a foreign pad: 2 * (room - clearance), floored like landingWidthFor.
+ * Lets legs narrow to squeeze between pins. Below the floor the gate refuses.
+ */
+function padCapAt(
+  p: Vec2, pads: PadObstacle[], mine: string, gap: number, tapeW: number, own: Vec2[],
+): number {
+  let room = Infinity;
+  for (const pad of pads) {
+    if (padIsMine(pad, mine, own)) continue;
+    room = Math.min(room, segToPoly(p, p, pad.outline));
+    if (room <= gap) break;
+  }
+  if (!Number.isFinite(room)) return tapeW;
+  return Math.max(tapeW * MIN_LAND_FRAC, Math.min(tapeW, 2 * (room - gap)));
+}
+
+/** Copper on the sheet and its net. null for the bus and hand wires, which can't be blamed. */
+interface Laid {
+  net: string | null;
+  pts: Vec2[];
+  /** Width at each point, aligned with pts. Absent means full tape width. */
+  widths?: number[];
+  /** Rail id when this run is a bus rail. net stays null (no blame), but a same-id net may tap it. */
+  rail?: string;
+}
+
+/** Net whose copper leg a-b comes too close to, or null if clear. Used to reorder. */
+function blamedFor(
+  a: Vec2, b: Vec2, lines: Laid[], weed: number, wa: number, wb: number, full: number,
+): string | null {
+  return hitBy(a, b, lines, weed, wa, wb, full)?.net ?? null;
+}
+
+/**
+ * The run leg a-b comes too close to, or null if clear.
+ * Kept apart from blamedFor, whose null also meant a hit on unblamable copper and let it through.
+ */
+function hitBy(
+  a: Vec2, b: Vec2, lines: Laid[], weed: number,
+  /** Probe leg widths at each end, see widthAt */
+  wa: number, wb: number,
+  /** Full tape width, for runs without widths */
+  full: number,
+): Laid | null {
+  for (const line of lines) {
+    for (let i = 1; i < line.pts.length; i++) {
+      const near = nearestOn(a, b, line.pts[i - 1]!, line.pts[i]!);
+      // use each run's width at the closest approach, or pad-to-tape tapers get refused
+      const mine = wa + (wb - wa) * near.t;
+      const theirs = widthAt(line.widths, i, near.u, full);
+      if (near.d < gapNeeded(mine, theirs, weed)) return line;
+    }
+  }
+  return null;
+}
+
+/** Narrowest weedable web in pattern units from minWebMm. Floor only, gapNeeded adds widths */
+/** Gap from a run's edge to a foreign pad in mm, KiCad's default. Pads aren't cut, so no weed floor. */
+const PAD_CLEARANCE_MM = 0.2;
+
+/** Pad clearance in pattern units */
+function padClearanceFor(tapeW: number, tapeMm: number): number {
+  return tapeMm > 0 ? (PAD_CLEARANCE_MM * tapeW) / tapeMm : 0;
+}
+
+function weedFloorFor(tapeW: number, tapeMm: number, sheet: SheetSpec): number {
+  if (!(tapeW > 0)) return tapeW;
+  return weedGapFor(tapeW, tapeMm, sheet);
+}
+
+/**
+ * Required centreline spacing: max((wA + wB) / 2, weed). Equals tapeW for two full-width runs (tested).
+ * Strict rule would be (wA + wB) / 2 + weed. Not used since it would change reach everywhere.
+ */
+function gapNeeded(wA: number, wB: number, weed: number): number {
+  return Math.max((wA + wB) / 2, weed);
+}
+
+/** Run width at fraction t along the segment ending at i, or full if none given */
+function widthAt(widths: number[] | undefined, i: number, t: number, full: number): number {
+  if (!widths || !widths.length) return full;
+  const a = widths[i - 1] ?? widths[widths.length - 1] ?? full;
+  const b = widths[i] ?? a;
+  return a + (b - a) * t;
 }
 
 /**
@@ -122,6 +285,60 @@ const TAP_TRIES = 12;
 /** Add a polyline's corridor nodes to the claimed set */
 function claim(pts: Vec2[], into: Set<string>): void {
   for (const p of pts) into.add(ptKey(p));
+}
+
+/**
+ * Leg widths per point, narrowed at an end on a real pad. outlineStrip tapers between points.
+ * undefined when neither end narrows.
+ */
+/**
+ * Add points where a leg passes near a part, so the width follows the part's pitch.
+ * Widths are per point, so a single hop from pad to face centre would smear into a wedge.
+ */
+function densifyNearFields(pts: Vec2[], tapeW: number, fields: PadField[]): Vec2[] {
+  if (!fields.length || pts.length < 2) return pts;
+  const step = tapeW / 2;
+  const out: Vec2[] = [pts[0]!];
+  for (let i = 1; i < pts.length; i++) {
+    const a = out[out.length - 1]!, b = pts[i]!;
+    const len = Math.hypot(b.x - a.x, b.y - a.y);
+    // only split segments within reach of some field
+    const near = fields.some((f) => ptSegDist(f.at, a, b) <= f.reach + tapeW);
+    if (near && len > step) {
+      // cap points per segment
+      const n = Math.min(Math.ceil(len / step), 64);
+      for (let k = 1; k < n; k++) {
+        out.push({ x: a.x + ((b.x - a.x) * k) / n, y: a.y + ((b.y - a.y) * k) / n });
+      }
+    }
+    out.push(b);
+  }
+  return out;
+}
+
+/** Distance from a point to a segment. */
+function ptSegDist(p: Vec2, a: Vec2, b: Vec2): number {
+  const ax = b.x - a.x, ay = b.y - a.y, l2 = ax * ax + ay * ay;
+  const t = l2 < 1e-18 ? 0 : Math.max(0, Math.min(1, ((p.x - a.x) * ax + (p.y - a.y) * ay) / l2));
+  return Math.hypot(p.x - (a.x + ax * t), p.y - (a.y + ay * t));
+}
+
+function legWidths(
+  pts: Vec2[], tapeW: number, startPad?: number, endPad?: number,
+  /** Metal near this leg, see PadField in electronics-routing.ts */
+  fields: PadField[] = [],
+  /** Max width at each point from foreign pads, see padCapAt */
+  cap?: (p: Vec2) => number,
+): number[] | undefined {
+  const start = startPad !== undefined && startPad < tapeW ? startPad : null;
+  const end = endPad !== undefined && endPad < tapeW ? endPad : null;
+  // narrow every point by field distance, so the leg stays narrow over the part.
+  // fields give the target part's pitch, cap gives room past pads this leg isn't landing on.
+  const ws = pts.map((p) => Math.min(narrowedTo(tapeW, p, fields), cap ? cap(p) : tapeW));
+  if (start !== null) ws[0] = Math.min(ws[0] ?? tapeW, start);
+  if (end !== null) ws[ws.length - 1] = Math.min(ws[ws.length - 1] ?? tapeW, end);
+  // no narrowing: return no widths so plain legs render as before
+  return ws.some((w) => w < tapeW) ? ws : undefined;
 }
 
 /**
@@ -158,6 +375,84 @@ function ratsnestFor(net: ResolvedNet, stranded: number[], laid: Trace2D[]): [Ve
 }
 
 /** Route one net through the corridor, clear of copper laid so far */
+/** Everything a leg is checked against, bundled for layLeg */
+interface LegRules {
+  others: Laid[];
+  clearance: number;
+  tapeW: number;
+  fields: PadField[];
+  pads: PadObstacle[];
+  padGap: number;
+  netId: string;
+  /** This net's pad centres, see padIsMine */
+  own: Vec2[];
+  faces: FlatFace[];
+}
+
+/**
+ * Sideways detour steps for a refused leg. Inside a tile a leg is a straight chord,
+ * so one bend lets it come in clear of the pins either side of its target.
+ */
+const DETOUR_STEPS = 6;
+const DETOUR_STEP_TAPES = 0.6;
+
+/** True if a path clears other nets and every foreign pad */
+function pathOk(
+  pts: Vec2[], widths: number[] | undefined, r: LegRules,
+): { ok: true } | { ok: false; cuts: string | null } {
+  const wAt = (k: number): number => widths?.[k] ?? r.tapeW;
+  for (let k = 1; k < pts.length; k++) {
+    const a = pts[k - 1]!, b = pts[k]!;
+    const cuts = blamedFor(a, b, r.others, r.clearance, wAt(k - 1), wAt(k), r.tapeW);
+    if (cuts !== null || !clearOf(a, b, r.others, r.clearance, wAt(k - 1), wAt(k), r.tapeW)) {
+      return { ok: false, cuts };
+    }
+    // pads too, the check above only sees other nets' runs
+    const over = padHitBy(a, b, r.pads, r.netId, r.padGap, wAt(k - 1), wAt(k), r.own);
+    // blame the pad's net if any. Unwired pins belong to nobody.
+    if (over) return { ok: false, cuts: over.net };
+  }
+  return { ok: true };
+}
+
+/** Lay a leg a to b through mid, narrowed past pads and bent aside if needed. Straight path tried first. */
+function layLeg(
+  a: Vec2, b: Vec2, mid: Vec2[],
+  padWidthA: number | undefined, padWidthB: number | undefined,
+  r: LegRules,
+): { ok: true; pts: Vec2[]; widths?: number[] } | { ok: false; cuts: string | null } {
+  const cap = (p: Vec2): number => padCapAt(p, r.pads, r.netId, r.padGap, r.tapeW, r.own);
+  const build = (way: Vec2[]): { pts: Vec2[]; widths?: number[] } => {
+    // densify so widths follow the part's pitch and the gate sees the cut copper
+    const pts = densifyNearFields([a, ...way, b], r.tapeW, r.fields);
+    const widths = legWidths(pts, r.tapeW, padWidthA, padWidthB, r.fields, cap);
+    return { pts, ...(widths ? { widths } : {}) };
+  };
+
+  const straight = build(mid);
+  const first = pathOk(straight.pts, straight.widths, r);
+  if (first.ok) return { ok: true, ...straight };
+
+  // bend the last hop, the one landing on the pad, so the leg comes in from the side
+  const from = mid.length ? mid[mid.length - 1]! : a;
+  const dx = b.x - from.x, dy = b.y - from.y;
+  const L = Math.hypot(dx, dy);
+  if (L > 1e-9) {
+    const px = -dy / L, py = dx / L;
+    for (let step = 1; step <= DETOUR_STEPS; step++) {
+      const off = step * DETOUR_STEP_TAPES * r.tapeW;
+      for (const sign of [1, -1]) {
+        const w = { x: from.x + dx / 2 + px * sign * off, y: from.y + dy / 2 + py * sign * off };
+        // skip waypoints off the material
+        if (faceOfPoint(r.faces, w) < 0) continue;
+        const bent = build([...mid, w]);
+        if (pathOk(bent.pts, bent.widths, r).ok) return { ok: true, ...bent };
+      }
+    }
+  }
+  return { ok: false, cuts: first.cuts };
+}
+
 function routeOne(
   net: ResolvedNet,
   faces: FlatFace[],
@@ -175,10 +470,6 @@ function routeOne(
   pads: PadObstacle[],
   /** Min gap from a run's edge to a foreign pad, see PAD_CLEARANCE_MM */
   padGap: number,
-  /** Cuts the folded artifact rejoins, so a leg may cross one. null keeps legs on the sheet. */
-  adjacency: FoldAdjacency | null,
-  /** Pairs of this net's point indices already joined by the author, see PreJoin */
-  joined: [number, number][],
 ): {
   traces: Trace2D[];
   stranded: number[];
@@ -189,12 +480,9 @@ function routeOne(
   blame: string[];
   /** Whether there was a rail to tap and whether the tap leg reached it */
   tapped: "none" | "laid" | "failed";
-  /** Seam jumps the legs took. Empty without adjacency. */
-  jumps: Jump[];
 } {
   const traces: Trace2D[] = [];
   const stranded: number[] = [];
-  const jumps: Jump[] = [];
   const used = new Set<string>();
   const lines: Trace2D[] = [];
   const blame: string[] = [];
@@ -212,7 +500,7 @@ function routeOne(
   // pads off the material are stranded once
   faceOf.forEach((f, i) => { if (f < 0) stranded.push(i); });
 
-  for (const [i, j] of spanningEdges(net.points, joined)) {
+  for (const [i, j] of spanningEdges(net.points)) {
     if (faceOf[i]! < 0 || faceOf[j]! < 0) { if (!stranded.includes(j)) stranded.push(j); continue; }
     const a = net.points[i]!.at, b = net.points[j]!.at;
     // plain searchCorridor: crossing exclusion and per-leg tests gave no extra reach or clearance.
@@ -229,19 +517,17 @@ function routeOne(
       continue;
     }
     // last hop onto pad b is appended after the search, so check it here.
-    // layPath splits at seam crossings and returns the hop as a jump. No adjacency means one leg.
-    const leg = layPath(c, a, b, mid, net.points[i]!.padWidth, net.points[j]!.padWidth, rules, adjacency);
+    // densify first so widths follow the part's pitch and the gate sees the copper that gets cut
+    const leg = layLeg(a, b, mid, net.points[i]!.padWidth, net.points[j]!.padWidth, rules);
     if (!leg.ok) {
       if (!stranded.includes(j)) stranded.push(j);
       accuse(leg.cuts);
       continue;
     }
-    for (const trace of leg.traces) {
-      claim(trace.pts, used);
-      lines.push(trace);
-      traces.push(trace);
-    }
-    jumps.push(...leg.jumps);
+    claim(leg.pts, used);
+    const trace: Trace2D = { net: net.id, pts: leg.pts, ...(leg.widths ? { widths: leg.widths } : {}) };
+    lines.push(trace);
+    traces.push(trace);
   }
 
   // tap: one more leg from a pad onto the net's own rail, same corridor and clearance. See tapCandidates.
@@ -258,21 +544,20 @@ function routeOne(
         : searchCorridor(c, from, onto, blocked, new Map(), null, false, a, null, used, null);
     if (from !== onto && !mid.length) continue;
     // only the pad end tapers, tap.at is on the rail
-    const tapLeg = layPath(c, a, tap.at, mid, net.points[tap.from]!.padWidth, undefined, rules, adjacency);
+    const tapLeg = layLeg(a, tap.at, mid, net.points[tap.from]!.padWidth, undefined, rules);
     if (!tapLeg.ok) {
       accuse(tapLeg.cuts);
       continue;
     }
-    for (const trace of tapLeg.traces) {
-      claim(trace.pts, used);
-      lines.push(trace);
-      traces.push(trace);
-    }
-    jumps.push(...tapLeg.jumps);
+    const pts = tapLeg.pts, widths = tapLeg.widths;
+    claim(pts, used);
+    const trace: Trace2D = { net: net.id, pts, ...(widths ? { widths } : {}) };
+    lines.push(trace);
+    traces.push(trace);
     tapped = "laid";
     break;
   }
-  return { traces, stranded, used, lines, blame, tapped, jumps };
+  return { traces, stranded, used, lines, blame, tapped };
 }
 
 /**
@@ -304,32 +589,10 @@ export function planNets(
   /** Cap on crease strain bands minimised first, see strainBand. 0 is plain cost and the default. */
   bandCap: number = STRAIN_BAND_CAP,
   graded: boolean = true,
-  /** Cuts the folded artifact rejoins (fold-adjacency.ts). null disables jumps. Append params, never insert. */
-  adjacency: FoldAdjacency | null = null,
-  /** Points the author already joined across a seam, per net. See PreJoin. */
-  prejoined: PreJoin[] = [],
 ): NetRouting {
-  if (!nets.length) return { nets: [], traces: [], orders: 0, jumps: [] };
+  if (!nets.length) return { nets: [], traces: [], orders: 0 };
   const c = buildCorridor(
-    faces, gaps, patternDiag(faces) * FOLD_PENALTY_FRAC, tapeW, sheet, tapeMm, bandCap, graded, adjacency);
-  // drawn jump ends are already net points, so nearest lookup finds them exactly
-  const joinedIn = (n: ResolvedNet): [number, number][] => {
-    const near = (p: Vec2): number => {
-      let bi = -1, bd = Infinity;
-      n.points.forEach((q, i) => {
-        const d = Math.hypot(q.at.x - p.x, q.at.y - p.y);
-        if (d < bd) { bd = d; bi = i; }
-      });
-      return bi;
-    };
-    const out: [number, number][] = [];
-    for (const j of prejoined) {
-      if (j.net !== n.id) continue;
-      const a = near(j.a), b = near(j.b);
-      if (a >= 0 && b >= 0 && a !== b) out.push([a, b]);
-    }
-    return out;
-  };
+    faces, gaps, patternDiag(faces) * FOLD_PENALTY_FRAC, tapeW, sheet, tapeMm, bandCap, graded);
   const clearance = weedFloorFor(tapeW, tapeMm, sheet);
   const padGap = padClearanceFor(tapeW, tapeMm);
 
@@ -345,8 +608,6 @@ export function planNets(
   const attempt = (order: number[]): {
     nets: RoutedNet[];
     stranded: number;
-    /** Seam jumps the plan needs, second sort key in better */
-    jumps: number;
     copper: number;
     /** Per net index, nets blocking its unreached terminals */
     blame: Map<number, string[]>;
@@ -367,12 +628,10 @@ export function planNets(
     ];
     const out: RoutedNet[] = new Array(nets.length);
     const blame = new Map<number, string[]>();
-    let stranded = 0, copper = 0, jumped = 0;
+    let stranded = 0, copper = 0;
     for (const idx of order) {
       const n = nets[idx]!;
-      const r = routeOne(
-        n, faces, c, blocked, laid, clearance, owner, tapeW, fields, pads, padGap, adjacency, joinedIn(n));
-      jumped += r.jumps.length;
+      const r = routeOne(n, faces, c, blocked, laid, clearance, owner, tapeW, fields, pads, padGap);
       for (const k of r.used) {
         blocked.add(k);
         if (!owner.has(k)) owner.set(k, n.id);
@@ -391,8 +650,6 @@ export function planNets(
       const inTheWay = r.blame
         .map((id) => nets.find((x) => x.id === id)?.name)
         .filter((x): x is string => !!x);
-      // only suggest a jump if the pattern has a rejoined cut
-      const jumpHint = adjacency?.pairs.length ? ", or let a jump rejoin it across a seam" : "";
       const tapWhy =
         r.tapped === "failed"
           ? `"${n.name}" could not be joined to the ${n.name} rail without crossing other copper. ` +
@@ -406,7 +663,6 @@ export function planNets(
         traces: r.traces,
         stranded: r.stranded,
         railTap: r.tapped,
-        ...(r.jumps.length ? { jumps: r.jumps } : {}),
         ...(rats.length ? { ratsnest: rats } : {}),
         ...(tapWhy && !r.stranded.length ? { why: tapWhy } : {}),
         ...(r.stranded.length
@@ -417,23 +673,18 @@ export function planNets(
                   ? `without crossing ${inTheWay.length === 1 ? inTheWay[0] : inTheWay.join(" or ")}. `
                   : `without crossing another net. `) +
                 `Copper tape is single-sided, so there is no layer to cross on: move a part, or bridge ` +
-                `this net by hand${jumpHint}.` + (tapWhy ? ` ${tapWhy}` : ""),
+                `this net by hand.` + (tapWhy ? ` ${tapWhy}` : ""),
             }
           : {}),
       };
     }
-    return { nets: out, stranded, jumps: jumped, copper, blame };
+    return { nets: out, stranded, copper, blame };
   };
 
-  /** Plan ordering: fewest stranded, then fewest jumps, then least copper. A jump costs hand soldering. */
   const better = (
-    a: { stranded: number; jumps: number; copper: number },
-    b: { stranded: number; jumps: number; copper: number } | null,
-  ): boolean =>
-    !b ||
-    a.stranded < b.stranded ||
-    (a.stranded === b.stranded &&
-      (a.jumps < b.jumps || (a.jumps === b.jumps && a.copper < b.copper)));
+    a: { stranded: number; copper: number },
+    b: { stranded: number; copper: number } | null,
+  ): boolean => !b || a.stranded < b.stranded || (a.stranded === b.stranded && a.copper < b.copper);
 
   /** Move victim in front of blocker. Same as rip-up, since a route depends only on nets routed before it. */
   const promote = (order: number[], victim: number, blocker: number): number[] => {
@@ -444,7 +695,7 @@ export function planNets(
 
   const byId = new Map(nets.map((n, i) => [n.id, i]));
   const seen = new Set<string>();
-  let best: { nets: RoutedNet[]; stranded: number; jumps: number; copper: number } | null = null;
+  let best: { nets: RoutedNet[]; stranded: number; copper: number } | null = null;
   let queue: number[][] = [];
   for (let rot = 0; rot < Math.min(MAX_ORDERS, hardest.length); rot++) {
     queue.push([...hardest.slice(rot), ...hardest.slice(0, rot)]);
@@ -476,61 +727,5 @@ export function planNets(
     }
   }
   const chosen = best!.nets;
-  return {
-    nets: chosen,
-    traces: chosen.flatMap((n) => n.traces),
-    orders: seen.size,
-    jumps: chosen.flatMap((n) => n.jumps ?? []),
-  };
-}
-
-/**
- * Route declared nets clear of the bus and each other via planNets. Same-id nets tap the tagged bus rails.
- * With adjacency, drawn jumps enter as PreJoins with lands as net points. Router jump lands go in traces.
- */
-export function routeDeclaredNets(
-  circuit: Circuit,
-  faces: FlatFace[],
-  gaps: GapEdge[],
-  tapeW: number,
-  bus: Trace2D[],
-  sheet: SheetSpec = DEFAULT_SHEET,
-  tapeMm: number = TAPE_MM,
-  /** Battery terminal squares for the netlist to route to, see netlist.ts BATTERY_PART */
-  batteryPads?: { pwr: Vec2; gnd: Vec2 },
-  /** Cuts the folded artifact rejoins. null disables jumps. */
-  adjacency: FoldAdjacency | null = null,
-): { traces: Trace2D[]; nets: RoutedNet[]; faults: NetlistFault[]; jumps: Jump[] } {
-  if (!circuit.nets?.length) return { traces: [], nets: [], faults: [], jumps: [] };
-  // keep rail widths so nets clear the narrowed rail
-  const rails = bus.map((t) => ({
-    net: t.net,
-    pts: t.pts,
-    ...(t.widths ? { widths: t.widths } : t.width !== undefined ? { widths: t.pts.map(() => t.width!) } : {}),
-  }));
-  const { nets, faults, fields, pads } =
-    resolveNetlist(circuit, tapeW, tapeMm, new Set(rails.map((r) => r.net)), batteryPads);
-  if (!nets.length) return { traces: [], nets: [], faults, jumps: [] };
-  // drawn jumps on a rejoined cut only. Others are faults for jump-rules.ts.
-  const drawn = adjacency
-    ? manualJumps({ faces, gaps, circuit, tapeW, adjacency }).filter((j) => j.pair >= 0)
-    : [];
-  const prejoined: PreJoin[] = drawn.map((j) => ({ net: j.net, a: j.a, b: j.b }));
-  // each drawn jump end becomes a net terminal, part -1 since no part owns it
-  const withLands = nets.map((n) => {
-    const ends = drawn.filter((j) => j.net === n.id).flatMap((j) => [j.a, j.b]);
-    return ends.length
-      ? { ...n, points: [...n.points, ...ends.map((at) => ({ part: -1, pad: "jump", at }))] }
-      : n;
-  });
-  // Bus goes in as rails only. Passed also as obstacles, the untagged copy blocks every tap.
-  const routed = planNets(
-    withLands, faces, gaps, tapeW, [], sheet, tapeMm, rails, fields, pads,
-    STRAIN_BAND_CAP, true, adjacency, prejoined);
-  return {
-    traces: [...routed.traces, ...jumpLandTraces(routed.jumps, tapeW, faces)],
-    nets: routed.nets,
-    faults,
-    jumps: routed.jumps,
-  };
+  return { nets: chosen, traces: chosen.flatMap((n) => n.traces), orders: seen.size };
 }

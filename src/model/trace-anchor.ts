@@ -1,7 +1,6 @@
 /** Anchors flat copper to mesh triangles so it follows the fold. Points off the material are dropped. */
 import { type FlatFace, type Vec2, pointInFace } from "./electronics.js";
 import type { PadPair, Trace2D } from "./electronics-routing.js";
-import type { Jump } from "./trace-types.js";
 
 /** A point of the flat pattern, expressed against the mesh: a triangle and the weights inside it. */
 export interface AnchorPoint {
@@ -12,11 +11,7 @@ export interface AnchorPoint {
 /** A flat electronics piece as anchored triangles at its cut width, for the folded view */
 export interface AnchoredMesh {
   /** Kind for colouring. Fixed names are pieces drawn here, anything else is a net id. */
-  kind:
-    | "pwr" | "gnd" | "led-pwr" | "led-gnd" | "led-body" | "batt-pwr" | "batt-gnd" | "mark"
-    /** Ribbon for a jump, the wire soldered across a cut once folded. Only drawn here, never in the flat. */
-    | "jump"
-    | (string & {});
+  kind: "pwr" | "gnd" | "led-pwr" | "led-gnd" | "led-body" | "batt-pwr" | "batt-gnd" | "mark" | (string & {});
   /** Corners in threes: one triangle per three entries. */
   tris: AnchorPoint[];
 }
@@ -50,8 +45,6 @@ export function anchorOverlay(
   terminals: { pwr: Vec2; gnd: Vec2; half: number } | null,
   tapeW: number,
   faces: FlatFace[],
-  /** Jumps drawn as ribbons across seams, see jumpRibbon. Their lands arrive in traces. */
-  jumps: Jump[] = [],
 ): AnchoredMesh[] {
   const out: AnchoredMesh[] = [];
 
@@ -81,59 +74,7 @@ export function anchorOverlay(
     marks(out, terminals.pwr, terminals.gnd, terminals.half, faces);
   }
 
-  for (const j of jumps) {
-    const tris = jumpRibbon(j, tapeW, faces);
-    if (tris.length) out.push({ kind: "jump", tris });
-  }
-
   return out;
-}
-
-/**
- * Tape-wide quad across a jump, short edges along the lips so it folds flat onto the seam.
- * Wound a+, b+, b−, a− to avoid a bowtie. Skipped without lip directions or off the material.
- */
-function jumpRibbon(j: Jump, tapeW: number, faces: FlatFace[]): AnchorPoint[] {
-  if (!j.dirA || !j.dirB) return [];
-  const half = tapeW / 2;
-  const dA = scaled(j.dirA, half), dB = scaled(j.dirB, half);
-  if (!dA || !dB) return [];
-  // corners sit on the lip boundary, so nudge them inward or pushQuad drops the quad
-  const fa = faceUnder(j.a, faces), fb = faceUnder(j.b, faces);
-  if (!fa || !fb) return [];
-  const tris: AnchorPoint[] = [];
-  pushQuad(
-    tris,
-    [
-      nudgeInto({ x: j.a.x + dA.x, y: j.a.y + dA.y }, fa),
-      nudgeInto({ x: j.b.x + dB.x, y: j.b.y + dB.y }, fb),
-      nudgeInto({ x: j.b.x - dB.x, y: j.b.y - dB.y }, fb),
-      nudgeInto({ x: j.a.x - dA.x, y: j.a.y - dA.y }, fa),
-    ],
-    faces,
-  );
-  return tris;
-}
-
-/** d rescaled to length n, or null if zero */
-function scaled(d: Vec2, n: number): Vec2 | null {
-  const L = Math.hypot(d.x, d.y);
-  if (L < 1e-12) return null;
-  return { x: (d.x / L) * n, y: (d.y / L) * n };
-}
-
-/** Face under a jump end, owner of both its corners */
-function faceUnder(p: Vec2, faces: FlatFace[]): FlatFace | null {
-  const fi = pointInFace(faces, p);
-  return fi >= 0 ? faces[fi] ?? null : null;
-}
-
-/** Nudge `p` toward the face centroid so it's inside, off the boundary. */
-function nudgeInto(p: Vec2, f: FlatFace): Vec2 {
-  const dx = f.centroid.x - p.x, dy = f.centroid.y - p.y;
-  const d = Math.hypot(dx, dy);
-  if (d < 1e-12) return p;
-  return { x: p.x + dx * 1e-6, y: p.y + dy * 1e-6 };
 }
 
 const isOrigin = (p: Vec2): boolean => p.x === 0 && p.y === 0;

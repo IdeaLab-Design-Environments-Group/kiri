@@ -1539,40 +1539,6 @@ body.is-electronics .app-legend {
   pointer-events: none;
 }
 
-/* jump: soldered rejoin across a cut. Dashed like ratsnest, violet since it will exist once folded */
-.el-jump {
-  fill: none;
-  stroke: #8b5cf6;
-  stroke-opacity: 0.9;
-  stroke-dasharray: 5 3;
-  vector-effect: non-scaling-stroke;
-  pointer-events: none;
-}
-/* peer lip for a half-drawn jump: solid at tape width, so the target edge is clear */
-.el-jump-peer {
-  fill: none;
-  stroke: #8b5cf6;
-  stroke-opacity: 0.45;
-  stroke-linecap: round;
-  pointer-events: none;
-}
-.el-jump-land {
-  fill: none;
-  stroke: #8b5cf6;
-  vector-effect: non-scaling-stroke;
-  pointer-events: none;
-}
-/* haloed so violet stays legible on the light sheet */
-.el-jump-label {
-  fill: #6d28d9;
-  paint-order: stroke;
-  stroke: rgba(255, 255, 255, 0.85);
-  stroke-width: 2;
-  stroke-linejoin: round;
-  vector-effect: non-scaling-stroke;
-  pointer-events: none;
-}
-
 .el-wire-copper { fill: #c07a00; }
 /* wire tool overlay, repainted per pointer move, so nothing here may trigger a re-plan. No pointer events */
 .el-live { pointer-events: none; }
