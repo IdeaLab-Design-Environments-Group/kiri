@@ -213,6 +213,9 @@ const PAD_LABEL_VIEW_FRACTION = 0.035;
 /** Assumed canvas width in px when the element cannot report one (headless DOM) */
 const CANVAS_PX = 900;
 
+/** LED count from which Route is slow enough to deserve a "routing…" frame before it blocks. */
+const BUSY_FEEDBACK_LEDS = 8;
+
 /** Screen px per rendered mm for partSvg's text floor; 18 is where glyphs become legible */
 const PX_PER_RENDERED_MM = 18;
 
@@ -439,7 +442,7 @@ export class ElectronicsModal {
       this.autoButtons.set(on, btn);
     }
     this.routeBtn = this.overlay.querySelector<HTMLButtonElement>(".el-route")!;
-    this.routeBtn.addEventListener("click", () => this.routeNow());
+    this.routeBtn.addEventListener("click", () => this.routeNowWithFeedback());
     for (const btn of this.overlay.querySelectorAll<HTMLButtonElement>(".el-place")) {
       const mode = btn.dataset.place === "free" ? "free" : "gap";
       btn.addEventListener("click", () => this.selectPlaceMode(mode));
@@ -1879,13 +1882,22 @@ export class ElectronicsModal {
   }
 
   /** Plan regardless of mode. Used by new pattern, Clear all and the Route button */
-  private forceReplan(): void {
-    this.routed = this.fold
-      ? this.design.route({
-          faces: this.faces, gaps: this.gaps, circuit: this.circuit, sheetMm: this.sheetMm, sheet: this.sheetSpec,
-        })
-      : EMPTY_ROUTE;
-    this.stale = false;
+  private forceReplan(): boolean {
+    try {
+      this.routed = this.fold
+        ? this.design.route({
+            faces: this.faces, gaps: this.gaps, circuit: this.circuit, sheetMm: this.sheetMm, sheet: this.sheetSpec,
+          })
+        : EMPTY_ROUTE;
+      this.stale = false;
+      return true;
+    } catch (err) {
+      // Keep the last plan on screen (still marked stale) and say why, rather than letting the click die silently.
+      console.error(err);
+      this.stale = true;
+      this.statusEl.textContent = `routing failed: ${err instanceof Error ? err.message : String(err)}`;
+      return false;
+    }
   }
 
   /** Toggle Auto routing. Turning it on replans at once */
@@ -1898,11 +1910,32 @@ export class ElectronicsModal {
   }
 
   /** Route button. Not an edit, so nothing goes to the store. Repaints nets since derived rows read the plan */
+  /** Route button. Routing is synchronous and takes seconds on big boards (8+ LEDs), so there paint
+   *  "routing…" first — two frames, so the browser actually shows it before the thread is busy. Small
+   *  boards route on the spot, as before. */
+  private routeNowWithFeedback(): void {
+    if (this.circuit.leds.length < BUSY_FEEDBACK_LEDS) {
+      this.routeNow();
+      return;
+    }
+    this.routeBtn.disabled = true;
+    this.statusEl.textContent = "routing…";
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      try {
+        this.routeNow();
+      } finally {
+        this.routeBtn.disabled = false;
+      }
+    }));
+  }
+
   private routeNow(): void {
-    this.forceReplan();
+    const ok = this.forceReplan();
+    const failure = this.statusEl.textContent;
     this.draw();
     this.renderNets();
     this.renderStatus();
+    if (!ok) this.statusEl.textContent = failure; // renderStatus would paint over the reason
   }
 
   private render(): void {
