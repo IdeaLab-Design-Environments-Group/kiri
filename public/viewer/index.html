@@ -763,7 +763,7 @@
     updateZoomPill();
     // tell the host which model is shown so the sim folds the same one
     if (window.parent && window.parent !== window) {
-      window.parent.postMessage({ type: 'kirigamizer:viewer-loaded', fkld: file, name: sourceName }, '*');
+      window.parent.postMessage({ type: 'kirigamizer:viewer-loaded', fkld: file, name: sourceName }, window.location.origin);
     }
   }
   function loadJsonString(text, name) {
@@ -819,6 +819,8 @@
 
   // host sends { type: 'kirigamizer:load', fkld, name } via postMessage
   window.addEventListener('message', (e) => {
+    // Only the embedding app (same origin) may hand us a model.
+    if (e.source !== window.parent || e.origin !== window.location.origin) return;
     const msg = e.data;
     if (!msg || msg.type !== 'kirigamizer:load') return;
     const name = msg.name || 'kirigamizer-model';
@@ -827,7 +829,7 @@
   });
   // Announce readiness so the host can flush any queued model.
   if (window.parent && window.parent !== window) {
-    window.parent.postMessage({ type: 'kirigamizer:viewer-ready' }, '*');
+    window.parent.postMessage({ type: 'kirigamizer:viewer-ready' }, window.location.origin);
   }
 
   document.body.addEventListener('dragover', (e) => e.preventDefault());
