@@ -1574,13 +1574,17 @@ export class ElectronicsModal {
   }
 
   /** Run fn with side temporarily active, then restore it. Lets exports read any side without rendering */
-  private withSide<T>(side: Side, fn: () => T): T {
+  private withSide<T>(side: Side, fn: () => T): T | undefined {
     const prior = this.side;
     this.side = side;
     try {
       // replan a stale side before exporting so a cut file never uses an outdated plan.
       // Check stale since an empty side can hold a fresh empty plan that is not EMPTY_ROUTE.
-      if (this.stale) this.forceReplan();
+      if (this.stale && !this.forceReplan()) {
+        // The re-plan failed, so the plan in hand is the stale one: say so and make no file from it.
+        this.statusEl.textContent += " — export cancelled";
+        return undefined;
+      }
       return fn();
     } finally {
       this.side = prior;
