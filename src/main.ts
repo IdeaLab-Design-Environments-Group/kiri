@@ -1,5 +1,7 @@
 /** Composition root: builds the store, views and controller and mounts them. */
 import "./styles.css";
+import "./styles-welcome.css";
+import { installFirstRun } from "./view/first-run.js";
 import { AppStore } from "./model/app-store.js";
 import { ConvertPanel } from "./view/convert-panel.js";
 import { ViewerFrame } from "./view/viewer-frame.js";
@@ -59,3 +61,4 @@ examples.onPick((slug) => void controller.loadExample(slug));
 
 // load the bundled FKLD example on first paint (no-op under file://)
 void controller.loadSample(false);
+installFirstRun(viewer.element, convert.element, controller); // first-run welcome card
