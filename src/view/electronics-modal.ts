@@ -112,7 +112,7 @@ import {
   netTally,
   netlistTrouble,
   partsTally,
-  statusLine,
+  statusLine, syncRouteHint,
 } from "./electronics-presenters.js";
 // re-export the presenters so callers holding the modal can reach them
 export {
@@ -2246,7 +2246,7 @@ export class ElectronicsModal {
   private renderStatus(): void {
     const selPart = this.partSelection();
     const sel = this.selected;
-    this.routeBtn?.classList.toggle("is-stale", this.stale);
+    syncRouteHint(this.routeBtn, this.circuit.leds.length, this.stale);
     this.statusEl.textContent = statusLine({
       circuit: this.circuit,
       routed: this.routed,
