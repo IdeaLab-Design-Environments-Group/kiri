@@ -186,7 +186,7 @@ export class AppController {
       this.store.setStatus(outcome.summary, outcome.ok ? "ok" : "bad");
     } catch (err) {
       // PipelineError keeps its "<stage>: <message>" text, others get the kirigamize prefix
-      const { msg, kind } = statusFromError(err, "pipeline", "kirigamize failed");
+      const { msg, kind } = statusFromError(err, "pipeline", "Cut & fold failed");
       this.store.setStatus(msg, kind);
     } finally {
       this.busy = false;
@@ -270,7 +270,7 @@ export class AppController {
       this.store.update({
         viewerShown: null,
         status: {
-          msg: `Loaded ${model.ext.toUpperCase()} mesh "${model.name}". The viewer still shows the previous pattern; press cut&fold ▶ to convert this mesh.`,
+          msg: `Loaded ${model.ext.toUpperCase()} mesh "${model.name}". The viewer still shows the previous pattern; press Cut & fold to convert this mesh.`,
           kind: "",
         },
       });
