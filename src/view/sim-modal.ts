@@ -6,7 +6,13 @@ import type { SimView } from "./sim-view.js";
 /** Returns a ready fold scene when the sim opens, or null when no model is loaded. */
 export type SimSceneProvider = (material?: SimMaterial) => { scene: FoldScene; title: string } | null;
 
-/** Simulation & Routing modal: fold sim with the planned copper shown in 3D. Lazy loads three.js */
+/**
+ * "Simulate" trigger + modal hosting the Three.js fold simulation, with the planned copper drawn
+ * on the folded model. The copper is *placed* in the Electronics modal; this is where it is seen in 3D. Opening
+ * builds the scene from the current model and starts the CPU solver; the
+ * fold slider scrubs `foldPercent` 0→1; "Reset fold" rebuilds from the
+ * current model. The canvas (and Three.js) load lazily on first open.
+ */
 export class SimModal {
   private readonly overlay: HTMLElement;
   private readonly trigger: HTMLButtonElement;
@@ -44,7 +50,7 @@ export class SimModal {
     this.trigger = document.createElement("button");
     this.trigger.type = "button";
     this.trigger.className = "sim-trigger";
-    this.trigger.textContent = "simulation & routing";
+    this.trigger.textContent = "Simulate";
     this.trigger.disabled = true;
     this.trigger.addEventListener("click", () => {
       this.open().catch((err) => {
