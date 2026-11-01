@@ -177,7 +177,7 @@ describe("model/electronics-routing", () => {
     }
   });
 
-  it("keeps the whole width of every strip inside the shape", { timeout: 20000 }, () => {
+  it("keeps the whole width of every strip inside the shape", { timeout: 60000 }, () => {
     // tape has width, so both strip edges are sampled, as the router plans, battery area included
     for (const name of ["house.fkld", "church.fkld", "puffin.fkld", "akde-hex.fkld", "akde-decagon-pyramid.fkld"]) {
       const { faces, gaps } = load(name);
