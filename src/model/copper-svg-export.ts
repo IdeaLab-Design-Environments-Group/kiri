@@ -1217,7 +1217,6 @@ function pickTab(
       : { x: a.x + across.x * c.step * tapeW, y: a.y + across.y * c.step * tapeW };
     const end = onWindow(bend ?? a, c.side, win);
     const path = bend ? [a, bend, end] : [a, end];
-    if (!fallback) fallback = { index: c.index, side: c.side, path, over: false };
     // the whole tab path must stay off pads and terminals
     const overComponent = avoid.some((q) => {
       for (let k = 1; k < path.length; k++) {
@@ -1225,9 +1224,10 @@ function pickTab(
       }
       return false;
     });
+    // The first candidate is the shortest, and is what is used if nothing at all is clear: a tab over a part
+    // still beats a trace left loose in the window. Whether it runs over a part is recorded so it is reported.
+    if (!fallback) fallback = { index: c.index, side: c.side, path, over: overComponent };
     if (overComponent) {
-      // keep the shortest as a fallback, a tab over a part beats a loose trace
-      if (!fallback) fallback = { index: c.index, side: c.side, path, over: true };
       continue;
     }
     const blocked = others.some((o) => {
