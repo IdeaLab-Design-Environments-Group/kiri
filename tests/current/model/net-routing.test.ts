@@ -349,6 +349,20 @@ describe("model/net-routing", () => {
     for (const t of r.traces) for (const p of t.pts) expect(Math.hypot(p.x - at.x, p.y - at.y)).toBeGreaterThan(1);
   });
 
+  it("says a terminal off the material is off it, not behind another net", () => {
+    // lone net: the message must not mention another net
+    const { faces, gaps, tapeW } = load("house.fkld");
+    const r = planNets(
+      [{ id: "n", name: "SIG", points: [{ part: 0, pad: "1", at: { x: -1e6, y: -1e6 } }, { part: 1, pad: "1", at: faces[0]!.centroid }] }],
+      faces,
+      gaps,
+      tapeW,
+    );
+    expect(r.nets[0]!.stranded).toEqual([0]);
+    expect(r.nets[0]!.why).toMatch(/off the material/);
+    expect(r.nets[0]!.why).not.toMatch(/another net/);
+  });
+
   it("routes the same circuit the same way however the nets were declared", () => {
     // canonical net order so the plan does not depend on insertion order, five sizes to defeat the order search
     const { faces, gaps, tapeW } = load("house.fkld");

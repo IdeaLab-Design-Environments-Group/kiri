@@ -423,6 +423,8 @@ function routeOne(
   tapped: "none" | "laid" | "failed";
   /** True if a stranded terminal was blocked by copper or a pad with no net to blame */
   walled: boolean;
+  /** How many stranded terminals are off the material */
+  off: number;
 } {
   const traces: Trace2D[] = [];
   const stranded: number[] = [];
@@ -511,7 +513,7 @@ function routeOne(
     tapped = "laid";
     break;
   }
-  return { traces, stranded, used, lines, blame, tapped, walled };
+  return { traces, stranded, used, lines, blame, tapped, walled, off: faceOf.filter((f) => f < 0).length };
 }
 
 /**
@@ -624,13 +626,23 @@ export function planNets(
         ...(tapWhy && !r.stranded.length ? { why: tapWhy } : {}),
         ...(r.stranded.length
           ? {
-              why:
-                `${r.stranded.length} of ${n.points.length} terminals on "${n.name}" could not be reached ` +
-                (inTheWay.length
-                  ? `without crossing ${inTheWay.length === 1 ? inTheWay[0] : inTheWay.join(" or ")}. `
-                  : `without crossing another net. `) +
-                `Copper tape is single-sided, so there is no layer to cross on: move a part, or bridge ` +
-                `this net by hand.` + (tapWhy ? ` ${tapWhy}` : ""),
+              // report off-sheet pads on their own
+              why: [
+                r.off
+                  ? `${r.off} of ${n.points.length} terminals on "${n.name}" ${r.off === 1 ? "is" : "are"} off ` +
+                    `the material, where no copper can reach: move the part onto the sheet.`
+                  : "",
+                r.stranded.length > r.off
+                  ? `${r.stranded.length - r.off} of ${n.points.length} terminals on "${n.name}" could not be ` +
+                    `reached ` +
+                    (inTheWay.length
+                      ? `without crossing ${inTheWay.length === 1 ? inTheWay[0] : inTheWay.join(" or ")}. `
+                      : `without crossing another net. `) +
+                    `Copper tape is single-sided, so there is no layer to cross on: move a part, or bridge ` +
+                    `this net by hand.`
+                  : "",
+                tapWhy,
+              ].filter(Boolean).join(" "),
             }
           : {}),
       };
