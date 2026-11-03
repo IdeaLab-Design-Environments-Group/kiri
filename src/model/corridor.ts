@@ -257,24 +257,39 @@ function pointInPolyLocal(poly: Vec2[], p: Vec2): boolean {
   return inside;
 }
 
-/** Faces reachable from start over the material */
-export function reachableFaces(c: Corridor, start: number): Set<number> {
+/** Faces reachable from `start` over the material, walked node to node with the search's own moves. */
+export function reachableFaces(
+  c: Corridor,
+  start: number,
+  origin: Vec2 | null = null,
+  legOk: ((a: Vec2, b: Vec2) => boolean) | null = null,
+): Set<number> {
   const seen = new Set<number>([start]);
-  const queue = [start];
+  const visited = new Set<string>();
+  const queue: string[] = [];
+  const visit = (k: string): void => {
+    // refused nodes block passage, must match searchCorridor or an LED shows as wired with no copper
+    if (visited.has(k) || c.refused.has(k)) return;
+    visited.add(k);
+    queue.push(k);
+    for (const f of c.faceOf.get(k) ?? []) seen.add(f);
+  };
+  for (const m of c.mids.get(start) ?? []) {
+    if (origin && legOk && !legOk(origin, m)) continue;
+    visit(ptKey(m));
+  }
   while (queue.length) {
     const at = queue.shift()!;
-    for (const m of c.mids.get(at) ?? []) {
-      // refused nodes block passage, must match searchCorridor or an LED shows as wired with no copper
-      if (c.refused.has(ptKey(m))) continue;
-      const onto = [...(c.faceOf.get(ptKey(m)) ?? [])];
-      // plus tiles across any cut this node bridges
-      for (const b of c.bridges.get(ptKey(m)) ?? []) onto.push(...(c.faceOf.get(b.to) ?? []));
-      for (const f of onto) {
-        if (seen.has(f)) continue;
-        seen.add(f);
-        queue.push(f);
+    const here = c.point.get(at)!;
+    for (const f of c.faceOf.get(at) ?? []) {
+      const ok = c.chords.get(f);
+      for (const m of c.mids.get(f) ?? []) {
+        if (ok && !ok.has(chordKey(here, m))) continue;
+        visit(ptKey(m));
       }
     }
+    // plus tiles across any cut this node bridges
+    for (const b of c.bridges.get(at) ?? []) visit(b.to);
   }
   return seen;
 }

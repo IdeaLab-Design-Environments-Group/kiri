@@ -348,10 +348,14 @@ export function planRoutes(
   // Drop LEDs on islands the battery cannot reach. Crease crossing penalty scales with the diagonal.
   const corridor = buildCorridor(
     faces, gaps, patternDiag(faces) * creasePenaltyFrac, tapeW, sheet, tapeMm, bandCap, graded);
-  const reach = reachableFaces(corridor, battery.face);
+  // reachable faces from each terminal, unreachable LEDs are reported
+  const legOnBody = (a: Vec2, b: Vec2): boolean => tapeOnBody(faces, tapeW, a, b);
+  const reachPwr = reachableFaces(corridor, battery.face, term.pwr, legOnBody);
+  const reachGnd = reachableFaces(corridor, battery.face, term.gnd, legOnBody);
   for (let i = targets.length - 1; i >= 0; i--) {
     const t = targets[i]!;
-    if (reach.has(t.legFaces[0]) || reach.has(t.legFaces[1])) continue;
+    const by = (reach: Set<number>): boolean => reach.has(t.legFaces[0]) || reach.has(t.legFaces[1]);
+    if (by(reachPwr) && by(reachGnd)) continue;
     unreachable.push(t.slot);
     targets.splice(i, 1);
   }
