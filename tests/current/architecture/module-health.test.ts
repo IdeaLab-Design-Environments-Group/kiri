@@ -98,7 +98,6 @@ const ALLOWED_CYCLES: string[] = [];
 const SIZE_BUDGETS: Record<string, number> = {
   // a raise needs a reason in the commit message, as for the ElectronicsDesignAdapter calls
   "view/electronics-modal.ts": 2277,
-    "model/copper-svg-export.ts": 1357,
 };
 
 const LINE_LIMIT = 1200;
