@@ -39,6 +39,8 @@ export function pickTab(
   avoid: Vec2[],
   /** Tabs already placed. Crowded walls cost more and tabs on top of placed ones are skipped if possible. */
   placed: { side: Side; path: Vec2[] }[] = [],
+  /** Part pads a tab should avoid gripping. Softer than `avoid`, a clear tab here beats crossing a net. */
+  noGrip: Vec2[] = [],
 ): {
   index: number;
   side: Side;
@@ -50,6 +52,7 @@ export function pickTab(
   /** Whether a ring point is too close to a pad or terminal to tab onto. */
   const onComponent = (p: Vec2): boolean =>
     avoid.some((q) => Math.hypot(p.x - q.x, p.y - q.y) < tapeW * PAD_CLEAR);
+  const onPart = (p: Vec2): boolean => noGrip.some((q) => Math.hypot(p.x - q.x, p.y - q.y) < tapeW * PAD_CLEAR);
   // nine offsets do as well as twenty-four
   const SIDE_STEPS = [0, 1.5, -1.5, 3, -3, 5, -5, 8, -8];
   const candidates: { index: number; side: Side; step: number; reach: number }[] = [];
@@ -96,6 +99,8 @@ export function pickTab(
   let overFallback: { index: number; side: Side; path: Vec2[]; over: boolean } | null = null;
   /** Clear of copper and parts but on a placed tab. Better than going over a part. */
   let crowded: { index: number; side: Side; path: Vec2[] } | null = null;
+  /** Clear, but gripping a part's pad. Still better than crossing the other net. */
+  let gripping: { index: number; side: Side; path: Vec2[] } | null = null;
   for (const c of candidates) {
     const a = ring[c.index]!;
     const across = perpTo(c.side);
@@ -139,6 +144,10 @@ export function pickTab(
         if (!crowded) crowded = { index: c.index, side: c.side, path };
         continue;
       }
+      if (onPart(a)) {
+        if (!gripping) gripping = { index: c.index, side: c.side, path };
+        continue;
+      }
       return {
         index: c.index, side: c.side, path,
         clear: true, onComponent: forcedOntoComponent, overComponent: false,
@@ -150,6 +159,9 @@ export function pickTab(
       index: crowded.index, side: crowded.side, path: crowded.path,
       clear: true, onComponent: forcedOntoComponent, overComponent: false,
     };
+  }
+  if (gripping) {
+    return { index: gripping.index, side: gripping.side, path: gripping.path, clear: true, onComponent: true, overComponent: false };
   }
   fallback ??= overFallback;
   return fallback

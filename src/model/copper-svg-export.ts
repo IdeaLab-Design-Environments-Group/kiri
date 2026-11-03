@@ -35,8 +35,6 @@ const MAX_TABS_PER_RUN = 2;
 const FRAME_BUFFER = 5;
 
 
-
-
 /** Axes to flip the cut on. Tape laid face down reverses the pattern, which axis depends on the mat. */
 export interface Mirror {
   /** Flip left-right across the sheet's vertical centreline. */
@@ -847,8 +845,10 @@ export function buildCopperCarrierExport(
     ring: densify(stripOutline(t, tapeW, pads, tape).map(T), tape),
     pts: t.pts.map(T),
   }));
-  // anchor tabs on the run body, off pads and battery terminals
+  // Keep tabs off pads and battery terminals. Part cut ends are only discouraged.
   const avoid = keepOff.map(T);
+  const partEnds = [...resistors, ...switches, ...parts].flatMap((s) => [s.a, s.b])
+    .filter((p) => runs.some((t) => [t.pts[0]!, t.pts.at(-1)!].some((q) => q.x === p.x && q.y === p.y))).map(T);
   const gaps: { side: Side; from: number; to: number }[] = [];
   let tabs = 0;
   let crossingTabs = 0;
@@ -882,7 +882,7 @@ export function buildCopperCarrierExport(
     const picks: { index: number; side: Side; path: Vec2[] }[] = [];
     const taken = [...avoid];
     for (let t = 0; t < want; t++) {
-      const choice = pickTab(ring, others, win, tape, taken, chosen);
+      const choice = pickTab(ring, others, win, tape, taken, chosen, partEnds);
       if (!choice) break;
       const poor = !choice.clear || choice.onComponent || choice.overComponent;
       if (t === 0 && poor && spare && rings.some((_, j) => fused(ri, j))) return false;

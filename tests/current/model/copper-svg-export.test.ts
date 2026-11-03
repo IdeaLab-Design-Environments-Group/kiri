@@ -334,6 +334,25 @@ describe("model/copper-svg-export", () => {
       }
     });
 
+    it("keeps a tab off the cut ends a placed part is soldered to", () => {
+      // a part's cut ends are pads too, tabs are kept off them unless the only other way crosses a net
+      const { fold, faces, gaps } = load("house.fkld");
+      const base: Circuit = { leds: ledsOn(gaps, 4), battery: { face: 0 } };
+      const r = planRoutes(faces, gaps, { ...base, resistors: [{ x: 5.7382, y: 7.525 }] });
+      expect(r.resistors).toHaveLength(1);
+      const tapeW = tapeWidthFor(faces);
+      const keepOff = r.pads.flatMap((p) => [p.pwr, p.gnd]);
+      const out = buildCopperCarrierExport(fold, r.traces, tapeW, "x", keepOff, undefined, undefined, r.pads,
+        r.resistors);
+      const { T, scale } = sheetFrame(fold);
+      const ends = r.resistors.flatMap((s) => [T(s.a), T(s.b)]);
+      for (const path of out.tabPaths) {
+        for (const q of ends) {
+          expect(Math.hypot(path[0]!.x - q.x, path[0]!.y - q.y)).toBeGreaterThanOrEqual(tapeW * scale * 0.999);
+        }
+      }
+    });
+
     it("does not run a tab over a pad or a terminal", { timeout: 30000 }, () => {
       // the whole tab must stay off parts on its way to the wall. Zero except crowded puffin
       const budget: Record<string, number> = {
