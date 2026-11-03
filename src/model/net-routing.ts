@@ -286,6 +286,8 @@ interface LegRules {
   pads: ForeignPad[];
   padGap: number;
   faces: FlatFace[];
+  /** Memoised widths by exact point, for this net. See layLeg. */
+  widthMemo: Map<string, number>;
 }
 
 /**
@@ -320,10 +322,21 @@ function layLeg(
   padWidthA: number | undefined, padWidthB: number | undefined,
   r: LegRules,
 ): { ok: true; pts: Vec2[]; widths?: number[] } | { ok: false; cuts: string | null } {
-  // only metal within reach of the leg, widths unchanged
+  // only metal within reach of the leg. Memoised per net since orders reuse the same points.
   const widthsOf = (pts: Vec2[], wp?: number, wq?: number): number[] | undefined => {
-    const near = nearLeg(pts, r.fields, r.pads, r.padGap + r.tapeW / 2);
-    return legWidths(pts, r.tapeW, wp, wq, near.fields, (p) => padCapAt(p, near.pads, r.padGap, r.tapeW));
+    let near: ReturnType<typeof nearLeg> | undefined;
+    const at = (p: Vec2): number => {
+      const key = `${p.x},${p.y}`;
+      let w = r.widthMemo.get(key);
+      if (w === undefined) {
+        near ??= nearLeg(pts, r.fields, r.pads, r.padGap + r.tapeW / 2);
+        w = Math.min(narrowedTo(r.tapeW, p, near.fields), padCapAt(p, near.pads, r.padGap, r.tapeW));
+        r.widthMemo.set(key, w);
+      }
+      return w;
+    };
+    // fields already applied by at
+    return legWidths(pts, r.tapeW, wp, wq, [], at);
   };
   const build = (way: Vec2[]): { pts: Vec2[]; widths?: number[] } => {
     // densify so widths follow the part's pitch and the gate sees the cut copper
@@ -396,6 +409,8 @@ function routeOne(
   pads: PadObstacle[],
   /** Min gap from a run's edge to a foreign pad, see PAD_CLEARANCE_MM */
   padGap: number,
+  /** Width memo for this net, valid across orders */
+  widthMemo: Map<string, number>,
 ): {
   traces: Trace2D[];
   stranded: number[];
@@ -425,7 +440,7 @@ function routeOne(
   const mine = theirs.filter((l) => l.rail === net.id).map((l) => l.pts);
   const others = theirs.filter((l) => l.rail !== net.id);
   const rules: LegRules = {
-    others, clearance, tapeW, fields, pads: foreignPads(pads, net.id, own), padGap, faces,
+    others, clearance, tapeW, fields, pads: foreignPads(pads, net.id, own), padGap, faces, widthMemo,
   };
 
   // pads off the material are stranded once
@@ -534,6 +549,7 @@ export function planNets(
     faces, gaps, patternDiag(faces) * FOLD_PENALTY_FRAC, tapeW, sheet, tapeMm, bandCap, graded);
   const clearance = weedFloorFor(tapeW, tapeMm, sheet);
   const padGap = padClearanceFor(tapeW, tapeMm);
+  const memo = nets.map(() => new Map<string, number>());
 
   const span = (n: ResolvedNet): number => {
     const xs = n.points.map((p) => p.at.x), ys = n.points.map((p) => p.at.y);
@@ -570,7 +586,7 @@ export function planNets(
     let stranded = 0, copper = 0;
     for (const idx of order) {
       const n = nets[idx]!;
-      const r = routeOne(n, faces, c, blocked, laid, clearance, owner, tapeW, fields, pads, padGap);
+      const r = routeOne(n, faces, c, blocked, laid, clearance, owner, tapeW, fields, pads, padGap, memo[idx]!);
       for (const k of r.used) {
         blocked.add(k);
         if (!owner.has(k)) owner.set(k, n.id);
