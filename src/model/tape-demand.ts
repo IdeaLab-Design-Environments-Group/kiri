@@ -51,7 +51,7 @@ export function tapeFitsDemand(
   return continuousMmForDemand(tileMm, demand, spec) >= TAPE_FLOOR_MM;
 }
 
-/** Narrowest planned strip in mm. A process margin above MIN_CUTTABLE_MM (3mm), tested to stay above it. */
+/** Narrowest planned strip in mm. A process margin above MIN_CUTTABLE_MM (1mm), tested to stay above it. */
 export const TAPE_FLOOR_MM = 3.25;
 
 /** The raw rule, unclamped, shared so both exports agree */

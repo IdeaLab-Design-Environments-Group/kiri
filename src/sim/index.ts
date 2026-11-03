@@ -1,7 +1,4 @@
-/**
- * Kirigami folding sim: Gershenfeld bar-and-hinge over the DETC2019-97557 geometry, in SoA form.
- * The Three.js view and GPU solver are not re-exported so this stays importable in Node.
- */
+/** Bar-and-hinge kirigami sim in SoA form for CPU and GPU. Three.js view and GPU are not exported here. */
 export { buildFoldNet, foldNetFromMesh } from "./foldnet.js";
 export type { FoldNet, FoldNetEdge, EdgeAssignment } from "./foldnet.js";
 

@@ -374,10 +374,7 @@ export function buildCorridor(
   sheet: SheetSpec = DEFAULT_SHEET,
   /** Tape width in mm, only used to get the hinge width in mm for crease strain */
   tapeMm: number = TAPE_MM,
-  /**
-   * Cap for crease severity bands minimised before cost (see strainBand). 0 turns bands off.
-   * Off by default, it changed no routes on the bundled patterns but broke route-pinning tests.
-   */
+  /** Cap for crease severity bands minimised before cost (see strainBand). 0 turns bands off. On by default. */
   bandCap: number = STRAIN_BAND_CAP,
   /** Grade crease prices against the worst crossing. Clipping saturates within a few degrees. */
   graded: boolean = true,

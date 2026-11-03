@@ -272,7 +272,7 @@ export function planRoutes(
   creasePenaltyFrac: number = FOLD_PENALTY_FRAC,
   /**
    * Cap on crease severity bands minimised before cost, see fold-strain.ts strainBand.
-   * 0 turns bands off for a baseline. Off by default.
+   * 0 turns bands off for a baseline. On by default at STRAIN_BAND_CAP.
    */
   bandCap: number = STRAIN_BAND_CAP,
   graded: boolean = true,
