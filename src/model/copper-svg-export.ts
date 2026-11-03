@@ -1042,7 +1042,6 @@ export function buildCopperCarrierExport(
     quads.push(quad);
     into.push({ index, quad, s1, s2, side, q1, q2 });
   }
-    // clip against other runs and tab quads
 
   // Every piece of copper inside the window: the runs and the tabs holding them.
   const solid = [...rings.map((r) => r.ring), ...quads];
