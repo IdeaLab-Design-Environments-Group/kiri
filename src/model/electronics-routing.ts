@@ -89,7 +89,6 @@ export { crossesAny, patternDiag, ptKey, segsCross } from "./trace-geometry.js";
 import { type Target, nearestTour, tourOf, twoOpt } from "./led-tour.js";
 import { asTree, dodgeChips, junctions, straighten } from "./trace-shaping.js";
 import {
-  SWITCH_GAP_MM,
   SWITCH_PITCH_MM,
   SWITCH_ROW_MM,
   breakAndSeat,
@@ -99,6 +98,7 @@ import {
   clearOfOtherNet,
   idleSide,
   landsBypass,
+  neckFor,
   partFit,
   splitRun,
   switchLand,
@@ -109,6 +109,7 @@ import {
 export {
   RESISTOR_MM,
   SWITCH_GAP_MM,
+  SWITCH_KEEPOUT_MM,
   SWITCH_NECK_MM,
   SWITCH_PITCH_MM,
   SWITCH_ROW_MM,
@@ -865,7 +866,9 @@ export function planRoutes(
   // terminals run across the rail, so the part needs only its half-gap plus a pad each side
   const toFlat = (mm: number): number => (mm * tapeW) / tapeMm;
   const swPad = SPDT.pad;
-  const swReach = toFlat(SWITCH_GAP_MM / 2 + swPad.w);
+  // wider tape needs a longer neck, see neckFor
+  const swGap = SWITCH_ROW_MM + neckFor({ pitch: SWITCH_PITCH_MM, pad: swPad }, tapeMm);
+  const swReach = toFlat(swGap / 2 + swPad.w);
   // Refuse seats that short the nets through the part, or whose lands run over an LED chip or other-net leg.
   const clearOfLeds = (lands: Trace2D[]): boolean =>
     lands.every((l) => l.pts.slice(1).every((b, i) => ledKeepOut.segs.every((s, k) => {
@@ -874,7 +877,7 @@ export function planRoutes(
       return segNearSeg(l.pts[i]!, b, from, to) >= ((l.width ?? tapeW) + tapeW) / 2;
     })));
   const switchFlips = circuit.switches ?? [];
-  const withSw = breakAndSeat(withRes.traces, circuit.switches ?? [], toFlat(SWITCH_GAP_MM), {
+  const withSw = breakAndSeat(withRes.traces, circuit.switches ?? [], toFlat(swGap), {
     before: swReach,
     after: swReach,
   }, ledKeepOut, (span, laid) => {
@@ -912,7 +915,7 @@ export function planRoutes(
     const fp = footprintById(id);
     // part missing from the library is left unplaced and reported
     if (!fp) continue;
-    const fit = partFit(fp);
+    const fit = partFit(fp, tapeMm);
     if (!(fit.gap > 0)) continue; // nothing to break a rail for
     // refuse gaps below the weeding floor seatLed uses
     if (fit.gap < MIN_WEED_MM) continue;

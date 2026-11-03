@@ -75,11 +75,17 @@ export const SWITCH_ROW_MM = SPDT.rowSep;
 export const SWITCH_KEEPOUT_MM = 1;
 
 /** Neck for any part the rail steps across, from its pitch and pad. See SWITCH_NECK_MM. */
-export function neckFor(part: { pitch: number; pad: Box }): number {
+export function neckFor(
+  part: { pitch: number; pad: Box },
+  /**
+   * Tape width in mm. Module constants assume TAPE_MM, the router passes the plan's own.
+   * Wider tape reaches closer to the idle pad, so the neck must be longer.
+   */
+  tapeMm: number = TAPE_MM,
+): number {
   const reach = part.pad.h / 2 + SWITCH_KEEPOUT_MM;
-  // Sideways clearance past the tape edge. Uses TAPE_MM since the neck constants are computed at load.
-  // Wider "area" tape just gives a slightly generous neck.
-  const lateral = Math.max(0, part.pitch - TAPE_MM / 2);
+  // how far past the tape edge the idle pad's column sits
+  const lateral = Math.max(0, part.pitch - tapeMm / 2);
   // lateral clearance alone may suffice, then the neck only keeps the tape out of the housing
   const along = reach * reach - lateral * lateral;
   return along > 0 ? Math.sqrt(along) : part.pad.h / 2;
@@ -89,7 +95,7 @@ export const SWITCH_NECK_MM = neckFor({ pitch: SWITCH_PITCH_MM, pad: SPDT.pad })
 
 export const SWITCH_GAP_MM = SWITCH_ROW_MM + SWITCH_NECK_MM;
 
-export function partFit(fp: Footprint): PartFit {
+export function partFit(fp: Footprint, /** See neckFor. */ tapeMm: number = TAPE_MM): PartFit {
   const across = acrossPart(fp);
   if (!across) {
     const row = inlineTerminals(fp);
@@ -103,7 +109,7 @@ export function partFit(fp: Footprint): PartFit {
     const gap = Math.abs(ax.along(last) - ax.along(first)) - (alongExt(first) + alongExt(last)) / 2;
     return { rows: 1, gap, before: gap, after: gap };
   }
-  const gap = across.rowSep + neckFor(across);
+  const gap = across.rowSep + neckFor(across, tapeMm);
   // Part's half-gap plus a pad each side. Uses pad.h: a two-row part is turned to the rail,
   // so its along-run extent is h. The one-row branch above is the opposite case.
   const reach = gap / 2 + across.pad.h;
