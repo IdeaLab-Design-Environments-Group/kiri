@@ -1050,6 +1050,13 @@ describe("model/copper-svg-export", () => {
     }
   }, { timeout: 30000 });
 
+  it("closes the boundary where a run's copper reaches past the window edge", () => {
+    // church, 2 LEDs: a run at the window edge merged into the frame border and left the boundary open
+    const { fold, traces, tapeW, keepOff, pads } = planned("church.fkld", 2);
+    const out = buildCopperCarrierExport(fold, traces, tapeW, "k", keepOff, undefined, undefined, pads);
+    expect(out.unclosedCuts).toBe(0);
+  });
+
   it("spreads its tabs over the walls instead of stacking them on one", () => {
     // tabs sorted by distance alone pile onto the nearest wall, and stacked tabs can't be snipped apart
     const toSeg = (p: Vec2, a: Vec2, b: Vec2): number => {

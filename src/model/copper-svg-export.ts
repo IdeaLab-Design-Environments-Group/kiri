@@ -808,12 +808,12 @@ export function buildCopperCarrierExport(
   // The frame's outer edge: a plain closed rectangle, cut all the way round.
   const ox0 = win.x0 - FRAME_BUFFER, oy0 = win.y0 - FRAME_BUFFER;
   const ox1 = win.x1 + FRAME_BUFFER, oy1 = win.y1 + FRAME_BUFFER;
-  cuts.push({
-    pts: [
-      { x: ox0, y: oy0 }, { x: ox1, y: oy0 }, { x: ox1, y: oy1 }, { x: ox0, y: oy1 },
-    ],
-    closed: true,
-  });
+  // border counts as copper too, so an overhanging run stops at it
+  const rect = (x0: number, y0: number, x1: number, y1: number): Vec2[] =>
+    [{ x: x0, y: y0 }, { x: x1, y: y0 }, { x: x1, y: y1 }, { x: x0, y: y1 }];
+  const border = [rect(ox0, oy0, win.x0, oy1), rect(win.x1, oy0, ox1, oy1),
+    rect(win.x0, oy0, win.x1, win.y0), rect(win.x0, win.y1, win.x1, oy1)];
+  cuts.push({ pts: rect(ox0, oy0, ox1, oy1), closed: true, self: border });
 
   // Per trace: outline opened at the tab plus its sides. Densified, then anchors and walls tried nearest first.
   const rings = runs.map((t) => ({
@@ -965,12 +965,12 @@ export function buildCopperCarrierExport(
   // The window edge, cut in the spans between tabs.
   for (const side of SIDES) {
     for (const seg of sideSpans(side, win, gaps.filter((g) => g.side === side))) {
-      cuts.push({ pts: seg, closed: false });
+      cuts.push({ pts: seg, closed: false, self: border });
     }
   }
 
   // drop cut buried in copper, so overlapping same-net runs get one outer boundary
-  const drawn = cuts.flatMap((c) => clipOutside(c, solid));
+  const drawn = cuts.flatMap((c) => clipOutside(c, [...solid, ...border]));
 
   // stitch fragments into outer rectangle and inner loop, filled evenodd as solid copper
   const preClosed = drawn.filter((d) => d.closed).map((d) => d.pts);
