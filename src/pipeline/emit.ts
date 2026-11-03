@@ -1,6 +1,6 @@
 /**
  * FKLD emission (M4) via the KEYS registry. Boundary vertices are driven to the foldedForm goal,
- * read by fold-adapter.ts applyGuidedFold. Tucks are annotated as metadata only.
+ * read by origami-import.ts applyDeclaredGoal. Tucks are annotated as metadata only.
  */
 
 import { KEYS, validateEdgeCutTypes, validateMoleculeArrays } from "@dayangac/fkld";
@@ -16,7 +16,7 @@ import {
   type TriMesh,
 } from "./types.js";
 
-/** Per-vertex driven flag key, read by src/sim/fold-adapter.ts */
+/** Per-vertex driven flag key, read by src/sim/origami-import.ts */
 export const DRIVEN_KEY = "fkld:vertices_driven";
 
 export interface EmitOptions {

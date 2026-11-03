@@ -1,6 +1,6 @@
 /**
  * Kirigamizer driver (M5): mesh to verified cut+fold FKLD, returning every stage result.
- * Up to 3 attempts: solve, add worst vertex as relief terminal, then 3x iterations.
+ * Up to 3 attempts: solve, re-solve at 3x iterations, then add worst vertex as relief terminal.
  */
 
 import { condition, assertGenusZero } from "./conditioning.js";
