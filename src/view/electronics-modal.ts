@@ -337,7 +337,7 @@ export class ElectronicsModal {
   /** Zoom step the parts were last painted at (see zoomStep) */
   private drawnZoomStep = NaN;
 
-  private editHandler: (circuit: Circuit) => void = () => {};
+  private editHandler: (circuit: Circuit, side: Side) => void = () => {};
 
   constructor(
     /** Routing, tape and cutter file work, injected so tests skip real routing */
@@ -541,7 +541,7 @@ export class ElectronicsModal {
   }
 
   /** Handler for every circuit change */
-  onEdit(handler: (circuit: Circuit) => void): void {
+  onEdit(handler: (circuit: Circuit, side: Side) => void): void {
     this.editHandler = handler;
   }
 
@@ -672,6 +672,7 @@ export class ElectronicsModal {
   private selectSide(side: Side): void {
     if (side === this.side) return;
     this.side = side;
+    this.editHandler(cloneCircuit(this.circuit), side); // the 3D view follows the side that is open
     this.select(null);
     this.syncButtons();
     this.render();
@@ -1666,7 +1667,7 @@ export class ElectronicsModal {
     if (replan === "auto") this.render();
     else this.draw();
     this.renderNets();
-    this.editHandler(cloneCircuit(this.circuit));
+    this.editHandler(cloneCircuit(this.circuit), this.side);
   }
 
   // ---- geometry ------------------------------------------------------------

@@ -641,6 +641,33 @@ describe("view/electronics-modal", () => {
       expect(modal.circuit.battery).toEqual({ face: 0 });
     });
 
+    it("tells the controller which side each edit is on, and which side is open after a switch", () => {
+      const { document } = installDom();
+      const modal = new ElectronicsModal() as any;
+      modal.mountTrigger(document.createElement("div") as unknown as HTMLElement);
+      const edits: [any, string][] = [];
+      modal.onEdit((c: unknown, side: string) => edits.push([c, side]));
+      modal.setEnabled(true);
+      modal.setPattern(grid2x2());
+      modal.open();
+
+      modal.selectTool("battery");
+      tapFlat(modal, { x: 0.5, y: 0.5 });
+      expect(edits.at(-1)![1]).toBe("inside");
+
+      // a side switch is reported so the 3D view follows the editor
+      press(modal, "el-face", 1);
+      expect(edits.at(-1)![1]).toBe("outside");
+      expect(edits.at(-1)![0].battery).toBeNull();
+
+      modal.selectTool("battery");
+      tapFlat(modal, { x: 1.5, y: 0.5 });
+      expect(edits.at(-1)).toEqual([expect.objectContaining({ battery: { face: 1 } }), "outside"]);
+
+      press(modal, "el-face", 0);
+      expect(edits.at(-1)).toEqual([expect.objectContaining({ battery: { face: 0 } }), "inside"]);
+    });
+
     it("keeps each side's routed plan and stale flag separate", () => {
       // Manual, so switching sides cannot re-plan. Checks each side's plan and stale flag survive untouched
       const { modal } = openOn(grid2x2());

@@ -6,6 +6,9 @@ import { DEFAULT_MAX_SUBDIV, TILE_INSET_FRAC } from "./tile-subdiv.js";
 /** Copy of sim's SimMaterial so the model layer doesn't import sim (rule R8). Keep in sync. */
 export type SimMaterial = "vinyl" | "printed";
 
+/** Which face of the sheet a circuit is on. Mirrors the Electronics tool's Side. */
+export type CircuitSide = "inside" | "outside";
+
 export type StatusKind = "" | "ok" | "bad";
 
 export interface Status {
@@ -24,8 +27,10 @@ export interface AppState {
   simDetail: number;
   /** Tile gap as a shrink-toward-centroid fraction, for the printed sim and STL export. */
   simTileGap: number;
-  /** LED circuit for the shown pattern. Not saved to FKLD, read by the SVG export, reset on model load. */
-  circuit: Circuit | null;
+  /** Circuit per sheet face for the shown pattern. Not saved to FKLD, reset on pattern change. */
+  circuits: Record<CircuitSide, Circuit | null>;
+  /** Side open in the Electronics tool, which the 3D view draws. */
+  circuitSide: CircuitSide;
 }
 
 export type StateListener = (state: Readonly<AppState>) => void;
@@ -38,7 +43,8 @@ export class AppStore {
     simMaterial: "vinyl",
     simDetail: DEFAULT_MAX_SUBDIV,
     simTileGap: TILE_INSET_FRAC,
-    circuit: null,
+    circuits: { inside: null, outside: null },
+    circuitSide: "inside",
   };
   private readonly listeners = new Set<StateListener>();
 

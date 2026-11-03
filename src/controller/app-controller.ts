@@ -2,7 +2,7 @@
  * Controller: turns view intents into service calls and store updates, and pushes state to every view.
  * Use-case logic lives in src/services.
  */
-import { type AppState, AppStore } from "../model/app-store.js";
+import { type AppState, AppStore, type CircuitSide } from "../model/app-store.js";
 import { deriveFacts } from "../model/derive-facts.js";
 import { type FoldFile, type LoadedModel } from "../model/fold-file.js";
 import { canSimulate } from "../sim/index.js";
@@ -29,6 +29,8 @@ import type { ExportModal } from "../view/export-modal.js";
 import type { PatternEditorModal } from "../view/pattern-editor-modal.js";
 import type { ElectronicsModal } from "../view/electronics-modal.js";
 import type { PatternGrid } from "../model/pattern-grid.js";
+
+const NO_CIRCUITS: AppState["circuits"] = { inside: null, outside: null };
 
 const SAMPLE_URL = "./examples/house.fkld";
 const SAMPLE_NAME = "house.fkld";
@@ -76,9 +78,9 @@ export class AppController {
     // the viewer loads models on its own, so record what it shows in the store.
     // a different pattern drops the circuit, its face and gap indices mean nothing there
     this.viewer.onLoaded((object, name) => {
-      const { model, viewerShown, circuit } = this.store.getState();
+      const { model, viewerShown, circuits } = this.store.getState();
       const same = resolveElectronicsTarget(model, viewerShown)?.object === object;
-      this.store.update({ viewerShown: { object, name }, circuit: same ? circuit : null });
+      this.store.update({ viewerShown: { object, name }, circuits: same ? circuits : NO_CIRCUITS });
     });
 
     // View intents → controller handlers.
@@ -91,7 +93,7 @@ export class AppController {
     this.patternEditor.setSerializer((grid) => serializePatternGrid(grid));
 
     // Electronics modal edits the circuit, the next render plans routes and pushes the preview
-    this.electronics.onEdit((circuit) => this.updateCircuit(circuit));
+    this.electronics.onEdit((circuit, side) => this.updateCircuit(circuit, side));
     // one material app-wide. The printed build has hinge gaps between tiles and vinyl does not,
     // so routing and folding have to use the same one
     this.electronics.onMaterialChange((material) => this.store.update({ simMaterial: material }));
@@ -126,17 +128,17 @@ export class AppController {
     this.sim.setTraces(this.tracesForSim(simObject));
   }
 
-  /** Store the authored LED circuit, the render redraws it */
-  updateCircuit(circuit: Circuit): void {
-    this.store.update({ circuit });
+  /** Store one side's circuit, keep the other side's, and show this side. */
+  updateCircuit(circuit: Circuit, side: CircuitSide = "inside"): void {
+    this.store.update({ circuits: { ...this.store.getState().circuits, [side]: circuit }, circuitSide: side });
   }
 
   /** Planned copper pinned to the mesh for the sim, routed here since the modal may never open */
   private tracesForSim(fold: FoldFile | null): AnchoredMesh[] {
-    const { circuit: stored, simTileGap } = this.store.getState();
+    const { circuits, circuitSide, simTileGap } = this.store.getState();
     return this.electronicsPlanning.foldedOverlay({
       fold,
-      circuit: stored,
+      circuit: circuits[circuitSide],
       tileGap: simTileGap,
       sheetMm: this.exporter.printSizeMm(),
     });
@@ -236,7 +238,7 @@ export class AppController {
 
   /** Commit a loaded model with its status line and an empty circuit */
   private apply(model: LoadedModel): void {
-    this.store.update({ model, status: loadedStatus(model), circuit: null });
+    this.store.update({ model, status: loadedStatus(model), circuits: NO_CIRCUITS });
   }
 
   /** Commit a generated pattern and show it in the viewer. */
