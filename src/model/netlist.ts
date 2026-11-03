@@ -262,6 +262,9 @@ export function resolveNetlist(
     const placedPad = here ? padOf(here, t.pad) : undefined;
     if (!placedPad) continue; // unreachable: `terminals()` above has already accepted this pad name
     const at = placedPad.at;
+    // skip a same-pin twin at the same point, the net already reaches it
+    const twin = (q: NetPoint): boolean => q.part === t.part && padPin(q.pad) === padPin(t.pad);
+    if (points.get(t.net)!.some((q) => twin(q) && Math.hypot(q.at.x - at.x, q.at.y - at.y) < 1e-9)) continue;
     // min of pad size and room to the neighbour pad, binds on 2.54mm headers. See nearestTerminalMm.
     const sepMm = nearestTerminalMm(comp.footprint, t.pad);
     // PlacedPad.size is already flat and run-normalised, min of extents needs no transpose
