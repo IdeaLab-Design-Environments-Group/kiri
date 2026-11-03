@@ -507,12 +507,15 @@ function routeOne(
   blame: string[];
   /** Whether there was a rail to tap and whether the tap leg reached it */
   tapped: "none" | "laid" | "failed";
+  /** True if a stranded terminal was blocked by copper or a pad with no net to blame */
+  walled: boolean;
 } {
   const traces: Trace2D[] = [];
   const stranded: number[] = [];
   const used = new Set<string>();
   const lines: Trace2D[] = [];
   const blame: string[] = [];
+  let walled = false;
   const accuse = (who: string | null): void => {
     if (who && who !== net.id && !blame.includes(who)) blame.push(who);
   };
@@ -555,6 +558,7 @@ function routeOne(
     if (!leg.ok) {
       if (!stranded.includes(j)) stranded.push(j);
       accuse(leg.cuts);
+      if (leg.cuts === null) walled = true;
       continue;
     }
     reached.add(j);
@@ -591,7 +595,7 @@ function routeOne(
     tapped = "laid";
     break;
   }
-  return { traces, stranded, used, lines, blame, tapped };
+  return { traces, stranded, used, lines, blame, tapped, walled };
 }
 
 /**
@@ -684,6 +688,8 @@ export function planNets(
       const inTheWay = r.blame
         .map((id) => nets.find((x) => x.id === id)?.name)
         .filter((x): x is string => !!x);
+      // mention unowned copper or pads too
+      if (r.walled) inTheWay.push("other copper or a pad");
       const tapWhy =
         r.tapped === "failed"
           ? `"${n.name}" could not be joined to the ${n.name} rail without crossing other copper. ` +
