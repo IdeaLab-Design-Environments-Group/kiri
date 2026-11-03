@@ -71,7 +71,7 @@ import type { Component } from "../model/footprint.js";
 import type { SimMaterial } from "../sim/index.js";
 import {
   batteryParts, carrierFrameParts, centreOf, closedPath, fmt, inRing, isZero,
-  ratsnestParts, substrateParts,
+  ratsnestParts, selectionRing, substrateParts,
 } from "./electronics-draw.js";
 import { R_1206, SW_SPDT } from "../model/library.js";
 import {
@@ -194,9 +194,6 @@ type PlacedOnRail = { x: number; y: number; flip?: boolean };
 
 /** Minimum pick target for a placed part, in sheet mm */
 const PART_PICK_FLOOR_MM = 2;
-
-/** Minimum selection ring radius in sheet mm, so tiny parts like LED_0603 get a visible ring */
-const SELECT_RING_FLOOR_MM = 1.7;
 
 /**
  * How an edit affects the plan. auto: plan if Auto is on. now: always plan (Clear all).
@@ -1976,7 +1973,7 @@ export class ElectronicsModal {
     const selPart = this.partSelection();
     const selSpan = selPart ? this.routedSpanFor(selPart) : null;
     if (selSpan) {
-      parts.push(this.selectionRing(this.tp(selSpan.a), this.tp(selSpan.b), "el-part-selected"));
+      parts.push(selectionRing(this.tp(selSpan.a), this.tp(selSpan.b), "el-part-selected"));
     }
     this.drawnZoomStep = this.zoomStep();
     // LED pads are drawn with the other parts. Here only the selected and unreached rings
@@ -1985,10 +1982,10 @@ export class ElectronicsModal {
       if (!pads) return;
       const a = this.tp(pads.pwr), b = this.tp(pads.gnd);
       if (this.routed.unreachable.includes(i)) {
-        parts.push(this.selectionRing(a, b, "el-led-orphan"));
+        parts.push(selectionRing(a, b, "el-led-orphan"));
       }
       if (this.selected?.kind === "led" && this.selected.index === i) {
-        parts.push(this.selectionRing(a, b, "el-led-selected"));
+        parts.push(selectionRing(a, b, "el-led-selected"));
       }
     });
     parts.push(...ratsnestParts(this.routed.nets, (p) => this.tp(p)));
@@ -2003,13 +2000,6 @@ export class ElectronicsModal {
     // live layer was replaced with the canvas, repaint it
     this.wire.paint();
     this.renderStatus();
-  }
-
-  /** Selection ring around a part's two ends, floored at SELECT_RING_FLOOR_MM */
-  private selectionRing(a: Vec2, b: Vec2, cls: string): string {
-    const c = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
-    const r = Math.max(Math.hypot(b.x - a.x, b.y - a.y) * 0.75, SELECT_RING_FLOOR_MM);
-    return `<circle cx="${fmt(c.x)}" cy="${fmt(c.y)}" r="${fmt(r)}" class="${cls}" />`;
   }
 
   /**

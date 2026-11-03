@@ -2695,9 +2695,6 @@ describe("view/electronics-modal", () => {
       )].map((m) => Number(m[1]));
       expect(r).toHaveLength(2);
       for (const x of r) expect(x).toBeGreaterThanOrEqual(1.7);
-      // the floor on an LED_0603: three quarters of its 1.5mm span would sit inside the part
-      const tiny = modal.selectionRing({ x: 0, y: 0 }, { x: 1.5, y: 0 }, "el-led-selected");
-      expect(Number(/r="([\d.]+)"/.exec(tiny)![1])).toBeGreaterThanOrEqual(1.7);
     });
   });
 

@@ -1,5 +1,5 @@
 /**
- * Pure SVG layers for the electronics canvas: sheet, carrier frame, ratsnest, battery, path helpers.
+ * Pure SVG layers for the electronics canvas: sheet, carrier, ratsnest, battery, selection ring.
  * Printed draws tiles with hinge gaps, vinyl is one sheet with creases as score lines.
  */
 import type { FlatFace, GapEdge, TilePoly, Vec2 } from "../model/electronics.js";
@@ -106,6 +106,16 @@ export function ratsnestParts(
     }
   }
   return rats.length ? [sceneSvg(rats)] : [];
+}
+
+/** Minimum selection ring radius in sheet mm, so tiny parts like LED_0603 get a visible ring */
+const SELECT_RING_FLOOR_MM = 1.7;
+
+/** Selection ring around a part's two ends, floored at SELECT_RING_FLOOR_MM */
+export function selectionRing(a: Vec2, b: Vec2, cls: string): string {
+  const c = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+  const r = Math.max(Math.hypot(b.x - a.x, b.y - a.y) * 0.75, SELECT_RING_FLOOR_MM);
+  return `<circle cx="${fmt(c.x)}" cy="${fmt(c.y)}" r="${fmt(r)}" class="${cls}" />`;
 }
 
 /** Battery as red PWR and dark GND squares, half is the router's settled size so drawn and planned match */
