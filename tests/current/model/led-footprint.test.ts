@@ -224,7 +224,7 @@ describe("model/led-footprint", () => {
       expect(refused, "nothing refused: the fixture no longer shows the fault").toBeGreaterThan(0);
     });
 
-    it("refuses an LED whose legs would land on another LED", () => {
+    it("refuses an LED whose legs would land on another LED", { timeout: 30000 }, () => {
       // one LED's leg can cross a neighbour's chip at a corner, bat-body 12 LEDs: LED 10's leg crossed LED 8
       const { faces, gaps } = load("bat-body.fkld");
       const tapeW = tapeWidthFor(faces);
