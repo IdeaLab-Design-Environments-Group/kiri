@@ -257,6 +257,15 @@ describe("model/led-footprint", () => {
       expect(r.unseated.length).toBeGreaterThan(0);
     });
 
+    it("seats only the first of two LEDs on the same hinge", () => {
+      // two LEDs on one hinge got the same pads and both reported routed
+      const { faces, gaps } = load("house.fkld");
+      const [led] = ledsOn(gaps, 1);
+      const r = planRoutes(faces, gaps, { leds: [led!, { ...led! }], battery: { face: 0 } });
+      expect(r.unseated).toEqual([1]);
+      expect(r.unreachable).toEqual([1]);
+    });
+
     it("keeps pads index-aligned with circuit.leds even where some are refused", () => {
       // the modal indexes pads directly, so a refused LED keeps its slot
       const { faces, gaps } = load("house.fkld");
