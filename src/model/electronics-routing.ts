@@ -827,6 +827,7 @@ export function planRoutes(
   }
 
   // each LED from leg end to leg end, the copper seatLedLegs lays after the breaks
+  const ledPads = targets.flatMap((t) => (pads[t.slot]?.component ? [pads[t.slot]!] : []));
   const ledKeepOut = {
     segs: targets.flatMap((t) => {
       const pair = pads[t.slot];
@@ -860,10 +861,19 @@ export function planRoutes(
       toFlat(SWITCH_ROW_MM),
     );
   }
-  // drop seats that short the two nets through the part
+  // Drop seats that short the nets through the part, or whose lands run over an LED chip or other-net leg.
+  const clearOfLeds = (lands: Trace2D[]): boolean =>
+    lands.every((l) => l.pts.slice(1).every((b, i) => ledKeepOut.segs.every((s, k) => {
+      const pair = ledPads[k]!;
+      const [from, to] = l.net === "pwr" ? [pair.pwr, s.b] : l.net === "gnd" ? [pair.gnd, s.a] : [s.a, s.b];
+      return segNearSeg(l.pts[i]!, b, from, to) >= ((l.width ?? tapeW) + tapeW) / 2;
+    })));
   withSw.placed = withSw.placed.filter((span) =>
     clearOfOtherNet(span, withSw.traces, tapeW, toFlat(SWITCH_PITCH_MM),
-      { w: toFlat(swPad.w), h: toFlat(swPad.h) }, toFlat(SWITCH_ROW_MM)),
+      { w: toFlat(swPad.w), h: toFlat(swPad.h) }, toFlat(SWITCH_ROW_MM)) &&
+    clearOfLeds(
+      switchLand(span, toFlat(SWITCH_PITCH_MM), toFlat(swPad.w), toFlat(swPad.h), toFlat(SWITCH_ROW_MM)),
+    ),
   );
   const swLands = withSw.placed.flatMap((span) =>
     switchLand(
@@ -909,7 +919,9 @@ export function planRoutes(
       }
       broke.placed = broke.placed.filter((span) =>
         clearOfOtherNet(span, laid, tapeW, toFlat(across.pitch),
-          { w: toFlat(across.pad.w), h: toFlat(across.pad.h) }, toFlat(across.rowSep)),
+          { w: toFlat(across.pad.w), h: toFlat(across.pad.h) }, toFlat(across.rowSep)) &&
+        clearOfLeds(switchLand(span, toFlat(across.pitch), toFlat(across.pad.w), toFlat(across.pad.h),
+          toFlat(across.rowSep))),
       );
       for (const span of broke.placed) {
         partLands.push(
