@@ -415,6 +415,31 @@ describe("model/part-routing", () => {
     expect(r.parts).toEqual([]);
   });
 
+  it("leaves no zero-length segment where a break ends on a corner", () => {
+    // a break 1e-15 off a vertex must not leave a near-zero segment (dedupe tolerance)
+    const fold = JSON.parse(readFileSync(`${EXAMPLES}akde-hex.fkld`, "utf8"));
+    const faces = flatFaces(fold);
+    const gaps = gapGraph(fold, faces).gaps;
+    const seen = new Set<string>();
+    const leds = [];
+    for (const g of gaps) {
+      const l = ledOf(g.faceA, g.faceB);
+      const key = `${l.a}_${l.b}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      leds.push(l);
+      if (leds.length >= 4) break;
+    }
+    const r = planRoutes(faces, gaps,
+      { leds, battery: { face: 0 }, parts: [{ component: "R_2010", x: 18.3166, y: -33.3017 }] });
+    expect(r.parts).toHaveLength(1);
+    for (const t of r.traces) {
+      for (let i = 1; i < t.pts.length; i++) {
+        expect(Math.hypot(t.pts[i]!.x - t.pts[i - 1]!.x, t.pts[i]!.y - t.pts[i - 1]!.y)).toBeGreaterThan(1e-9);
+      }
+    }
+  });
+
   it("leaves the rail whole under a switch it refuses", () => {
     // the veto must run before the rail is cut, or a refused switch leaves a break
     const { faces, gaps, base, plain } = fixture(4);
