@@ -981,8 +981,8 @@ describe("model/copper-svg-export", () => {
           }
         }
       }
-      // residue is tab lead-ins, about 0.2mm a tab
-      expect(through, `${name}: mm of cut line running through copper`).toBeLessThan(4.5 * tape);
+      // residue is tab lead-ins (~0.2mm a tab); 3.5 tapes with bent tabs over their own run refused
+      expect(through, `${name}: mm of cut line running through copper`).toBeLessThan(3.5 * tape);
     }
   }, { timeout: 30000 });
 
