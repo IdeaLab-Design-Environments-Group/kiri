@@ -19,7 +19,7 @@ import { R_1206, SW_SPDT } from "./footprints.generated.js";
 import { footprintById } from "./library.js";
 import { designators, partSvg } from "./part-render.js";
 import {
-  type Side, type Win, SIDES, alongSide, densify, onWindow, openAtMany, pickTab, sideSpans,
+  type Side, type Win, SIDES, alongSide, densify, onWindow, openAtMany, pickTab, sideSpans, stripsMeet,
 } from "./carrier-tabs.js";
 export { type Win, openAround, openAtMany } from "./carrier-tabs.js";
 
@@ -845,6 +845,7 @@ export function buildCopperCarrierExport(
     net: t.net,
     // pass `tape` (mm) so the carrier narrows by the same weeding rule as the strips file
     ring: densify(stripOutline(t, tapeW, pads, tape).map(T), tape),
+    pts: t.pts.map(T),
   }));
   // anchor tabs on the run body, off pads and battery terminals
   const avoid = keepOff.map(T);
@@ -863,8 +864,10 @@ export function buildCopperCarrierExport(
     ring: Vec2[];
     tabs: { index: number; quad: Vec2[]; s1: Vec2[]; s2: Vec2[]; side: Side; q1: Vec2; q2: Vec2 }[];
   }[] = [];
-  rings.forEach(({ net, ring }, ri) => {
-    if (ring.length < 3) return;
+  /** Tab one run. With spare, a run fused to its own net is skipped and returns false */
+  function place(ri: number, spare: boolean): boolean {
+    const { net, ring } = rings[ri]!;
+    if (ring.length < 3) return true;
     // only the other net's runs block a tab, same-net runs overlap by design
     const others = rings.filter((r, i) => i !== ri && r.net !== net).map((r) => r.ring);
     // tabs this run earns by perimeter, kept modest since each is snipped by hand
@@ -881,8 +884,10 @@ export function buildCopperCarrierExport(
     for (let t = 0; t < want; t++) {
       const choice = pickTab(ring, others, win, tape, taken, chosen);
       if (!choice) break;
+      const poor = !choice.clear || choice.onComponent || choice.overComponent;
+      if (t === 0 && poor && spare && rings.some((_, j) => fused(ri, j))) return false;
       // first tab is taken as is, extras only if clean
-      if (t > 0 && (!choice.clear || choice.onComponent || choice.overComponent)) break;
+      if (t > 0 && poor) break;
       if (!choice.clear) crossingTabs++;
       if (choice.onComponent) padTabs++;
       if (choice.overComponent) componentTabs++;
@@ -892,7 +897,7 @@ export function buildCopperCarrierExport(
       // every tab on the sheet, they all share the four walls
       chosen.push({ side: choice.side, path: choice.path });
     }
-    if (!picks.length) return;
+    if (!picks.length) return true;
 
     // cut all openings at once and land each tab on its own points
     const { openings } = openAtMany(ring, picks.map((p) => p.index), tape);
@@ -900,7 +905,25 @@ export function buildCopperCarrierExport(
     picks.forEach((p, k) => buildTab(p, openings[k] ?? null, mine));
     held.push({ ring, tabs: mine });
     tabs += mine.length;
-  });
+    return true;
+  }
+  /** Two same-net runs whose strips overlap are one piece of copper. */
+  const fused = (i: number, j: number): boolean =>
+    i !== j && rings[i]!.net === rings[j]!.net && stripsMeet(rings[i]!.pts, rings[j]!.pts, tape);
+  // runs with only bad tabs are cut whole, held via a fused same-net run. Others get the best tab
+  const spared = rings.map((_, ri) => ri).filter((ri) => !place(ri, true));
+  const holding = new Set(held.map((h) => h.ring));
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const ri of spared) {
+      const { ring } = rings[ri]!;
+      if (holding.has(ring) || !rings.some((r, j) => holding.has(r.ring) && fused(ri, j))) continue;
+      held.push({ ring, tabs: [] });
+      holding.add(ring);
+      grew = true;
+    }
+  }
+  for (const ri of spared) if (!holding.has(rings[ri]!.ring)) place(ri, false);
 
   /** One tab's sides, from its opening out to the wall. */
   function buildTab(

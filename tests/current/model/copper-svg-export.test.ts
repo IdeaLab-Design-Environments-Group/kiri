@@ -292,8 +292,8 @@ describe("model/copper-svg-export", () => {
     });
 
     it("tabs at the tape's own width, clear of the other net, using whichever wall is free", { timeout: 30000 }, () => {
-      // a tab across another trace shorts it, same-net runs may meet. akde-hex regressed 0 -> 6
-      const budget: Record<string, number> = { "akde-hex.fkld": 6, "house.fkld": 2, "church.fkld": 1 };
+      // tabs across another net short it, all at 0 (a spur fused to a held run needs no tab)
+      const budget: Record<string, number> = { "akde-hex.fkld": 0, "house.fkld": 0, "church.fkld": 0 };
       for (const [name, want] of Object.entries(budget)) {
         const { fold, traces, tapeW } = planned(name, 12);
         const out = buildCopperCarrierExport(fold, traces, tapeW);
@@ -408,12 +408,30 @@ describe("model/copper-svg-export", () => {
       }
     });
 
-    it("reports tabs it could not route clear rather than hiding them", { timeout: 30000 }, () => {
-      // puffin's window is crowded, some runs are boxed in by the other net
-      const { fold, traces, tapeW } = planned("puffin.fkld", 12);
-      const out = buildCopperCarrierExport(fold, traces, tapeW);
-      expect(out.crossingTabs).toBeGreaterThan(0);
+    it("reports tabs it could not route clear rather than hiding them", () => {
+      // a run walled in by the other net with no own-net fusion has no clear line out, built by hand
+      const { fold } = load("house.fkld");
+      const wall = { net: "pwr", pts: [{ x: 6, y: 6 }, { x: 8, y: 6 }, { x: 8, y: 8 }, { x: 6, y: 8 }, { x: 6, y: 6 }] };
+      const inside = { net: "gnd", pts: [{ x: 6.8, y: 7 }, { x: 7.2, y: 7 }] };
+      const out = buildCopperCarrierExport(fold, [wall, inside], 0.1);
+      expect(out.crossingTabs).toBe(1);
       expect(out.crossingTabs).toBeLessThanOrEqual(out.counts.tabs);
+    });
+
+    it("holds a run fused to its own net through that net, where every tab out would cross the other", () => {
+      // akde-hex's shape: PWR rings a GND spur that is joined to its trunk, so no tab is drawn across PWR
+      const { fold } = load("house.fkld");
+      const ring = { net: "pwr", pts: [{ x: 6, y: 7.4 }, { x: 6, y: 6 }, { x: 8, y: 6 }, { x: 8, y: 8 }, { x: 6.6, y: 8 }] };
+      const spur = { net: "gnd", pts: [{ x: 7.4, y: 6.4 }, { x: 7.8, y: 6.4 }] };
+      const trunk = { net: "gnd", pts: [{ x: 7.6, y: 6.4 }, { x: 5.5, y: 8.5 }] };
+      const out = buildCopperCarrierExport(fold, [ring, spur, trunk], 0.1);
+      expect(out.crossingTabs).toBe(0);
+      expect(out.counts.tabs).toBeGreaterThan(0);
+      expect(out.unclosedCuts).toBe(0);
+      // spur still cut as copper, joined to the trunk
+      const { T } = sheetFrame(fold);
+      expect(inCarrier(out.svg, T({ x: 7.75, y: 6.4 }))).toBe(true);
+      expect(inCarrier(out.svg, T({ x: 7, y: 7 }))).toBe(true);
     });
 
     it("frames the pattern with a 5mm border, inside the sheet the other layers use", () => {
