@@ -335,7 +335,7 @@ export function integrate(m: BarHingeModel, dt: number): void {
   }
 }
 
-/** Stable dt < 1/(2π·ω_max), paper Eqs 7–8, 0.9 margin. Collision stiffness counts toward ω_max. */
+/** Stable dt < 1/(2π·ω_max), paper Eqs 7–8, 0.9 margin, capped by dampedStep. Collision counts too. */
 export function computeDt(m: BarHingeModel): number {
   let maxFreq = 0;
   for (let i = 0; i < m.beams.count; i++) {
@@ -358,5 +358,66 @@ export function computeDt(m: BarHingeModel): number {
     }
   }
   if (maxFreq <= 0) return 1e-3;
-  return (1 / (2 * Math.PI * maxFreq)) * 0.9;
+  return Math.min((1 / (2 * Math.PI * maxFreq)) * 0.9, dampedStep(m) * DAMPED_STEP_MARGIN);
+}
+
+/** Fraction of the damped stability limit `dampedStep` that `computeDt` will step at. */
+const DAMPED_STEP_MARGIN = 0.8;
+
+/**
+ * Max step with bar damping: symplectic Euler is stable while Ω²h² + 2Γh < 4.
+ * Ω² and Γ are the top eigenvalues of the mass-weighted bar Laplacians, since damping sums at a node.
+ */
+function dampedStep(m: BarHingeModel): number {
+  const { zeta, beamDampingScale } = m.params;
+  const n0: number[] = [];
+  const n1: number[] = [];
+  const k: number[] = [];
+  const c: number[] = [];
+  const add = (a: number, b: number, ki: number) => {
+    n0.push(a);
+    n1.push(b);
+    k.push(ki);
+    c.push(2 * zeta * beamDampingScale * Math.sqrt(ki * Math.min(m.mass[a], m.mass[b])));
+  };
+  for (let i = 0; i < m.beams.count; i++) add(m.beams.n0[i], m.beams.n1[i], m.beams.k[i]);
+  if (m.seams) for (let i = 0; i < m.seams.count; i++) add(m.seams.n0[i], m.seams.n1[i], m.seams.k);
+  const omega2 = maxLaplacianEigen(m.mass, n0, n1, k);
+  const gamma = maxLaplacianEigen(m.mass, n0, n1, c);
+  if (omega2 <= 0 && gamma <= 0) return Infinity;
+  return 4 / (gamma + Math.sqrt(gamma * gamma + 4 * omega2));
+}
+
+/** Largest eigenvalue of M⁻¹L by power iteration on M^(−½)·L·M^(−½), fixed start for determinism. */
+function maxLaplacianEigen(mass: Float32Array, n0: number[], n1: number[], w: number[]): number {
+  const n = mass.length;
+  const s = new Float64Array(n);
+  for (let i = 0; i < n; i++) s[i] = 1 / Math.sqrt(mass[i]);
+  let x = new Float64Array(n);
+  for (let i = 0; i < n; i++) x[i] = Math.sin(1 + 1.7 * i);
+  let lambda = 0;
+  for (let it = 0; it < 100; it++) {
+    const y = new Float64Array(n);
+    for (let e = 0; e < n0.length; e++) {
+      const a = n0[e];
+      const b = n1[e];
+      const d = w[e] * (x[a] * s[a] - x[b] * s[b]);
+      y[a] += d * s[a];
+      y[b] -= d * s[b];
+    }
+    let xy = 0;
+    let xx = 0;
+    let yy = 0;
+    for (let i = 0; i < n; i++) {
+      xy += x[i] * y[i];
+      xx += x[i] * x[i];
+      yy += y[i] * y[i];
+    }
+    if (yy === 0) return 0;
+    lambda = Math.max(lambda, xy / xx);
+    const l = Math.sqrt(yy);
+    for (let i = 0; i < n; i++) y[i] /= l;
+    x = y;
+  }
+  return lambda;
 }
