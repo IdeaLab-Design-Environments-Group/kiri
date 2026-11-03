@@ -813,7 +813,17 @@ export function planRoutes(
       : { pwr: l0, gnd: l1, component: t.component };
   }
 
-  const withRes = breakForResistors(best, circuit.resistors ?? [], tapeW, tapeMm);
+  // each LED from leg end to leg end, the copper seatLedLegs lays after the breaks
+  const ledKeepOut = {
+    segs: targets.flatMap((t) => {
+      const pair = pads[t.slot];
+      if (!pair?.component) return [];
+      const axis = unit(sub(pair.pwr, pair.gnd));
+      return [{ a: add(pair.pwr, scale(axis, t.reach)), b: add(pair.gnd, scale(axis, -t.reach)) }];
+    }),
+    clear: tapeW,
+  };
+  const withRes = breakForResistors(best, circuit.resistors ?? [], tapeW, tapeMm, ledKeepOut);
   // turning a resistor round swaps which terminal lands on which cut end, matters for polarised parts
   const resistorFlips = circuit.resistors ?? [];
   withRes.placed = withRes.placed.map((s) => (resistorFlips[s.source]?.flip ? turnRound(s) : s));
@@ -824,7 +834,7 @@ export function planRoutes(
   const withSw = breakRuns(withRes.traces, circuit.switches ?? [], toFlat(SWITCH_GAP_MM), {
     before: swReach,
     after: swReach,
-  });
+  }, ledKeepOut);
   // pick switch facing before laying lands, so its own lands do not vote
   const switchFlips = circuit.switches ?? [];
   for (const span of withSw.placed) {
@@ -868,7 +878,7 @@ export function planRoutes(
     const broke = breakRuns(partTraces, drops, toFlat(fit.gap), {
       before: toFlat(fit.before),
       after: toFlat(fit.after),
-    });
+    }, ledKeepOut);
     partTraces = broke.traces;
     const across = fit.rows === 2 ? acrossPart(fp) : null;
     if (across) {
