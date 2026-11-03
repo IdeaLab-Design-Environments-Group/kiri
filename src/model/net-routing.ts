@@ -109,9 +109,16 @@ function hitBy(
   /** Full tape width, for runs without widths */
   full: number,
 ): Laid | null {
+  const x0 = Math.min(a.x, b.x), x1 = Math.max(a.x, b.x), y0 = Math.min(a.y, b.y), y1 = Math.max(a.y, b.y);
   for (const line of lines) {
     for (let i = 1; i < line.pts.length; i++) {
-      const near = nearestOn(a, b, line.pts[i - 1]!, line.pts[i]!);
+      const p = line.pts[i - 1]!, q = line.pts[i]!;
+      // bbox gap first: too far even at either run's widest means no hit
+      const theirsMax = Math.max(widthAt(line.widths, i, 0, full), widthAt(line.widths, i, 1, full));
+      const boxGap = Math.max(
+        Math.min(p.x, q.x) - x1, x0 - Math.max(p.x, q.x), Math.min(p.y, q.y) - y1, y0 - Math.max(p.y, q.y));
+      if (boxGap >= gapNeeded(Math.max(wa, wb), theirsMax, weed)) continue;
+      const near = nearestOn(a, b, p, q);
       // use each run's width at the closest approach, or pad-to-tape tapers get refused
       const mine = wa + (wb - wa) * near.t;
       const theirs = widthAt(line.widths, i, near.u, full);
