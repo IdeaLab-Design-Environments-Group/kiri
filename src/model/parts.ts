@@ -139,7 +139,8 @@ function readAcrossPart(fp: Footprint): AcrossPart | null {
   const rows = terminalRows(fp, ax);
   if (rows.length === 1) {
     const row = rows[0]!;
-    if (row.pads.length < 3 || Math.abs(row.y) <= ROW_TOL_MM || holes(fp).length === 0) return null;
+    // exactly three: the switch reflection only, and a rail passes at most three terminals
+    if (row.pads.length !== 3 || Math.abs(row.y) <= ROW_TOL_MM || holes(fp).length === 0) return null;
     const byX = [...row.pads].sort((a, b) => ax.along(a) - ax.along(b));
     const common = byX[Math.floor(byX.length / 2)]!;
     const live = byX[byX.length - 1]!;

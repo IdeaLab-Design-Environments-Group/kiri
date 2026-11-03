@@ -103,11 +103,8 @@ describe("model/part-shape", () => {
       if (!sh) continue; // a part with fewer than two terminals is not drawn on a break at all
       if (sh.leads.length !== want) wrong.push(`${c.id}: ${want} terminals, ${sh.leads.length} drawn`);
     }
-    // two known exceptions, five-pin one-row parts whose second row acrossPart fabricates (parts.ts:184)
-    expect(wrong).toEqual([
-      "Conn_USB_microB_Socket_WurthElektronik_629105136821: 5 terminals, 3 drawn",
-      "Conn_USB_miniB_Socket_CUIDevices_UJ2_MBH_1_SMT_TR: 5 terminals, 3 drawn",
-    ]);
+    // none remain, acrossPart now fabricates a second row for three pads only
+    expect(wrong).toEqual([]);
   });
 
   it("puts each contact where the footprint has that pad, and at that pad's own size", () => {

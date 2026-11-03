@@ -98,11 +98,9 @@ describe("model/electronics-parts — the placement transform", () => {
   it("agrees with the canvas except where the canvas has a known defect, and names which defect", () => {
     // placement vs partShape, known disagreements are listed by cause and may only shrink
 
-    // remaining mismatches are drawing defects: fabricated rows and stretched in-line pads
+    // remaining mismatches are drawing defects: SW_SPDT's fabricated row and two stretched in-line parts
     // list may only shrink, axis and anchor fixes keep their own assertions
     const DRAWING_INVENTS = [
-      "Conn_USB_microB_Socket_WurthElektronik_629105136821",
-      "Conn_USB_miniB_Socket_CUIDevices_UJ2_MBH_1_SMT_TR",
       "LED_Luminus_1206",
       "SW_SPDT",
       "TerminalBlock_1pos_Metz_SM99S01VBNN05G7",
@@ -138,8 +136,8 @@ describe("model/electronics-parts — the placement transform", () => {
     expect([...turned].sort()).toEqual(DRAWING_INVENTS);
     // flipping adds no mismatches
     expect([...flipped].filter((id) => !upright.has(id)).sort()).toEqual([]);
-    // every part outside the list agrees: 124 of 129
-    expect(LIBRARY.length - DRAWING_INVENTS.length).toBe(124);
+    // every part outside the list agrees: 126 of 129
+    expect(LIBRARY.length - DRAWING_INVENTS.length).toBe(126);
   });
 
   it("places each pad's true outline on its own centre, at the size its datasheet gives", () => {
