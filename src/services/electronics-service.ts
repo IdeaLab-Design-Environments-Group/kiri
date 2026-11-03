@@ -53,7 +53,8 @@ export function resolveFoldedCopperOverlay({
   sheet = DEFAULT_SHEET,
 }: FoldedOverlayInput): AnchoredMesh[] {
   const circuit = stored ?? EMPTY_CIRCUIT;
-  if (!fold || (!circuit.leds.length && !circuit.battery && !circuit.wires?.length)) return [];
+  // parts alone still route copper
+  if (!fold || (!circuit.leds.length && !circuit.battery && !circuit.wires?.length && !circuit.parts?.length)) return [];
   try {
     const faces = flatFaces(fold);
     const gaps = gapGraph(fold, faces, tileGap).gaps;
