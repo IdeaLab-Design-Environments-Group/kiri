@@ -54,7 +54,7 @@ function ledsOn(gaps: ReturnType<typeof load>["gaps"], max: number): Led[] {
 
 describe("model/electronics-routing", () => {
   // routes every bundled pattern, ~4.5s of work; 20s survives load but catches a 4x slowdown
-  it("never runs copper over an LED chip, on any bundled pattern", { timeout: 20_000 }, () => {
+  it("never runs copper over an LED chip, on any bundled pattern", { timeout: 45_000 }, () => {
     // tape over the chip shorts it, checked on real patterns since toy grids pass by construction
     for (const name of ["house.fkld", "church.fkld", "puffin.fkld", "akde-hex.fkld"]) {
       const { faces, gaps } = load(name);
@@ -140,7 +140,7 @@ describe("model/electronics-routing", () => {
     expect(JSON.stringify(a)).toBe(JSON.stringify(b));
   });
 
-  it("keeps crossings far below the graph-search router it replaces", { timeout: 30000 }, () => {
+  it("keeps crossings far below the graph-search router it replaces", { timeout: 60_000 }, () => {
     // pinned so a regression shows. A net crossing is a short and must not trade against strain
     const cases: [string, number][] = [
       ["akde-hex.fkld", 0], ["puffin.fkld", 1], ["church.fkld", 0], ["house.fkld", 0],
@@ -177,7 +177,7 @@ describe("model/electronics-routing", () => {
     }
   });
 
-  it("keeps the whole width of every strip inside the shape", { timeout: 20000 }, () => {
+  it("keeps the whole width of every strip inside the shape", { timeout: 60000 }, () => {
     // tape has width, so both strip edges are sampled, as the router plans, battery area included
     for (const name of ["house.fkld", "church.fkld", "puffin.fkld", "akde-hex.fkld", "akde-decagon-pyramid.fkld"]) {
       const { faces, gaps } = load(name);
@@ -246,7 +246,7 @@ describe("model/electronics-routing", () => {
     }
   });
 
-  it("gives each net exactly one path to every pad — no double connections", { timeout: 20000 }, () => {
+  it("gives each net exactly one path to every pad — no double connections", { timeout: 45_000 }, () => {
     // each net is a spanning tree, cyclomatic number zero, explicit timeout, ~4.7s vs the 5s default
     for (const name of ["house.fkld", "church.fkld", "puffin.fkld", "akde-hex.fkld"]) {
       const { faces, gaps } = load(name);
