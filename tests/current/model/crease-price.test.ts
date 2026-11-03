@@ -32,7 +32,7 @@ function ledsOn(gaps: { faceA: number; faceB: number }[], max: number): Led[] {
 function crossings(name: string, ledCount: number, creaseFrac?: number, bandCap = 0, gapFrac?: number) {
   const { faces, gaps } = load(name, gapFrac);
   const leds = ledsOn(gaps, ledCount);
-  // bandCap defaults to 0 so the length-only baseline stays length-only, bands steer routes on their own
+  // bandCap defaults to 0 so the length-only baseline stays length-only (akde-hex 12 LEDs: 19 vs 23)
   const r = planRoutes(faces, gaps, { leds, battery: { face: 0 } },
                        undefined, undefined, creaseFrac, bandCap);
   const gapFor = new Map<string, (typeof gaps)[number]>();
@@ -102,15 +102,21 @@ describe("model/crease-price", () => {
   describe("the bottleneck ordering", () => {
     /** searchCorridor minimises the worst crease band first (strainBand), then the price sum */
     it("steers a route on its own, with no crease price at all", { timeout: 60000 }, () => {
-      const flat = crossings("church.fkld", 12, 0, 0);
-      const banded = crossings("church.fkld", 12, 0, STRAIN_BAND_CAP);
-      // 15 from the unpriced route, same as "buys tension crossings"
-      expect(flat.tension).toBe(15);
-      // 11 with eps_f derived from foil ductility (3%), it was 14 at 1%, where bands barely separated
-      expect(banded.tension).toBe(11);
+      // on akde-hex: on church, banded and flat plan identically once cross-net contact is refused
+      const flat = crossings("akde-hex.fkld", 12, 0, 0);
+      const banded = crossings("akde-hex.fkld", 12, 0, STRAIN_BAND_CAP);
+      expect(flat.tension).toBe(23);
+      expect(banded.tension).toBe(19);
+      expect(flat.len).toBeCloseTo(1496.25, 2);
+      expect(banded.len).toBeCloseTo(1512.53, 2);
       // same trade as the price: fewer crossings, more copper
       expect(banded.tension).toBeLessThan(flat.tension);
       expect(banded.len).toBeGreaterThan(flat.len);
+
+      // 15 crossings and 13.62 units both ways, same unpriced route as "buys tension crossings"
+      const church = crossings("church.fkld", 12, 0, 0);
+      expect(church.tension).toBe(15);
+      expect(crossings("church.fkld", 12, 0, STRAIN_BAND_CAP)).toEqual(church);
     });
 
     it("adds nothing on top of the crease price on the shipped sheet", { timeout: 60000 }, () => {
