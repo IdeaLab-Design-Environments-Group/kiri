@@ -649,9 +649,9 @@ export function planNets(
     const xs = n.points.map((p) => p.at.x), ys = n.points.map((p) => p.at.y);
     return Math.hypot(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys));
   };
-  const hardest = nets
-    .map((n, i) => i)
-    .sort((a, b) => nets[b]!.points.length - nets[a]!.points.length || span(nets[b]!) - span(nets[a]!));
+  const hardest = nets.map((_, i) => i).sort((a, b) =>
+    nets[b]!.points.length - nets[a]!.points.length || span(nets[b]!) - span(nets[a]!) ||
+    +(nets[a]!.id > nets[b]!.id) - +(nets[a]!.id < nets[b]!.id));
 
   /** Route all nets in this order */
   const attempt = (order: number[]): {
@@ -763,13 +763,14 @@ export function planNets(
     if (better(got, best)) best = got;
     if (got.stranded === 0) break; // nothing left for another order to improve
 
-    // rip-up: put the worst loser before each of its blockers. Lowest index wins ties, so it's deterministic.
+    // rip-up: put the worst loser before each of its blockers. Hardest-first wins ties, so it's deterministic.
     let worst = -1, lost = 0;
     for (const [idx, list] of got.blame) {
       // count a failed rail tap as a loss, matching the score
       const net = got.nets[idx];
       const n = (net?.stranded.length ?? 0) + (net?.railTap === "failed" ? 1 : 0);
-      if (list.length && (n > lost || (n === lost && worst >= 0 && idx < worst))) { worst = idx; lost = n; }
+      const first = worst >= 0 && hardest.indexOf(idx) < hardest.indexOf(worst);
+      if (list.length && (n > lost || (n === lost && first))) { worst = idx; lost = n; }
     }
     if (worst < 0) continue;
     for (const who of got.blame.get(worst)!) {
