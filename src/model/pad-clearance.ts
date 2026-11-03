@@ -2,6 +2,7 @@
 import type { Vec2 } from "./electronics.js";
 import { MIN_LAND_FRAC } from "./tape-width.js";
 import type { NetPoint, PadObstacle } from "./netlist.js";
+import type { PadField } from "./trace-types.js";
 
 /**
  * Closest approach of two segments: distance plus parameters t and u.
@@ -122,4 +123,23 @@ export function padCapAt(p: Vec2, pads: ForeignPad[], gap: number, tapeW: number
   }
   if (!Number.isFinite(room)) return tapeW;
   return Math.max(tapeW * MIN_LAND_FRAC, Math.min(tapeW, 2 * (room - gap)));
+}
+
+/**
+ * Fields and foreign pads that can reach pts, filtered by bounding box. Exact, and order is kept.
+ * Comparisons are negated so NaN keeps an entry.
+ */
+export function nearLeg(
+  pts: Vec2[], fields: PadField[], pads: ForeignPad[], far: number,
+): { fields: PadField[]; pads: ForeignPad[] } {
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const p of pts) {
+    x0 = Math.min(x0, p.x); y0 = Math.min(y0, p.y); x1 = Math.max(x1, p.x); y1 = Math.max(y1, p.y);
+  }
+  const boxGap = (fx0: number, fy0: number, fx1: number, fy1: number): number =>
+    Math.max(fx0 - x1, x0 - fx1, fy0 - y1, y0 - fy1, 0);
+  return {
+    fields: fields.filter((f) => !(boxGap(f.at.x, f.at.y, f.at.x, f.at.y) > f.reach)),
+    pads: pads.filter((f) => !(boxGap(f.x0, f.y0, f.x1, f.y1) >= far)),
+  };
 }
