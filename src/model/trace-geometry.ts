@@ -57,6 +57,25 @@ export function segsCross(a: Vec2, b: Vec2, c: Vec2, d: Vec2): boolean {
   return (d1 > 0) !== (d2 > 0) && (d3 > 0) !== (d4 > 0);
 }
 
+/** Whether ab touches any of the polylines at all, by segsMeet */
+export function meetsAny(a: Vec2, b: Vec2, lines: Vec2[][]): boolean {
+  for (const line of lines) {
+    for (let i = 1; i < line.length; i++) {
+      if (segsMeet(a, b, line[i - 1]!, line[i]!)) return true;
+    }
+  }
+  return false;
+}
+
+/** Whether ab and cd share any point: crossing, shared end, end on segment or overlap. Tolerance as near. */
+export function segsMeet(a: Vec2, b: Vec2, c: Vec2, d: Vec2): boolean {
+  // bbox reject first, most chord and segment pairs are far apart
+  const tol = 1e-6;
+  if (Math.max(a.x, b.x) < Math.min(c.x, d.x) - tol || Math.max(c.x, d.x) < Math.min(a.x, b.x) - tol) return false;
+  if (Math.max(a.y, b.y) < Math.min(c.y, d.y) - tol || Math.max(c.y, d.y) < Math.min(a.y, b.y) - tol) return false;
+  return segNearSeg(a, b, c, d) < tol;
+}
+
 /** Does polyline pts properly cross segment cd */
 export function polyCrosses(pts: Vec2[], c: Vec2, d: Vec2): boolean {
   for (let i = 1; i < pts.length; i++) {

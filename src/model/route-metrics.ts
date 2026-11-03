@@ -13,6 +13,7 @@ import {
   segNearSeg,
   segPointDist,
   segsCross,
+  segsMeet,
   sharesEnd,
   sub,
   unit,
@@ -46,7 +47,7 @@ export function flawless(k: PlanKey): boolean {
   return k.every((v) => v === 0);
 }
 
-/** Count proper PWR/GND crossings */
+/** Count PWR×GND contacts. Any shared point counts, including touching waypoints and overlaps. */
 export function countNetCrossings(traces: Trace2D[]): number {
   let n = 0;
   for (let i = 0; i < traces.length; i++) {
@@ -55,7 +56,7 @@ export function countNetCrossings(traces: Trace2D[]): number {
       if (A.net === B.net) continue; // same net may overlap freely: single-sided tape, one potential
       for (let a = 1; a < A.pts.length; a++) {
         for (let b = 1; b < B.pts.length; b++) {
-          if (segsCross(A.pts[a - 1]!, A.pts[a]!, B.pts[b - 1]!, B.pts[b]!)) n++;
+          if (segsMeet(A.pts[a - 1]!, A.pts[a]!, B.pts[b - 1]!, B.pts[b]!)) n++;
         }
       }
     }

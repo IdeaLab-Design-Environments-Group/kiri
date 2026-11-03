@@ -26,6 +26,7 @@ import {
   cross,
   crossesAny,
   intersection,
+  meetsAny,
   segPointDist,
   len,
   ptKey,
@@ -623,9 +624,12 @@ export function searchCorridor(
   for (const m of starts) {
     // the origin leg is not a chord, check it stays on the material
     if (origin && legOk && !legOk(origin, m)) continue;
+    // first leg is checked against the other net's tape like a chord
+    const cuts = origin && theirs ? (strict ? meetsAny(origin, m, theirs) : crossesAny(origin, m, theirs)) : false;
+    if (cuts && strict) continue;
     const k = ptKey(m);
     // price from the actual start so the first leg is not free
-    const d = cost(k, origin ? Math.sqrt(dist2(origin, m)) : 0);
+    const d = cost(k, origin ? Math.sqrt(dist2(origin, m)) : 0) * (cuts ? TERMINAL_TOLL : 1);
     const w = bandAt(k);
     if (pack(w, d) < pack(worstOf.get(k) ?? Infinity, dist.get(k) ?? Infinity)) {
       dist.set(k, d);
@@ -657,8 +661,8 @@ export function searchCorridor(
         // a chord can pass near the terminal with both ends clear, so measure the chord
         const sweeps = forbid ? segPointDist(here, m, forbid.at) < forbid.r : false;
         if (sweeps && strict) continue;
-        // Chords crossing the other net are refused on the strict pass and very dear on the fallback.
-        const cuts = theirs ? crossesAny(here, m, theirs) : false;
+        // strict pass refuses touching the other net, fallback only tolls crossings so walled pads stay reachable
+        const cuts = theirs ? (strict ? meetsAny(here, m, theirs) : crossesAny(here, m, theirs)) : false;
         if (cuts && strict) continue;
         const w = best + cost(k, Math.sqrt(dist2(here, m))) * (sweeps || cuts ? TERMINAL_TOLL : 1);
         const nextWorst = Math.max(worst, bandAt(k));
@@ -675,7 +679,7 @@ export function searchCorridor(
       const k = b.to;
       const m = c.point.get(k);
       if (!m || c.refused.has(k)) continue;
-      const cuts = theirs ? crossesAny(here, m, theirs) : false;
+      const cuts = theirs ? (strict ? meetsAny(here, m, theirs) : crossesAny(here, m, theirs)) : false;
       if (cuts && strict) continue;
       const w = best + cost(k, Math.sqrt(dist2(here, m))) * (cuts ? TERMINAL_TOLL : 1) + b.price;
       const nextWorst = Math.max(worst, banded ? b.band : 0);
