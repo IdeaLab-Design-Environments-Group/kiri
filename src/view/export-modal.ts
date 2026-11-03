@@ -81,8 +81,11 @@ export class ExportModal {
     this.combinedBtn = this.overlay.querySelector(".export-combined-btn")!;
     this.stlBtn = this.overlay.querySelector(".export-stl-btn")!;
     this.stlSizeInput = this.overlay.querySelector(".export-stl-size")!;
-    // report print size edits right away, copper is planned and cut at this size
-    this.stlSizeInput.addEventListener("change", () => this.printSizeHandler(this.printSizeMm()));
+    // report print size edits right away, and rebuild the open modal's SVGs at the new size
+    this.stlSizeInput.addEventListener("change", () => {
+      this.printSizeHandler(this.printSizeMm());
+      if (!this.overlay.hidden) this.showPayload(!this.stlBtn.disabled);
+    });
     this.stlHeightInput = this.overlay.querySelector(".export-stl-height")!;
     this.stlHeightUnit = this.overlay.querySelector(".export-stl-unit")!;
     this.stlDetailInput = this.overlay.querySelector(".export-stl-detail")!;
@@ -128,7 +131,6 @@ export class ExportModal {
   }
 
   open(): void {
-    this.payload = this.provider?.() ?? null;
     // probe the STL at defaults to prefill inputs and enable the button
     if (!this.stlSizeInput.value) this.stlSizeInput.value = String(DEFAULT_PRINT_SIZE);
     const probeSize = parseFloat(this.stlSizeInput.value) || DEFAULT_PRINT_SIZE;
@@ -140,9 +142,15 @@ export class ExportModal {
       this.stlDetailInput.value = String(stlDefault.maxSubdiv);
     }
     this.overlay.hidden = false;
+    this.showPayload(!!stlDefault);
+  }
+
+  /** Fetch an SVG payload at the current print size and show its previews */
+  private showPayload(stlExportable: boolean): void {
+    this.payload = this.provider?.() ?? null;
     if (!this.payload) {
       this.previews.cut.innerHTML = this.previews.score.innerHTML = this.previews.both.innerHTML = "";
-      this.statusEl.textContent = stlDefault
+      this.statusEl.textContent = stlExportable
         ? "No cut pattern, but the 3D-printed tiles are exportable as STL."
         : "No pattern to export — load or kirigamize a model first.";
       this.zipBtn.disabled = this.combinedBtn.disabled = true;
