@@ -73,8 +73,13 @@ export class AppController {
       const { model, viewerShown, simDetail, simTileGap } = this.store.getState();
       return resolveStlExport(model, viewerShown, heightUnits, maxSubdiv ?? simDetail, simTileGap, printSizeMm ?? DEFAULT_PRINT_SIZE);
     });
-    // the viewer loads models on its own, so record what it shows in the store
-    this.viewer.onLoaded((object, name) => this.store.update({ viewerShown: { object, name } }));
+    // the viewer loads models on its own, so record what it shows in the store.
+    // a different pattern drops the circuit, its face and gap indices mean nothing there
+    this.viewer.onLoaded((object, name) => {
+      const { model, viewerShown, circuit } = this.store.getState();
+      const same = resolveElectronicsTarget(model, viewerShown)?.object === object;
+      this.store.update({ viewerShown: { object, name }, circuit: same ? circuit : null });
+    });
 
     // View intents → controller handlers.
     this.convert.onFileChosen((file) => this.loadFromFile(file));
