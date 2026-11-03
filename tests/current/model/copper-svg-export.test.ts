@@ -378,6 +378,18 @@ describe("model/copper-svg-export", () => {
       expect(walls.size).toBeGreaterThanOrEqual(3);
     });
 
+    it("keeps two tabs from landing exactly a tape apart, where their sides cut one line twice", () => {
+      // three parallel runs: a run's second tab sat flush on its first, leaving a line that bounds nothing
+      const { fold } = load("house.fkld");
+      const run = (y: number, net: string) => ({ net, pts: [{ x: 6, y }, { x: 8, y }] });
+      for (const nets of [["pwr", "gnd", "sig"], ["pwr", "pwr", "pwr"]]) {
+        for (const tapeW of [0.08, 0.1]) {
+          const out = buildCopperCarrierExport(fold, [run(6.5, nets[0]!), run(7, nets[1]!), run(7.5, nets[2]!)], tapeW);
+          expect(out.unclosedCuts, `${nets} at ${tapeW}`).toBe(0);
+        }
+      }
+    });
+
     it("reports tabs it could not route clear rather than hiding them", { timeout: 30000 }, () => {
       // puffin's window is crowded, some runs are boxed in by the other net
       const { fold, traces, tapeW } = planned("puffin.fkld", 12);

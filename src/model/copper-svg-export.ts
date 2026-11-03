@@ -1245,11 +1245,11 @@ function pickTab(
       return false;
     });
     if (!blocked) {
-      // avoid stacking on a placed tab, snipping one would cut the other
+      // skip tabs on or exactly a tape from a placed tab, they'd share cuts
       const onAnother = placed.some((q) => {
         for (let k = 1; k < path.length; k++) {
           for (let j = 1; j < q.path.length; j++) {
-            if (segSegDist(path[k - 1]!, path[k]!, q.path[j - 1]!, q.path[j]!) < tapeW) return true;
+            if (segSegDist(path[k - 1]!, path[k]!, q.path[j - 1]!, q.path[j]!) < tapeW * (1 + 1e-6)) return true;
           }
         }
         return false;
