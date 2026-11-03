@@ -49,6 +49,7 @@ export interface NetlistFault {
     | "no-such-pad"
     | "no-such-net"
     | "unknown-component"
+    | "bad-placement"
     | "duplicate-terminal"
     | "single-terminal-net"
     | "pads-too-close"
@@ -133,12 +134,20 @@ export function resolveNetlist(
   const wiredParts = new Set<number>();
   /** Placement per part, cached so many-pad parts are transformed once */
   const placed = new Map<number, PlacedComponent>();
+  // non-finite position or turn: report once and skip
+  const unplaceable = new Set<number>();
+  parts.forEach((p, i) => {
+    const rotOk = p.rot === undefined || (typeof p.rot === "number" && Number.isFinite(p.rot));
+    if (Number.isFinite(p.x) && Number.isFinite(p.y) && rotOk) return;
+    unplaceable.add(i);
+    faults.push({ kind: "bad-placement", why: `part ${i} (${p.component}) has no usable position or turn`, part: i });
+  });
   const placeOnce = (i: number): PlacedComponent | undefined => {
     const got = placed.get(i);
     if (got) return got;
     const part = parts[i];
     const comp = part ? componentById(part.component) : undefined;
-    if (!part || !comp) return undefined;
+    if (!part || !comp || unplaceable.has(i)) return undefined;
     const made = placeComponent(part, comp.footprint, tapeW, tapeMm, i);
     placed.set(i, made);
     return made;
@@ -196,6 +205,7 @@ export function resolveNetlist(
       faults.push({ kind: "no-such-part", why: `no part at index ${t.part}`, part: t.part, pad: t.pad });
       continue;
     }
+    if (unplaceable.has(t.part)) continue;
     const comp = componentById(part.component);
     if (!comp) {
       faults.push({
