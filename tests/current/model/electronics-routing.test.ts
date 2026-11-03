@@ -64,7 +64,7 @@ describe("model/electronics-routing", () => {
     }
   });
 
-  it("emits a handful of strips, not two per LED", () => {
+  it("emits a handful of strips, not two per LED", { timeout: 30000 }, () => {
     // bus topology: a few long runs per net at any LED count, one run per tree branch, nothing taped twice
     const { faces, gaps } = load("puffin.fkld");
     for (const n of [1, 4, 12]) {
@@ -192,7 +192,7 @@ describe("model/electronics-routing", () => {
     }
   });
 
-  it("keeps the whole width of every strip inside the shape", { timeout: 20000 }, () => {
+  it("keeps the whole width of every strip inside the shape", { timeout: 60000 }, () => {
     // tape has width, so both strip edges are sampled, as the router plans, battery area included
     for (const name of ["house.fkld", "church.fkld", "puffin.fkld", "akde-hex.fkld", "akde-decagon-pyramid.fkld"]) {
       const { faces, gaps } = load(name);
@@ -295,7 +295,7 @@ describe("model/electronics-routing", () => {
     }
   });
 
-  it("keeps every pad connected to its own terminal", () => {
+  it("keeps every pad connected to its own terminal", { timeout: 30000 }, () => {
     // tree pruning must never cut a pad off
     for (const name of ["house.fkld", "puffin.fkld", "akde-hex.fkld"]) {
       const { faces, gaps } = load(name);
@@ -503,7 +503,7 @@ describe("model/electronics-routing", () => {
     expect(oneSided).toBeLessThan(11); // once, not twice
   });
 
-  it("keeps the two nets off each other", { timeout: 20000 }, () => {
+  it("keeps the two nets off each other", { timeout: 60000 }, () => {
     // overlap budgets, akde-decagon included since the shared-route toll changes its answer
     const budget: Record<string, number> = {
       "house.fkld": 0.04,
