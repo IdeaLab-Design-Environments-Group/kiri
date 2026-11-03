@@ -7,7 +7,7 @@ import {
   carriesCopper, isTerminal, padAt, padNamed, padPoints, padSize, terminals,
   type Box, type Footprint,
 } from "./footprint.js";
-import { acrossPart, padAxis, seatSigns } from "./parts.js";
+import { acrossPart, inlineGapMid, padAxis, seatSigns } from "./parts.js";
 // from part-fit.ts directly to avoid an import cycle through netlist.ts
 import { acrossRun, partFit } from "./part-fit.js";
 
@@ -85,9 +85,9 @@ export function placementOf(
   if (!across) {
     const c = k * s;
     const p0 = { x: -u.y, y: u.x };   // across the run
-    // anchor on the middle of the pad span, since the drop point centres the part by its terminals
-    const alongs = terminals(fp).map(([, q]) => ax.along(q));
-    const mid = alongs.length ? (Math.min(...alongs) + Math.max(...alongs)) / 2 : 0;
+    // Anchor on the middle of the gap between the outermost pads, where the drop point and break are centred.
+    // Differs from the pad-centre midpoint when outer pads differ in length (0.3mm on LED_Luminus_1206).
+    const mid = inlineGapMid(fp);
     const origin = { x: at.x - u.x * c * mid, y: at.y - u.y * c * mid };
     // Columns are the images of footprint x and y. x is negated when along is y so this stays a rotation.
     return ax.alongIsY

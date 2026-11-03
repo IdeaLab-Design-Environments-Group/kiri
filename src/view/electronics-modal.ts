@@ -52,6 +52,7 @@ import {
   buildCopperCarrierExport,
   buildCopperSvgExport,
   frameMirrored,
+  type PlacedPartMark,
   type ResistorShape,
   mirrorPoint,
   partShape,
@@ -1028,7 +1029,7 @@ export class ElectronicsModal {
   }
 
   /** Router positions for placed library parts, defaults to empty for older plans */
-  private routedParts(): { component: string; a: Vec2; b: Vec2; flip?: boolean; source?: number }[] {
+  private routedParts(): { component: string; a: Vec2; b: Vec2; flip?: boolean; free?: boolean; source?: number }[] {
     return [...(this.routed.parts ?? []), ...this.freeParts()];
   }
 
@@ -1036,8 +1037,8 @@ export class ElectronicsModal {
    * Free parts with a/b endpoints made from drop point and rotation, partFit.gap long.
    * The router skips free parts, so without this they would not be drawn.
    */
-  private freeParts(): { component: string; a: Vec2; b: Vec2; flip?: boolean; source?: number }[] {
-    const out: { component: string; a: Vec2; b: Vec2; flip?: boolean; source?: number }[] = [];
+  private freeParts(): { component: string; a: Vec2; b: Vec2; flip?: boolean; free?: boolean; source?: number }[] {
+    const out: { component: string; a: Vec2; b: Vec2; flip?: boolean; free?: boolean; source?: number }[] = [];
     (this.circuit.parts ?? []).forEach((p, source) => {
       if (!p.free) return;
       const fp = footprintById(p.component);
@@ -1046,7 +1047,7 @@ export class ElectronicsModal {
       const { a, b } = freeSpan(p, fp, this.tapeW(), this.tapeMm());
       out.push({
         component: p.component,
-        a, b,
+        a, b, free: true,
         ...(p.flip === undefined ? {} : { flip: p.flip }),
         source,
       });
@@ -2039,26 +2040,18 @@ export class ElectronicsModal {
     const fp = part ? footprintById(part.component) : null;
     if (!part || !fp) return;
     const dx = d.at.x - d.from.x, dy = d.at.y - d.from.y;
-    const half = ((partFit(fp).gap * this.tapeW()) / this.tapeMm()) / 2;
-    const th = ((part.rot ?? 0) * Math.PI) / 180;
-    const ux = Math.cos(th), uy = Math.sin(th);
-    const c = { x: part.x + dx, y: part.y + dy };
-    const shape = partShape(
-      fp,
-      this.tp({ x: c.x - ux * half, y: c.y - uy * half }),
-      this.tp({ x: c.x + ux * half, y: c.y + uy * half }),
-      part.flip,
-      this.frameFlipped(),
-    );
+    // same span and shape as the standing part, see freeParts
+    const { a, b } = freeSpan({ ...part, x: part.x + dx, y: part.y + dy }, fp, this.tapeW(), this.tapeMm());
+    const shape = partShape(fp, this.tp(a), this.tp(b), part.flip, this.frameFlipped(), part.free);
     if (!shape) return;
     // no designator on the ghost, it would read as a second part
     this.liveLayer().innerHTML =
       `<g class="el-part-ghost">${partSvg(fp, shape, "", { labels: false, style: "svgpcb" }).join("")}</g>`;
   }
 
-  private partShapeOf(p: { component: string; a: Vec2; b: Vec2; flip?: boolean }): ResistorShape | null {
+  private partShapeOf(p: PlacedPartMark): ResistorShape | null {
     const fp = PART_BY_ID.get(p.component)?.footprint;
-    return fp ? partShape(fp, this.tp(p.a), this.tp(p.b), p.flip, this.frameFlipped()) : null;
+    return fp ? partShape(fp, this.tp(p.a), this.tp(p.b), p.flip, this.frameFlipped(), p.free) : null;
   }
 
   /** All canvas parts with footprints, in cut-file order so designators match the files */

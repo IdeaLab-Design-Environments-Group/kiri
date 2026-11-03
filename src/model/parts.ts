@@ -195,6 +195,15 @@ export function inlineTerminals(fp: Footprint): Pad[] {
   return inlineNamedTerminals(fp).map(([, p]) => p);
 }
 
+/** Middle of an in-line part's outer-pad gap along its axis, mm. Differs from the pad centres' middle. */
+export function inlineGapMid(fp: Footprint): number {
+  const row = inlineTerminals(fp), ax = padAxis(fp);
+  if (!row.length) return 0;
+  const ext = (p: Pad): number => (ax.alongIsY ? padSize(p).h : padSize(p).w);
+  const first = row[0]!, last = row[row.length - 1]!;
+  return (ax.along(first) + ext(first) / 2 + ax.along(last) - ext(last) / 2) / 2;
+}
+
 /** Same, keeping each terminal's name for pad labels */
 export function inlineNamedTerminals(fp: Footprint): [string, Pad][] {
   const ax = padAxis(fp);

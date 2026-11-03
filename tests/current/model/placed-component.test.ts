@@ -98,22 +98,17 @@ describe("model/electronics-parts — the placement transform", () => {
   it("agrees with the canvas except where the canvas has a known defect, and names which defect", () => {
     // placement vs partShape, known disagreements are listed by cause and may only shrink
 
-    // remaining mismatches are drawing defects: SW_SPDT's fabricated row and two stretched in-line parts
-    // list may only shrink, axis and anchor fixes keep their own assertions
-    const DRAWING_INVENTS = [
-      "LED_Luminus_1206",
-      "SW_SPDT",
-      "TerminalBlock_1pos_Metz_SM99S01VBNN05G7",
-    ];
+    // placement and drawing agree for every part, the list of exceptions is empty and must stay so
+    const DRAWING_INVENTS: string[] = [];
 
     const off = (pose: { rot: number; flip: boolean }): Set<string> => {
       const out = new Set<string>();
       for (const { id, footprint: fp } of LIBRARY) {
-        if (terminals(fp).length < 2) continue;   // `partShape` refuses a one-terminal part
         const part = free(id, pose.rot, pose.flip);
         const span = drawnSpanMm(fp, part);
-        const shape = partShape(fp, span.a, span.b, pose.flip);
-        if (!shape) continue;
+        // Free, as the canvas draws every part it did not seat in a rail.
+        const shape = partShape(fp, span.a, span.b, pose.flip, false, true);
+        if (!shape) { out.add(id); continue; }
         const c = placeComponent(part, fp, TAPE_W, TAPE_MM);
         for (const lead of shape.leads) {
           if (!lead.name) continue;
@@ -136,8 +131,8 @@ describe("model/electronics-parts — the placement transform", () => {
     expect([...turned].sort()).toEqual(DRAWING_INVENTS);
     // flipping adds no mismatches
     expect([...flipped].filter((id) => !upright.has(id)).sort()).toEqual([]);
-    // every part outside the list agrees: 126 of 129
-    expect(LIBRARY.length - DRAWING_INVENTS.length).toBe(126);
+    // all 129 parts agree
+    expect(LIBRARY.length - DRAWING_INVENTS.length).toBe(129);
   });
 
   it("draws a free one-terminal part, on the pad its net routes to", () => {

@@ -14,7 +14,9 @@ import {
 import { printScale } from "./print-scale.js";
 import { NET_PALETTE } from "./net-palette.js";
 import { type Box, type Footprint, type Pad, holes, MM_PER_INCH, padAt, padSize, terminals } from "./footprint.js";
-import { type AcrossPart, acrossPart, inlineNamedTerminals, padAxis, padRunBox, seatSigns } from "./parts.js";
+import {
+  type AcrossPart, acrossPart, inlineNamedTerminals, padAxis, padRunBox, seatSigns,
+} from "./parts.js";
 import { R_1206, SW_SPDT } from "./footprints.generated.js";
 import { footprintById } from "./library.js";
 import { designators, partSvg } from "./part-render.js";
@@ -520,6 +522,8 @@ export function partShape(
    * so a perpendicular flips too and the part would come out mirrored vs placementOf.
    */
   frameFlipped?: boolean,
+  /** Free-standing part, drawn on its real pads even where a rail would invent a row (the slide switch). */
+  free?: boolean,
 ): ResistorShape | null {
   const ts = inlineNamedTerminals(fp);
   if (!ts.length) return null;
@@ -529,7 +533,7 @@ export function partShape(
   const ux = dx / L, uy = dy / L;
   const across = acrossPart(fp);
   return across
-    ? rowShape(fp, across, a, ux, uy, flip, frameFlipped)
+    ? rowShape(fp, across, a, ux, uy, flip, frameFlipped, free)
     : inlineShape(fp, ts, a, b, ux, uy, dx, dy, frameFlipped);
 }
 
@@ -556,25 +560,22 @@ function inlineShape(
   // body spans the break and laps onto each contact
   const bodyL = L + over * 0.5;
   const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
-  // outer two contacts at the cut ends, across the full tape width
-  const endA = { x: a.x - ux * (over / 2), y: a.y - uy * (over / 2) };
-  const endB = { x: b.x + ux * (over / 2), y: b.y + uy * (over / 2) };
-  // Inner terminals in proportion along the part, the datasheet pitch on a library-part break.
-  // Fixed-width switch and resistor breaks don't get that guarantee.
+  // outer contacts, inner edges on the cut ends, each its own pad length (matches placementOf)
+  const ext = (t: Pad): number => (ax.alongIsY ? padSize(t).h : padSize(t).w);
   const first = ax.along(ts[0]![1]), last = ax.along(ts[ts.length - 1]![1]);
   const span = last - first;
+  const endA = { x: a.x - ux * (ext(ts[0]![1]) / 2), y: a.y - uy * (ext(ts[0]![1]) / 2) };
+  const endB = { x: b.x + ux * (ext(ts[ts.length - 1]![1]) / 2), y: b.y + uy * (ext(ts[ts.length - 1]![1]) / 2) };
+  // inner terminals in proportion, which is the datasheet pitch on a fit.gap break. A lone pad sits mid-break.
   const leads = ts.map(([name, t], i) => {
     const size = padSize(t);
     // pad extents by the drawn axis, pin headers run down y
     const alongExt = ax.alongIsY ? size.h : size.w;
     const acrossExt = ax.alongIsY ? size.w : size.h;
-    // degenerate part: two contacts, or a lone pad mid-break
+    // degenerate part with all terminals at one point, fall back to two contacts
     const f = Math.abs(span) < 1e-9 ? (ts.length === 1 ? 0.5 : i === 0 ? 0 : 1) : (ax.along(t) - first) / span;
     const o = ax.across(t);
-    const c = {
-      x: endA.x + (endB.x - endA.x) * f + px * o,
-      y: endA.y + (endB.y - endA.y) * f + py * o,
-    };
+    const c = { x: endA.x + (endB.x - endA.x) * f + px * o, y: endA.y + (endB.y - endA.y) * f + py * o };
     return {
       a: { x: c.x - px * acrossExt / 2, y: c.y - py * acrossExt / 2 },
       b: { x: c.x + px * acrossExt / 2, y: c.y + py * acrossExt / 2 },
@@ -598,7 +599,7 @@ function inlineShape(
  */
 /**
  * Every terminal of a two-row part, mapped rigidly from the footprint anchored on the common pad.
- * Returns null for one-row parts, which stay on the switch path. Two USB micro/mini B parts still wrong.
+ * A seated one-row part returns null and stays on the switch path. A free one maps onto its real pads.
  */
 function rowLeads(
   fp: Footprint,
@@ -607,7 +608,8 @@ function rowLeads(
   pad: (c: Vec2, size?: Box) => { a: Vec2; b: Vec2; width: number },
   flip?: boolean,
   frameFlipped?: boolean,
-): { a: Vec2; b: Vec2; width: number; name: string }[] | null {
+  free?: boolean,
+): { leads: { a: Vec2; b: Vec2; width: number; name: string }[]; place: (t: Pad) => Vec2 } | null {
   const ax = padAxis(fp);
   const ts = terminals(fp);
   const common = ts.find(([n]) => n === names.common)?.[1];
@@ -615,31 +617,28 @@ function rowLeads(
   if (!common || !live) return null;
 
   const c0 = ax.across(common), a0 = ax.along(common);
-  const dC = ax.across(live) - c0;
-  if (Math.abs(dC) < 1e-9) return null; // one row: the separation is fabricated, not measured
 
   // Signs from parts.ts seatSigns. A local copy read sA off `live` and mirrored 60 of 87 parts.
   const seat = seatSigns(fp);
-  if (!seat) return null;
+  if (!seat || (seat.fabricated && !free)) return null; // one row: the separation is fabricated, not measured
   const { sC, sA } = seat;
   // a rotation, so flip is a half-turn negating both signs. px/py still place body, pegs and fallback
-  const turn = flip ? -1 : 1;
-  // reversed when alongIsY swaps the footprint axes, same as placementOf
-  const fs = frameFlipped ? -1 : 1;
+  const turn = flip && !seat.fabricated ? -1 : 1;
+  // reversed when alongIsY swaps axes, as in placementOf. A fabricated row keeps the flip side
+  const fs = (frameFlipped ? -1 : 1) * (seat.fabricated && flip ? -1 : 1);
   const qx = (ax.alongIsY ? -uy : uy) * fs, qy = (ax.alongIsY ? ux : -ux) * fs;
-
-  return ts.map(([name, t]) => {
+  const place = (t: Pad): Vec2 => {
     const along = (ax.across(t) - c0) * sC * turn;   // the part's row axis runs along the rail
     const across = (ax.along(t) - a0) * sA * turn;   // and its pad axis runs across it
-    const c = { x: a.x + ux * along + qx * across, y: a.y + uy * along + qy * across };
-    // pad sizes normalised to the run axes, see padRunBox
-    return { ...pad(c, padRunBox(ax, t)), name };
-  });
+    return { x: a.x + ux * along + qx * across, y: a.y + uy * along + qy * across };
+  };
+  // pad sizes normalised to the run axes, see padRunBox
+  return { leads: ts.map(([name, t]) => ({ ...pad(place(t), padRunBox(ax, t)), name })), place };
 }
 
 function rowShape(
   fp: Footprint, g: AcrossPart, a: Vec2, ux: number, uy: number, flip?: boolean,
-  frameFlipped?: boolean,
+  frameFlipped?: boolean, free?: boolean,
 ): ResistorShape {
   // toward the live throw, router's side was chosen in flat units so correct for a mirrored frame
   const fs = frameFlipped ? -1 : 1;
@@ -676,8 +675,19 @@ function rowShape(
       r: (h.drill!.diameter * MM_PER_INCH) / 2,
     };
   });
+  const real = rowLeads(fp, names, a, ux, uy, px, py, pad, flip, frameFlipped, free);
+  // free and fabricated: housing and pegs follow the real pads, body spans both
+  if (real && seatSigns(fp)?.fabricated) {
+    const pts = [...terminals(fp).map(([, t]) => real.place(t)), ...holes(fp).map(real.place)];
+    const al = pts.map((q) => q.x * ux + q.y * uy), ac = pts.map((q) => q.x * px + q.y * py);
+    const [l0, l1, c0, c1] = [Math.min(...al), Math.max(...al), Math.min(...ac), Math.max(...ac)];
+    const m = { x: ux * (l0 + l1) / 2 + px * (c0 + c1) / 2, y: uy * (l0 + l1) / 2 + py * (c0 + c1) / 2 };
+    const pegs = holes(fp).map((h) => ({ c: real.place(h), r: (h.drill!.diameter * MM_PER_INCH) / 2 }));
+    const body = { x: m.x - (c1 - c0) / 2, y: m.y - (l1 - l0) / 2, w: c1 - c0, h: l1 - l0, cx: m.x, cy: m.y };
+    return { leads: real.leads, body: { ...body, angle: (Math.atan2(py, px) * 180) / Math.PI }, holes: pegs };
+  }
   return {
-    leads: rowLeads(fp, names, a, ux, uy, px, py, pad, flip, frameFlipped) ?? [
+    leads: real?.leads ?? [
       { ...pad(idle), name: names.idle },
       { ...pad(common), name: names.common },
       { ...pad(live), name: names.live },
@@ -711,13 +721,15 @@ export interface PlacedPartMark {
   a: Vec2;
   b: Vec2;
   flip?: boolean;
+  /** Free-standing, drawn on its real pads. See partShape's `free`. */
+  free?: boolean;
 }
 
 /** partShape for a placed part, or null if its component isn't in the library. */
 function partShapeOf(r: PlacedPartMark, T: (p: Vec2) => Vec2): ResistorShape | null {
   const fp = footprintById(r.component);
   // T flips Y, so pass the orientation in
-  return fp ? partShape(fp, T(r.a), T(r.b), r.flip, frameMirrored(T)) : null;
+  return fp ? partShape(fp, T(r.a), T(r.b), r.flip, frameMirrored(T), r.free) : null;
 }
 
 /** A part to draw: footprint, component id, and the break. */
@@ -727,6 +739,7 @@ interface DrawnPart {
   a: Vec2;
   b: Vec2;
   flip?: boolean;
+  free?: boolean;
 }
 
 /** All parts a cut file draws, in fixed order so designators match. Unknown parts dropped here. */
@@ -741,7 +754,7 @@ function drawnParts(
     ...switches.map((s) => ({ component: "SW_SPDT", fp: SW_SPDT, a: s.a, b: s.b, flip: s.flip })),
     ...parts.flatMap((p) => {
       const fp = footprintById(p.component);
-      return fp ? [{ component: p.component, fp, a: p.a, b: p.b, flip: p.flip }] : [];
+      return fp ? [{ component: p.component, fp, a: p.a, b: p.b, flip: p.flip, free: p.free }] : [];
     }),
     // LEDs last, same order as the canvas so designators match. Unseated LEDs dropped.
     ...leds.flatMap((l) => {
@@ -758,7 +771,7 @@ function drawnParts(
 function partsLayer(drawn: DrawnPart[], T: (p: Vec2) => Vec2): string[] {
   const placed: { d: DrawnPart; sh: ResistorShape }[] = [];
   for (const d of drawn) {
-    const sh = partShape(d.fp, T(d.a), T(d.b), d.flip, frameMirrored(T)); // T reflects, see partShape
+    const sh = partShape(d.fp, T(d.a), T(d.b), d.flip, frameMirrored(T), d.free); // T reflects, see partShape
     if (sh) placed.push({ d, sh });
   }
   const names = designators(placed.map((p) => p.d));
