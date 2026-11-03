@@ -92,6 +92,7 @@ import {
   SWITCH_GAP_MM,
   SWITCH_PITCH_MM,
   SWITCH_ROW_MM,
+  breakAndSeat,
   breakForResistors,
   breakRuns,
   byComponent,
@@ -862,36 +863,33 @@ export function planRoutes(
   const toFlat = (mm: number): number => (mm * tapeW) / tapeMm;
   const swPad = SPDT.pad;
   const swReach = toFlat(SWITCH_GAP_MM / 2 + swPad.w);
-  const withSw = breakRuns(withRes.traces, circuit.switches ?? [], toFlat(SWITCH_GAP_MM), {
-    before: swReach,
-    after: swReach,
-  }, ledKeepOut);
-  // pick switch facing before laying lands, so its own lands do not vote
-  const switchFlips = circuit.switches ?? [];
-  for (const span of withSw.placed) {
-    // author's choice if set, otherwise the side with free copper
-    span.flip = switchFlips[span.source]?.flip ?? idleSide(
-      span,
-      withSw.traces,
-      toFlat(SWITCH_PITCH_MM),
-      toFlat(swPad.w) / 2,
-      toFlat(SWITCH_ROW_MM),
-    );
-  }
-  // Drop seats that short the nets through the part, or whose lands run over an LED chip or other-net leg.
+  // Refuse seats that short the nets through the part, or whose lands run over an LED chip or other-net leg.
   const clearOfLeds = (lands: Trace2D[]): boolean =>
     lands.every((l) => l.pts.slice(1).every((b, i) => ledKeepOut.segs.every((s, k) => {
       const pair = ledPads[k]!;
       const [from, to] = l.net === "pwr" ? [pair.pwr, s.b] : l.net === "gnd" ? [pair.gnd, s.a] : [s.a, s.b];
       return segNearSeg(l.pts[i]!, b, from, to) >= ((l.width ?? tapeW) + tapeW) / 2;
     })));
-  withSw.placed = withSw.placed.filter((span) =>
-    clearOfOtherNet(span, withSw.traces, tapeW, toFlat(SWITCH_PITCH_MM),
+  const switchFlips = circuit.switches ?? [];
+  const withSw = breakAndSeat(withRes.traces, circuit.switches ?? [], toFlat(SWITCH_GAP_MM), {
+    before: swReach,
+    after: swReach,
+  }, ledKeepOut, (span, laid) => {
+    // Pick switch orientation before lands are laid so its own lands don't vote.
+    // Author's choice first, else the side the copper leaves free.
+    span.flip = switchFlips[span.source]?.flip ?? idleSide(
+      span,
+      laid,
+      toFlat(SWITCH_PITCH_MM),
+      toFlat(swPad.w) / 2,
+      toFlat(SWITCH_ROW_MM),
+    );
+    return clearOfOtherNet(span, laid, tapeW, toFlat(SWITCH_PITCH_MM),
       { w: toFlat(swPad.w), h: toFlat(swPad.h) }, toFlat(SWITCH_ROW_MM)) &&
-    clearOfLeds(
-      switchLand(span, toFlat(SWITCH_PITCH_MM), toFlat(swPad.w), toFlat(swPad.h), toFlat(SWITCH_ROW_MM)),
-    ),
-  );
+      clearOfLeds(
+        switchLand(span, toFlat(SWITCH_PITCH_MM), toFlat(swPad.w), toFlat(swPad.h), toFlat(SWITCH_ROW_MM)),
+      );
+  });
   const swLands = withSw.placed.flatMap((span) =>
     switchLand(
       span,
@@ -915,16 +913,12 @@ export function planRoutes(
     // refuse gaps below the weeding floor seatLed uses
     if (fit.gap < MIN_WEED_MM) continue;
     const drops = group.map((g) => g.part);
-    const broke = breakRuns(partTraces, drops, toFlat(fit.gap), {
-      before: toFlat(fit.before),
-      after: toFlat(fit.after),
-    }, ledKeepOut);
-    partTraces = broke.traces;
     const across = fit.rows === 2 ? acrossPart(fp) : null;
-    if (across) {
-      // against current copper, own lands excluded, other parts' lands included
-      const laid = [...partTraces, ...swLands, ...partLands];
-      for (const span of broke.placed) {
+    const reach = { before: toFlat(fit.before), after: toFlat(fit.after) };
+    const broke = across
+      ? breakAndSeat(partTraces, drops, toFlat(fit.gap), reach, ledKeepOut, (span, broken) => {
+        // against current copper, own lands excluded, other parts' lands included
+        const laid = [...broken, ...swLands, ...partLands];
         // The author's choice where there is one, as with the switch above.
         span.flip = drops[span.source]?.flip ?? idleSide(
           span,
@@ -933,13 +927,14 @@ export function planRoutes(
           toFlat(across.pad.w) / 2,
           toFlat(across.rowSep),
         );
-      }
-      broke.placed = broke.placed.filter((span) =>
-        clearOfOtherNet(span, laid, tapeW, toFlat(across.pitch),
+        return clearOfOtherNet(span, laid, tapeW, toFlat(across.pitch),
           { w: toFlat(across.pad.w), h: toFlat(across.pad.h) }, toFlat(across.rowSep)) &&
-        clearOfLeds(switchLand(span, toFlat(across.pitch), toFlat(across.pad.w), toFlat(across.pad.h),
-          toFlat(across.rowSep))),
-      );
+          clearOfLeds(switchLand(span, toFlat(across.pitch), toFlat(across.pad.w), toFlat(across.pad.h),
+            toFlat(across.rowSep)));
+      })
+      : breakRuns(partTraces, drops, toFlat(fit.gap), reach, ledKeepOut);
+    partTraces = broke.traces;
+    if (across) {
       for (const span of broke.placed) {
         partLands.push(
           ...switchLand(

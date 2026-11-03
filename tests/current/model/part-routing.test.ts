@@ -385,4 +385,15 @@ describe("model/part-routing", () => {
     expect(placed, "the veto refused every placement").toBeGreaterThan(3);
   });
 
+  it("leaves the rail whole under a switch it refuses", () => {
+    // the veto must run before the rail is cut, or a refused switch leaves a break
+    const { faces, gaps, base, plain } = fixture(4);
+    const at = { x: 5.625, y: 7.3847 };
+    for (const c of [{ ...base, switches: [at] }, { ...base, parts: [{ component: "SW_SPDT", ...at }] }]) {
+      const r = planRoutes(faces, gaps, c);
+      expect(r.switches.length + r.parts.length, "the switch was seated after all").toBe(0);
+      expect(r.traces).toEqual(plain.traces);
+    }
+  });
+
 });

@@ -194,6 +194,28 @@ export function breakRuns(
 }
 
 /**
+ * breakRuns plus a seat veto. Refused parts are dropped and runs rebroken so no gap is left.
+ * One breakRuns call when nothing is refused. source indexes parts.
+ */
+export function breakAndSeat(
+  traces: Trace2D[],
+  parts: { x: number; y: number }[],
+  gap: number,
+  reach: { before: number; after: number },
+  keepOut: { segs: { a: Vec2; b: Vec2 }[]; clear: number },
+  seat: (span: PartSpan, traces: Trace2D[]) => boolean,
+): { traces: Trace2D[]; placed: PartSpan[] } {
+  let keep = parts.map((_, i) => i);
+  for (;;) {
+    const broke = breakRuns(traces, keep.map((i) => parts[i]!), gap, reach, keepOut);
+    const placed = broke.placed.map((s) => ({ ...s, source: keep[s.source]! }));
+    const refused = new Set(placed.filter((s) => !seat(s, broke.traces)).map((s) => s.source));
+    if (!refused.size) return { traces: broke.traces, placed };
+    keep = keep.filter((i) => !refused.has(i));
+  }
+}
+
+/**
  * Land copper under a switch: a stub to the common and an L to one throw. The other throw stays off
  * the copper, which opens the circuit. Stubs are pad width so they do not short across terminals.
  */
