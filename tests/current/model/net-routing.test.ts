@@ -273,6 +273,28 @@ describe("model/net-routing", () => {
     expect(r.traces.length).toBeGreaterThan(0); // the reachable pair still got their copper
   });
 
+  it("bends a leg out of a pad whose own neighbouring pin is in the way, whichever end the tree starts at", () => {
+    // leaving pad 1 crosses pad 2, so every hop needs the bend
+    const fold = JSON.parse(readFileSync(`${EXAMPLES}house.fkld`, "utf8"));
+    const faces = flatFaces(fold);
+    const gaps = gapGraph(fold, faces).gaps;
+    for (const [pa, pb] of [["1", "1"], ["1", "2"], ["2", "1"], ["2", "2"]]) {
+      for (const order of [[0, 1], [1, 0]]) {
+        const ends = [{ part: 0, pad: pa! }, { part: 1, pad: pb! }];
+        const r = planRoutes(faces, gaps, {
+          leds: [], battery: null,
+          parts: [
+            { component: "C_1206", x: faces[6]!.centroid.x, y: faces[6]!.centroid.y, free: true, rot: 0 },
+            { component: "C_1206", x: faces[14]!.centroid.x, y: faces[14]!.centroid.y, free: true, rot: 0 },
+          ],
+          nets: [{ id: "n1", name: "N1" }],
+          terminals: order.map((k) => ({ ...ends[k]!, net: "n1" })),
+        });
+        expect(r.nets[0]!.stranded, `pads ${pa}->${pb}, order ${order}`).toEqual([]);
+      }
+    }
+  });
+
   it("reports a terminal stranded when the only terminal it was joined through is stranded", () => {
     // p1 and p2 inside a copper ring: p2 joined only to p1 is still cut off and must be reported
     const { faces, gaps, tapeW } = load("house.fkld");

@@ -436,22 +436,45 @@ function layLeg(
   const first = pathOk(straight.pts, straight.widths, r);
   if (first.ok) return { ok: true, ...straight };
 
-  // bend the last hop, the one landing on the pad, so the leg comes in from the side
-  const from = mid.length ? mid[mid.length - 1]! : a;
-  const dx = b.x - from.x, dy = b.y - from.y;
-  const L = Math.hypot(dx, dy);
-  if (L > 1e-9) {
+  // bend the last hop (lands on the pad) first, then the first hop (leaves a pad), then both
+  const bends = (from: Vec2, to: Vec2): Vec2[] => {
+    const dx = to.x - from.x, dy = to.y - from.y;
+    const L = Math.hypot(dx, dy);
+    const out: Vec2[] = [];
+    if (L <= 1e-9) return out;
     const px = -dy / L, py = dx / L;
     for (let step = 1; step <= DETOUR_STEPS; step++) {
       const off = step * DETOUR_STEP_TAPES * r.tapeW;
       for (const sign of [1, -1]) {
         const w = { x: from.x + dx / 2 + px * sign * off, y: from.y + dy / 2 + py * sign * off };
         // skip waypoints off the material
-        if (faceOfPoint(r.faces, w) < 0) continue;
-        const bent = build([...mid, w]);
-        if (pathOk(bent.pts, bent.widths, r).ok) return { ok: true, ...bent };
+        if (faceOfPoint(r.faces, w) >= 0) out.push(w);
       }
     }
+    return out;
+  };
+  const lasts = bends(mid.length ? mid[mid.length - 1]! : a, b);
+  // no corridor nodes: first hop is the last hop
+  const firsts = mid.length ? bends(a, mid[0]!) : [];
+  for (const w of lasts) {
+    const bent = build([...mid, w]);
+    if (pathOk(bent.pts, bent.widths, r).ok) return { ok: true, ...bent };
+  }
+  // check first-hop bends on their own hop, then check one pairing whole. Checking all whole was too slow.
+  const hopOk = (p: Vec2, w: Vec2, q: Vec2, wp?: number, wq?: number): boolean => {
+    const pts = densifyNearFields([p, w, q], r.tapeW, r.fields);
+    return pathOk(pts, legWidths(pts, r.tapeW, wp, wq, r.fields, cap), r).ok;
+  };
+  const clearFirsts = firsts.filter((v) => hopOk(a, v, mid[0]!, padWidthA, undefined));
+  for (const v of clearFirsts) {
+    const bent = build([v, ...mid]);
+    if (pathOk(bent.pts, bent.widths, r).ok) return { ok: true, ...bent };
+  }
+  const v = clearFirsts[0];
+  const w = v && lasts.find((x) => hopOk(mid[mid.length - 1]!, x, b, undefined, padWidthB));
+  if (v && w) {
+    const bent = build([v, ...mid, w]);
+    if (pathOk(bent.pts, bent.widths, r).ok) return { ok: true, ...bent };
   }
   return { ok: false, cuts: first.cuts };
 }
