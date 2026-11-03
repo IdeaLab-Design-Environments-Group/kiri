@@ -522,7 +522,7 @@ export function partShape(
   frameFlipped?: boolean,
 ): ResistorShape | null {
   const ts = inlineNamedTerminals(fp);
-  if (ts.length < 2) return null;
+  if (!ts.length) return null;
   const dx = b.x - a.x, dy = b.y - a.y;
   const L = Math.hypot(dx, dy);
   if (L < 1e-9) return null;
@@ -568,8 +568,8 @@ function inlineShape(
     // pad extents by the drawn axis, pin headers run down y
     const alongExt = ax.alongIsY ? size.h : size.w;
     const acrossExt = ax.alongIsY ? size.w : size.h;
-    // degenerate part with all terminals at one point, fall back to two contacts
-    const f = Math.abs(span) < 1e-9 ? (i === 0 ? 0 : 1) : (ax.along(t) - first) / span;
+    // degenerate part: two contacts, or a lone pad mid-break
+    const f = Math.abs(span) < 1e-9 ? (ts.length === 1 ? 0.5 : i === 0 ? 0 : 1) : (ax.along(t) - first) / span;
     const o = ax.across(t);
     const c = {
       x: endA.x + (endB.x - endA.x) * f + px * o,
