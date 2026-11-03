@@ -20,6 +20,11 @@ export type LoadedModel =
   | { kind: "fold"; name: string; object: FoldFile }
   | { kind: "mesh"; name: string; ext: "obj" | "stl"; text: string };
 
+/** True when the key frame is a folded 3D form, which exports refuse */
+export function isFoldedForm(file: FoldFile): boolean {
+  return (file.frame_classes ?? []).includes("foldedForm");
+}
+
 /** True when the file has any fkld: key */
 export function isFkld(file: FoldFile): boolean {
   return Object.keys(file).some((k) => k.startsWith("fkld:"));

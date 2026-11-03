@@ -1,5 +1,5 @@
 /** STL export of the printed tiles, matching the sim. Geometry from printed-joinery.ts. */
-import type { FoldFile } from "./fold-file.js";
+import { type FoldFile, isFoldedForm } from "./fold-file.js";
 import { buildFoldableJoinery, edgeRole, type EdgeRole, type V3 } from "./printed-joinery.js";
 import { TILE_INSET_FRAC } from "./tile-subdiv.js";
 
@@ -25,7 +25,7 @@ const edgeKey = (a: number, b: number): string => (a < b ? `${a},${b}` : `${b},$
 
 /**
  * ASCII STL of the printed tiles. maxSubdiv is unused, inset defaults to TILE_INSET_FRAC.
- * printSize scales up by printScale, never down, as the SVGs do, and recentres. Null if no faces.
+ * printSize scales up by printScale, never down, and recentres. Null if no faces or the key frame is folded.
  */
 export function buildStlExport(
   fold: FoldFile,
@@ -36,7 +36,7 @@ export function buildStlExport(
   printSize?: number | null,
 ): StlExport | null {
   const faces = fold.faces_vertices;
-  if (!Array.isArray(faces) || faces.length === 0) return null;
+  if (!Array.isArray(faces) || faces.length === 0 || isFoldedForm(fold)) return null;
   const coords = fold.vertices_coords; // flat pattern, z defaults to 0
   if (!Array.isArray(coords) || coords.length === 0) return null;
 
