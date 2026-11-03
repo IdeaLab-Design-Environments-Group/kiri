@@ -298,6 +298,8 @@ interface LegRules {
  */
 const DETOUR_STEPS = 6;
 const DETOUR_STEP_TAPES = 0.6;
+/** Single sideways step next to a pad, in tapes. Each costs a whole-path check. */
+const PAD_STEP_TAPES = 2.4;
 
 /**
  * Whether a leg's tape (centreline and both edges) stays on material. Openings up to bridgeW are allowed.
@@ -388,45 +390,45 @@ function layLeg(
   const first = pathOk(straight.pts, straight.widths, r);
   if (first.ok) return { ok: true, ...straight };
 
-  // bend the last hop (lands on the pad) first, then the first hop (leaves a pad), then both
-  const bends = (from: Vec2, to: Vec2): Vec2[] => {
-    const dx = to.x - from.x, dy = to.y - from.y;
-    const L = Math.hypot(dx, dy);
+  // bend last hop first, then first hop, then both. Mid-hop first, then hard by the pad.
+  const bends = (from: Vec2, to: Vec2, at: number): Vec2[] => {
+    const dx = to.x - from.x, dy = to.y - from.y, L = Math.hypot(dx, dy);
     const out: Vec2[] = [];
     if (L <= 1e-9) return out;
     const px = -dy / L, py = dx / L;
-    for (let step = 1; step <= DETOUR_STEPS; step++) {
-      const off = step * DETOUR_STEP_TAPES * r.tapeW;
+    for (let step = 1; step <= (at === 0.5 ? DETOUR_STEPS : 1); step++) {
+      const off = (at === 0.5 ? step * DETOUR_STEP_TAPES : PAD_STEP_TAPES) * r.tapeW;
       for (const sign of [1, -1]) {
-        const w = { x: from.x + dx / 2 + px * sign * off, y: from.y + dy / 2 + py * sign * off };
+        const w = { x: from.x + dx * at + px * sign * off, y: from.y + dy * at + py * sign * off };
         // skip waypoints off the material
         if (faceOfPoint(r.faces, w) >= 0) out.push(w);
       }
     }
     return out;
   };
-  const lasts = bends(mid.length ? mid[mid.length - 1]! : a, b);
-  // no corridor nodes: first hop is the last hop
-  const firsts = mid.length ? bends(a, mid[0]!) : [];
-  for (const w of lasts) {
-    const bent = build([...mid, w]);
-    if (pathOk(bent.pts, bent.widths, r).ok) return { ok: true, ...bent };
-  }
-  // check first-hop bends on their own hop, then check one pairing whole. Checking all whole was too slow.
-  const hopOk = (p: Vec2, w: Vec2, q: Vec2, wp?: number, wq?: number): boolean => {
-    const pts = densifyNearFields([p, w, q], r.tapeW, r.fields);
+  // check first-hop bends on their own hop, then one pairing whole
+  const hopOk = (way: Vec2[], wp?: number, wq?: number): boolean => {
+    const pts = densifyNearFields(way, r.tapeW, r.fields);
     return pathOk(pts, widthsOf(pts, wp, wq), r, false).ok;
   };
-  const clearFirsts = firsts.filter((v) => hopOk(a, v, mid[0]!, padWidthA, undefined));
-  for (const v of clearFirsts) {
-    const bent = build([v, ...mid]);
-    if (pathOk(bent.pts, bent.widths, r).ok) return { ok: true, ...bent };
-  }
-  const v = clearFirsts[0];
-  const w = v && lasts.find((x) => hopOk(mid[mid.length - 1]!, x, b, undefined, padWidthB));
-  if (v && w) {
-    const bent = build([v, ...mid, w]);
-    if (pathOk(bent.pts, bent.widths, r).ok) return { ok: true, ...bent };
+  const firstLaid = (ways: Vec2[][]): ReturnType<typeof build> | undefined => {
+    for (const way of ways) { const bent = build(way); if (pathOk(bent.pts, bent.widths, r).ok) return bent; }
+  };
+  const prev = mid.length ? mid[mid.length - 1]! : a, next = mid.length ? mid[0]! : b;
+  for (const [lastAt, firstAt] of [[0.5, 0.5], [1, 0]] as const) {
+    // bends next to a pad get a hop check first, most fail there
+    const lasts = bends(prev, b, lastAt)
+      .filter((w) => lastAt < 1 || hopOk([prev, w, b], mid.length ? undefined : padWidthA, padWidthB));
+    // no corridor nodes and same spot: bending twice adds nothing
+    const firsts = mid.length || firstAt !== lastAt ? bends(a, next, firstAt) : [];
+    let got = firstLaid(lasts.map((w) => [...mid, w]));
+    if (got) return { ok: true, ...got };
+    const clearFirsts = firsts.filter((v) => hopOk([a, v, next], padWidthA, mid.length ? undefined : padWidthB));
+    got = firstLaid(clearFirsts.map((v) => [v, ...mid]));
+    if (got) return { ok: true, ...got };
+    const v = clearFirsts[0], w = v && lasts.find((x) => hopOk([mid.length ? prev : v, x, b], undefined, padWidthB));
+    got = v && w ? firstLaid([[v, ...mid, w]]) : undefined;
+    if (got) return { ok: true, ...got };
   }
   return { ok: false, cuts: first.cuts, ...(first.edge ? { edge: true as const } : {}) };
 }
