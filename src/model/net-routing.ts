@@ -416,9 +416,9 @@ function pathOk(
   const wAt = (k: number): number => widths?.[k] ?? r.tapeW;
   for (let k = 1; k < pts.length; k++) {
     const a = pts[k - 1]!, b = pts[k]!;
-    const cuts = blamedFor(a, b, r.others, r.clearance, wAt(k - 1), wAt(k), r.tapeW);
-    if (cuts !== null || !clearOf(a, b, r.others, r.clearance, wAt(k - 1), wAt(k), r.tapeW)) {
-      return { ok: false, cuts };
+    // test clear first, only find blame on a hit
+    if (!clearOf(a, b, r.others, r.clearance, wAt(k - 1), wAt(k), r.tapeW)) {
+      return { ok: false, cuts: blamedFor(a, b, r.others, r.clearance, wAt(k - 1), wAt(k), r.tapeW) };
     }
     // pads too, the check above only sees other nets' runs
     const over = padHitBy(a, b, r.pads, r.padGap, wAt(k - 1), wAt(k));
