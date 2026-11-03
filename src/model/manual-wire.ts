@@ -130,9 +130,12 @@ export function resolveWire(w: ManualWire, ctx: WireContext): Trace2D | null {
 
 /** All hand-drawn wires as copper. Deterministic, the canvas and export must agree. */
 export function manualTraces(ctx: WireContext): Trace2D[] {
+  // unnamed wire's id must not collide with a declared net or the pwr/gnd rails
+  const taken = new Set(["pwr", "gnd", ...(ctx.circuit.nets ?? []).map((n) => n.id)]);
   const out: Trace2D[] = [];
   for (const w of ctx.circuit.wires ?? []) {
     const t = resolveWire(w, ctx);
+    if (t && w.net === undefined && taken.has(t.net)) t.net = `wire ${w.id}`;
     if (t) out.push(t);
   }
   return out;
