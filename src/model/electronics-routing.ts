@@ -28,6 +28,7 @@ import {
 import { CALIBRATED_DEMAND, tapeMmForDemand, traceDemand } from "./tape-demand.js";
 import { resolveNetlist, type NetlistFault } from "./netlist.js";
 import { planNets, type RoutedNet } from "./net-routing.js";
+import { manualTraces, wireShorts } from "./manual-wire.js";
 import { type Box, type Footprint, type Pad, padAt, padSize } from "./footprint.js";
 import {
   add,
@@ -938,19 +939,27 @@ function routeDeclaredNets(
   /** Battery terminal squares for the netlist to route to, see netlist.ts BATTERY_PART */
   batteryPads?: { pwr: Vec2; gnd: Vec2 },
 ): { traces: Trace2D[]; nets: RoutedNet[]; faults: NetlistFault[] } {
-  if (!circuit.nets?.length) return { traces: [], nets: [], faults: [] };
+  // hand wires are obstacles for nets, a bus already crossing one is reported as a short here
+  const drawn = manualTraces({ faces, gaps, circuit, tapeW, tapeMm });
+  if (!circuit.nets?.length) return { traces: [], nets: [], faults: wireShorts(drawn, bus, tapeW) };
   // keep rail widths so nets clear the narrowed rail
-  const rails = bus.map((t) => ({
+  const asRail = (t: Trace2D): { net: string; pts: Vec2[]; widths?: number[] } => ({
     net: t.net,
     pts: t.pts,
     ...(t.widths ? { widths: t.widths } : t.width !== undefined ? { widths: t.pts.map(() => t.width!) } : {}),
-  }));
+  });
+  const rails = bus.map(asRail);
   const { nets, faults, fields, pads } =
     resolveNetlist(circuit, tapeW, tapeMm, new Set(rails.map((r) => r.net)), batteryPads);
-  if (!nets.length) return { traces: [], nets: [], faults };
-  // Bus goes in as rails only. Passed also as obstacles, the untagged copy blocks every tap.
-  const routed = planNets(nets, faces, gaps, tapeW, [], sheet, tapeMm, rails, fields, pads);
-  return { traces: routed.traces, nets: routed.nets, faults };
+  if (!nets.length) return { traces: [], nets: [], faults: [...faults, ...wireShorts(drawn, bus, tapeW)] };
+  // Bus goes in as rails only, an untagged copy would block every tap. Hand wires go in tagged
+  // with their net too, but stay out of resolveNetlist's rail set.
+  const routed = planNets(nets, faces, gaps, tapeW, [], sheet, tapeMm, [...rails, ...drawn.map(asRail)], fields, pads);
+  return {
+    traces: routed.traces,
+    nets: routed.nets,
+    faults: [...faults, ...wireShorts(drawn, [...bus, ...routed.traces], tapeW)],
+  };
 }
 
 /**

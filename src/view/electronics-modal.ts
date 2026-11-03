@@ -1136,7 +1136,7 @@ export class ElectronicsModal {
 
   /**
    * Routed plus hand-drawn copper, for every export.
-   * planRoutes does not read circuit.wires, so the router still ignores drawn copper.
+   * routed.traces never includes the wires, planRoutes routes around them.
    */
   private allTraces(): Trace2D[] {
     return [...this.routed.traces, ...manualTraces(this.wireContext())];
