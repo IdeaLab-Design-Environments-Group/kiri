@@ -304,10 +304,19 @@ export function planRoutes(
   // wirable LEDs, skip a missing gap or a part that does not seat (seatLed)
   const targets: Target[] = [];
   const unseated: number[] = [];
+  const seatedSpans: [Vec2, Vec2][] = [];
   circuit.leds.forEach((led, slot) => {
     const gap = gapForLed(gaps, led);
     const seat = ledSeat(led.component);
-    const legs = gap && seat ? seatLed(gap, faces, seat, tapeW, tapeMm) : null;
+    let legs = gap && seat ? seatLed(gap, faces, seat, tapeW, tapeMm) : null;
+    // legs are laid unchecked after routing, so keep the whole leg span a tape width off earlier LEDs
+    if (legs && seat) {
+      const reach = (seat.padW * tapeW) / tapeMm;
+      const axis = unit(sub(legs[0], legs[1]));
+      const span: [Vec2, Vec2] = [add(legs[0], scale(axis, reach)), add(legs[1], scale(axis, -reach))];
+      if (seatedSpans.some(([a, b]) => segNearSeg(a, b, span[0], span[1]) < tapeW)) legs = null;
+      else seatedSpans.push(span);
+    }
     if (!gap || !seat || !legs) {
       unreachable.push(slot);
       // package does not fit the tile, reported apart from unreachable

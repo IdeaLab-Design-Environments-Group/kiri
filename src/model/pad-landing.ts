@@ -72,6 +72,14 @@ export function seatLed(
   const padA = toward(gap.faceA);
   const padB = toward(gap.faceB);
   if (pointInFace(faces, padA) !== gap.faceA || pointInFace(faces, padB) !== gap.faceB) return null;
+  // both corners of each leg's far end must be on some face, since seatLedLegs always lays the tape
+  const reach = (seat.padW * tapeW) / tapeMm;
+  const side = scale(unit(sub(pb, pa)), tapeW / 2);
+  const legOn = (pad: Vec2, mate: Vec2): boolean => {
+    const end = add(pad, scale(unit(sub(pad, mate)), reach));
+    return [end, add(end, side), sub(end, side)].every((p) => pointInFace(faces, p) >= 0);
+  };
+  if (!legOn(padA, padB) || !legOn(padB, padA)) return null;
   return [padA, padB];
 }
 
