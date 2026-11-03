@@ -47,6 +47,25 @@ function fixture(leds = 1) {
   return { fold, faces, gaps, base, plain, mid, tapeW: tapeWidthFor(faces), k: printScale(fold) };
 }
 
+/** puffin with four LEDs, a crowded GND rail */
+function puffin() {
+  const fold = JSON.parse(readFileSync(`${EXAMPLES}puffin.fkld`, "utf8"));
+  const faces = flatFaces(fold);
+  const gaps = gapGraph(fold, faces).gaps;
+  const seen = new Set<string>();
+  const leds = [];
+  for (const g of gaps) {
+    const l = ledOf(g.faceA, g.faceB);
+    const key = `${l.a}_${l.b}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    leds.push(l);
+    if (leds.length >= 4) break;
+  }
+  const base: Circuit = { leds, battery: { face: 0 } };
+  return { faces, gaps, base, plain: planRoutes(faces, gaps, base) };
+}
+
 /** Fill and stroke colours used in an SVG chunk, lowercased */
 function paintIn(svg: string): Set<string> {
   return new Set(
@@ -147,22 +166,16 @@ describe("model/resistor", () => {
 
   it("refuses a break that the rail's own loop would bypass", () => {
     // a break on a GND loop is bypassed the long way round, so the resistor is refused
-    const fold = JSON.parse(readFileSync(`${EXAMPLES}puffin.fkld`, "utf8"));
-    const faces = flatFaces(fold);
-    const gaps = gapGraph(fold, faces).gaps;
-    const seen = new Set<string>();
-    const leds = [];
-    for (const g of gaps) {
-      const l = ledOf(g.faceA, g.faceB);
-      const key = `${l.a}_${l.b}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      leds.push(l);
-      if (leds.length >= 4) break;
-    }
-    const base: Circuit = { leds, battery: { face: 0 } };
-    const plain = planRoutes(faces, gaps, base);
+    const { faces, gaps, base, plain } = puffin();
     const r = planRoutes(faces, gaps, { ...base, resistors: [{ x: 86.0998, y: 151.2401 }] });
+    expect(r.resistors).toEqual([]);
+    expect(r.traces).toEqual(plain.traces);
+  });
+
+  it("refuses a break whose two halves pass closer than the weeding floor", () => {
+    // run zigzags back within 0.3mm of the cut end, under the weeding floor, so refused
+    const { faces, gaps, base, plain } = puffin();
+    const r = planRoutes(faces, gaps, { ...base, resistors: [{ x: 74.528, y: 148.4578 }] });
     expect(r.resistors).toEqual([]);
     expect(r.traces).toEqual(plain.traces);
   });

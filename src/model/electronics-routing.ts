@@ -855,6 +855,7 @@ export function planRoutes(
       return [{ a: add(pair.pwr, scale(axis, t.reach)), b: add(pair.gnd, scale(axis, -t.reach)) }];
     }),
     clear: tapeW,
+    weed: (MIN_WEED_MM * tapeW) / tapeMm,
   };
   const withRes = breakForResistors(best, circuit.resistors ?? [], tapeW, tapeMm, ledKeepOut);
   // turning a resistor round swaps which terminal lands on which cut end, matters for polarised parts

@@ -15,6 +15,7 @@ import {
   distToSeg,
   len,
   scale,
+  segNearSeg,
   segsCross,
   sub,
   trimEnd,
@@ -119,7 +120,7 @@ export function breakForResistors(
   /** Tape width in mm, see seatLed */
   tapeMm: number = TAPE_MM,
   /** See breakRuns */
-  keepOut?: { segs: { a: Vec2; b: Vec2 }[]; clear: number },
+  keepOut?: { segs: { a: Vec2; b: Vec2 }[]; clear: number; weed?: number },
 ): { traces: Trace2D[]; placed: ResistorSpan[] } {
   // body length in pattern units, scaled by tapeW / tapeMm
   const body = (RESISTOR_MM * tapeW) / tapeMm;
@@ -133,8 +134,11 @@ export function breakRuns(
   gap: number,
   /** Copper the part needs either side of the break centre. A switch's terminals run past its gap. */
   reach: { before: number; after: number } = { before: gap, after: gap },
-  /** LED legs and bodies the break must stay clear of. Legs are laid later and could short the cut ends. */
-  keepOut: { segs: { a: Vec2; b: Vec2 }[]; clear: number } = { segs: [], clear: 0 },
+  /**
+   * LED legs and bodies the break must stay clear of. Legs are laid later and could short the cut ends.
+   * weed is the bare strip the two halves must keep anywhere, for runs that zigzag into the break.
+   */
+  keepOut: { segs: { a: Vec2; b: Vec2 }[]; clear: number; weed?: number } = { segs: [], clear: 0 },
 ): { traces: Trace2D[]; placed: PartSpan[] } {
   const placed: PartSpan[] = [];
   if (!parts.length) return { traces, placed };
@@ -180,7 +184,7 @@ export function breakRuns(
       ? splitRun(out, bestRun, moved.seg, moved.t, body)
       : { traces: out, span: null };
     // refuse if the halves touch directly or join round a loop, the part would be bypassed
-    if (split.span && halvesJoined(split.traces, bestRun, keepOut.clear)) {
+    if (split.span && halvesJoined(split.traces, bestRun, keepOut.clear, keepOut.weed ?? 0)) {
       split = { traces: out, span: null };
     }
     out = split.traces;
@@ -202,7 +206,7 @@ export function breakAndSeat(
   parts: { x: number; y: number }[],
   gap: number,
   reach: { before: number; after: number },
-  keepOut: { segs: { a: Vec2; b: Vec2 }[]; clear: number },
+  keepOut: { segs: { a: Vec2; b: Vec2 }[]; clear: number; weed?: number },
   seat: (span: PartSpan, traces: Trace2D[]) => boolean,
 ): { traces: Trace2D[]; placed: PartSpan[] } {
   let keep = parts.map((_, i) => i);
@@ -407,13 +411,26 @@ function keepOutAlong(run: Trace2D, segs: { a: Vec2; b: Vec2 }[], clear: number)
   return out;
 }
 
-/** True if halves ri and ri + 1 are still one copper piece, directly or via same-net runs */
-function halvesJoined(traces: Trace2D[], ri: number, w: number): boolean {
-  return w > 0 && joined(traces, ri, ri + 1, w);
+/** True if halves ri and ri + 1 touch through same-net runs, or their cut ends come within weed */
+function halvesJoined(traces: Trace2D[], ri: number, w: number, weed: number): boolean {
+  if (!(w > 0)) return false;
+  if (joined(traces, ri, ri + 1, w)) return true;
+  if (!(weed > 0)) return false;
+  const atEnd = (half: number, end: Vec2): Trace2D[] => [traces[half]!, ...traces.filter((t, ti) =>
+    ti !== ri && ti !== ri + 1 && t.net === traces[ri]!.net &&
+    t.pts.slice(1).some((b, i) => distToSeg(end, t.pts[i]!, b) < w) && runsTouch(t, traces[half]!, w))];
+  const first = atEnd(ri, traces[ri]!.pts.at(-1)!);
+  const second = atEnd(ri + 1, traces[ri + 1]!.pts[0]!);
+  return first.some((a) => second.some((b) => runsTouch(a, b, w, weed)));
 }
 
 /** True if runs from and to connect through same-net runs, see runsTouch */
 function joined(traces: Trace2D[], from: number, to: number, w: number): boolean {
+  return connected(traces, from, w).has(to);
+}
+
+/** Runs connected to run from, itself included */
+function connected(traces: Trace2D[], from: number, w: number): Set<number> {
   const net = traces[from]!.net;
   const seen = new Set([from]);
   const queue = [from];
@@ -421,27 +438,28 @@ function joined(traces: Trace2D[], from: number, to: number, w: number): boolean
     const at = traces[queue.pop()!]!;
     for (const [ti, t] of traces.entries()) {
       if (seen.has(ti) || t.net !== net || !runsTouch(at, t, w)) continue;
-      if (ti === to) return true;
       seen.add(ti);
       queue.push(ti);
     }
   }
-  return false;
+  return seen;
 }
 
-/** True if two runs overlap, each at its own width (w if unset), square ends */
-function runsTouch(first: Trace2D, second: Trace2D, w: number): boolean {
+/** True if two runs come within margin, each at its own width (w if unset), square ends */
+function runsTouch(first: Trace2D, second: Trace2D, w: number, margin = 0): boolean {
   const [wa, wb] = [first.width ?? w, second.width ?? w];
   for (let i = 1; i < first.pts.length; i++) {
     for (let j = 1; j < second.pts.length; j++) {
-      if (stripsOverlap(first.pts[i - 1]!, first.pts[i]!, second.pts[j - 1]!, second.pts[j]!, wa, wb)) return true;
+      if (stripsOverlap(first.pts[i - 1]!, first.pts[i]!, second.pts[j - 1]!, second.pts[j]!, wa, wb, margin)) {
+        return true;
+      }
     }
   }
   return false;
 }
 
-/** Square-ended strips wa and wb wide overlap test, separating axes */
-function stripsOverlap(a: Vec2, b: Vec2, c: Vec2, d: Vec2, wa: number, wb: number): boolean {
+/** Square-ended strips overlap test (separating axes), or closer than margin if given */
+function stripsOverlap(a: Vec2, b: Vec2, c: Vec2, d: Vec2, wa: number, wb: number, margin = 0): boolean {
   if (len(sub(b, a)) < 1e-12 || len(sub(d, c)) < 1e-12) return false;
   const quad = (p: Vec2, q: Vec2, w: number): Vec2[] => {
     const u = unit(sub(q, p));
@@ -454,7 +472,10 @@ function stripsOverlap(a: Vec2, b: Vec2, c: Vec2, d: Vec2, wa: number, wb: numbe
       const e = sub(poly[i + 1]!, poly[i]!);
       const along = (pts: Vec2[]): number[] => pts.map((p) => p.y * e.x - p.x * e.y);
       const pp = along(P), qq = along(Q);
-      if (Math.max(...pp) <= Math.min(...qq) + 1e-12 || Math.max(...qq) <= Math.min(...pp) + 1e-12) return false;
+      if (Math.max(...pp) <= Math.min(...qq) + 1e-12 || Math.max(...qq) <= Math.min(...pp) + 1e-12) {
+        return margin > 0 && P.some((p, i) =>
+          Q.some((q, j) => segNearSeg(p, P[(i + 1) % 4]!, q, Q[(j + 1) % 4]!) < margin));
+      }
     }
   }
   return true;
