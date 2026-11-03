@@ -1,6 +1,6 @@
 /** Where copper may stop: pad landings, LED seats, battery terminals. Widths come from tape-width.ts. */
 import { type FlatFace, type GapEdge, type Vec2, pointInFace } from "./electronics.js";
-import type { LedSeat, PadField, Terminals } from "./trace-types.js";
+import type { LedSeat, PadField, Terminals, Trace2D } from "./trace-types.js";
 import { footprintById } from "./library.js";
 import { type Pad, padAt, padSize } from "./footprint.js";
 import { LED_GAP_FRAC, MIN_LAND_FRAC, MIN_WEED_MM, TAPE_MM, weedGapFor } from "./tape-width.js";
@@ -30,6 +30,45 @@ export function narrowedTo(base: number, p: Vec2, fields: PadField[]): number {
 /** Landing room before clamping, may be zero or negative. Use to report impossible landings. */
 export function padRoomFor(sep: number, tapeW: number, weed = tapeW * LED_GAP_FRAC): number {
   return sep - weed;
+}
+
+/**
+ * Tape width at each point of a run, narrowed on an LED pad whose partner leg is close.
+ * Uses narrowedTo, the same rule as legWidths in net-routing.ts.
+ */
+export function stripWidths(
+  t: Trace2D, tapeW: number, pads: { pwr: Vec2; gnd: Vec2 }[], tapeMm = TAPE_MM,
+): number[] {
+  const last = t.pts.length - 1;
+  // tapeMm only converts the weed floor, which is fixed in mm. See weedGapFor.
+  const weed = weedGapFor(tapeW, tapeMm);
+  // reach tapeW: past a tape width the pad has no effect
+  const fields = pads.map((pad) => {
+    const own = t.net === "pwr" ? pad.pwr : pad.gnd;
+    const mate = t.net === "pwr" ? pad.gnd : pad.pwr;
+    return { at: own, safe: landingWidth(own, mate, tapeW, weed), reach: tapeW, mate };
+  });
+  return t.pts.map((p, i) => {
+    // run ends square to the leg axis aren't narrowed, exempt per (point, pad) before narrowedTo
+    const here =
+      i === 0 || i === last
+        ? fields.filter((f) => !squareToAxis(t.pts, i, f.at, f.mate))
+        : fields;
+    return narrowedTo(tapeW, p, here);
+  });
+}
+
+/** Whether the run end at `i` lies along the line between an LED's two legs. */
+function squareToAxis(pts: Vec2[], i: number, own: Vec2, mate: Vec2): boolean {
+  const prev = i === 0 ? pts[1] : pts[pts.length - 2];
+  if (!prev) return false;
+  const seg = Math.hypot(pts[i]!.x - prev.x, pts[i]!.y - prev.y);
+  const axisLen = Math.hypot(own.x - mate.x, own.y - mate.y);
+  if (seg < 1e-12 || axisLen < 1e-12) return false;
+  const dot =
+    ((pts[i]!.x - prev.x) / seg) * ((own.x - mate.x) / axisLen) +
+    ((pts[i]!.y - prev.y) / seg) * ((own.y - mate.y) / axisLen);
+  return Math.abs(dot) > 0.99;   // within about 8 degrees of the axis
 }
 
 export const DEFAULT_LED = "LED_1206";

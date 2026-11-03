@@ -7,9 +7,7 @@ import {
   TAPE_MM,
   type Trace2D,
   acrossRun,
-  landingWidth,
-  narrowedTo,
-  weedGapFor,
+  stripWidths,
 } from "./electronics-routing.js";
 import { printScale } from "./print-scale.js";
 import { NET_PALETTE } from "./net-palette.js";
@@ -214,12 +212,12 @@ export function stripOutline(
   tapeMm = TAPE_MM,
 ): Vec2[] {
   // part-pad legs carry per-point widths, lands one narrow width, plain tape uses tapeW
-  return outlineStrip(t.pts, t.widths ?? widthsFor(t, t.width ?? tapeW, pads, tapeMm));
+  return outlineStrip(t.pts, t.widths ?? stripWidths(t, t.width ?? tapeW, pads, tapeMm));
 }
 
-/** Narrowest cut width of this trace in pattern units. Reads widthsFor, same as the outline. */
+/** Narrowest cut width of this trace in pattern units. Reads stripWidths, same as the outline. */
 export function narrowestWidth(t: Trace2D, tapeW: number, pads: LedPads[] = [], tapeMm = TAPE_MM): number {
-  const ws = t.widths ?? widthsFor(t, t.width ?? tapeW, pads, tapeMm);
+  const ws = t.widths ?? stripWidths(t, t.width ?? tapeW, pads, tapeMm);
   return ws.length ? Math.min(...ws) : tapeW;
 }
 
@@ -238,40 +236,6 @@ function narrowestMmOf(
   }
   // no copper falls back to the nominal width
   return Number.isFinite(min) ? min * scale : nominalMm;
-}
-
-/** Tape width per run point, narrowed at LED pads close enough to short. Rule is in narrowedTo. */
-function widthsFor(t: Trace2D, tapeW: number, pads: LedPads[], tapeMm = TAPE_MM): number[] {
-  const last = t.pts.length - 1;
-  // tapeMm only converts the weeding gap, a fixed mm of substrate (see weedGapFor)
-  const weed = weedGapFor(tapeW, tapeMm);
-  // reach tapeW: past a tape width the pad has no effect
-  const fields = pads.map((pad) => {
-    const own = t.net === "pwr" ? pad.pwr : pad.gnd;
-    const mate = t.net === "pwr" ? pad.gnd : pad.pwr;
-    return { at: own, safe: landingWidth(own, mate, tapeW, weed), reach: tapeW, mate };
-  });
-  return t.pts.map((p, i) => {
-    // run ends square to the leg axis aren't narrowed, exempt per (point, pad) before narrowedTo
-    const here =
-      i === 0 || i === last
-        ? fields.filter((f) => !squareToAxis(t.pts, i, f.at, f.mate))
-        : fields;
-    return narrowedTo(tapeW, p, here);
-  });
-}
-
-/** Whether the run end at `i` lies along the line between an LED's two legs. */
-function squareToAxis(pts: Vec2[], i: number, own: Vec2, mate: Vec2): boolean {
-  const prev = i === 0 ? pts[1] : pts[pts.length - 2];
-  if (!prev) return false;
-  const seg = Math.hypot(pts[i]!.x - prev.x, pts[i]!.y - prev.y);
-  const axisLen = Math.hypot(own.x - mate.x, own.y - mate.y);
-  if (seg < 1e-12 || axisLen < 1e-12) return false;
-  const dot =
-    ((pts[i]!.x - prev.x) / seg) * ((own.x - mate.x) / axisLen) +
-    ((pts[i]!.y - prev.y) / seg) * ((own.y - mate.y) / axisLen);
-  return Math.abs(dot) > 0.99;   // within about 8 degrees of the axis
 }
 
 /** Closed outline of a tape strip along `pts`, with capped mitre corners. */
