@@ -164,27 +164,38 @@ function padIsMine(pad: PadObstacle, mine: string, own: NetPoint[]): boolean {
  * Margin is the copper half-width plus PAD_CLEARANCE_MM, read per segment.
  */
 function padHitBy(
-  a: Vec2, b: Vec2, pads: PadObstacle[], mine: string, gap: number, wa: number, wb: number,
-  own: NetPoint[] = [],
+  a: Vec2, b: Vec2, pads: ForeignPad[], gap: number, wa: number, wb: number,
 ): PadObstacle | null {
-  for (const pad of pads) {
-    if (padIsMine(pad, mine, own)) continue;
-    if (segToPoly(a, b, pad.outline) < Math.max(wa, wb) / 2 + gap) return pad;
+  const reach = Math.max(wa, wb) / 2 + gap;
+  const x0 = Math.min(a.x, b.x), x1 = Math.max(a.x, b.x), y0 = Math.min(a.y, b.y), y1 = Math.max(a.y, b.y);
+  for (const f of pads) {
+    if (Math.max(f.x0 - x1, x0 - f.x1, f.y0 - y1, y0 - f.y1) >= reach) continue;
+    if (segToPoly(a, b, f.pad.outline) < reach) return f.pad;
   }
   return null;
+}
+
+/** Foreign pad with its bbox, so far pads skip the outline distance */
+interface ForeignPad { pad: PadObstacle; x0: number; y0: number; x1: number; y1: number }
+
+function foreignPads(pads: PadObstacle[], mine: string, own: NetPoint[]): ForeignPad[] {
+  return pads.filter((pad) => !padIsMine(pad, mine, own)).map((pad) => {
+    const xs = pad.outline.map((q) => q.x), ys = pad.outline.map((q) => q.y);
+    return { pad, x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys) };
+  });
 }
 
 /**
  * Widest copper at p before touching a foreign pad: 2 * (room - clearance), floored like landingWidthFor.
  * Lets legs narrow to squeeze between pins. Below the floor the gate refuses.
  */
-function padCapAt(
-  p: Vec2, pads: PadObstacle[], mine: string, gap: number, tapeW: number, own: NetPoint[],
-): number {
+function padCapAt(p: Vec2, pads: ForeignPad[], gap: number, tapeW: number): number {
+  // past half a tape beyond the clearance copper is full width, ignore farther pads
+  const far = gap + tapeW / 2;
   let room = Infinity;
-  for (const pad of pads) {
-    if (padIsMine(pad, mine, own)) continue;
-    room = Math.min(room, segToPoly(p, p, pad.outline));
+  for (const f of pads) {
+    if (Math.max(f.x0 - p.x, p.x - f.x1, f.y0 - p.y, p.y - f.y1) >= Math.min(room, far)) continue;
+    room = Math.min(room, segToPoly(p, p, f.pad.outline));
     if (room <= gap) break;
   }
   if (!Number.isFinite(room)) return tapeW;
@@ -385,11 +396,9 @@ interface LegRules {
   clearance: number;
   tapeW: number;
   fields: PadField[];
-  pads: PadObstacle[];
+  /** Pads not on this net, see foreignPads */
+  pads: ForeignPad[];
   padGap: number;
-  netId: string;
-  /** This net's terminals, see padIsMine */
-  own: NetPoint[];
   faces: FlatFace[];
 }
 
@@ -412,7 +421,7 @@ function pathOk(
       return { ok: false, cuts };
     }
     // pads too, the check above only sees other nets' runs
-    const over = padHitBy(a, b, r.pads, r.netId, r.padGap, wAt(k - 1), wAt(k), r.own);
+    const over = padHitBy(a, b, r.pads, r.padGap, wAt(k - 1), wAt(k));
     // blame the pad's net if any. Unwired pins belong to nobody.
     if (over) return { ok: false, cuts: over.net };
   }
@@ -425,7 +434,7 @@ function layLeg(
   padWidthA: number | undefined, padWidthB: number | undefined,
   r: LegRules,
 ): { ok: true; pts: Vec2[]; widths?: number[] } | { ok: false; cuts: string | null } {
-  const cap = (p: Vec2): number => padCapAt(p, r.pads, r.netId, r.padGap, r.tapeW, r.own);
+  const cap = (p: Vec2): number => padCapAt(p, r.pads, r.padGap, r.tapeW);
   const build = (way: Vec2[]): { pts: Vec2[]; widths?: number[] } => {
     // densify so widths follow the part's pitch and the gate sees the cut copper
     const pts = densifyNearFields([a, ...way, b], r.tapeW, r.fields);
@@ -525,7 +534,9 @@ function routeOne(
   // own rail is not an obstacle since the tap ends on it. Other rails still are.
   const mine = theirs.filter((l) => l.rail === net.id).map((l) => l.pts);
   const others = theirs.filter((l) => l.rail !== net.id);
-  const rules: LegRules = { others, clearance, tapeW, fields, pads, padGap, netId: net.id, own, faces };
+  const rules: LegRules = {
+    others, clearance, tapeW, fields, pads: foreignPads(pads, net.id, own), padGap, faces,
+  };
 
   // pads off the material are stranded once
   faceOf.forEach((f, i) => { if (f < 0) stranded.push(i); });
