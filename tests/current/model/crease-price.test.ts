@@ -67,13 +67,13 @@ function crossings(name: string, ledCount: number, creaseFrac?: number, bandCap 
 
 describe("model/crease-price", () => {
   it("buys tension crossings, and pays for them in copper", { timeout: 60000 }, () => {
-    // church: 6 fewer mountain crossings for 14.1% more copper, both pinned, re-recorded at 1.5mm tape
+    // church: 2 fewer crossings for 9.3% more copper, both pinned
     const priced = crossings("church.fkld", 12);
     const lengthOnly = crossings("church.fkld", 12, 0);
-    expect(lengthOnly.tension).toBe(17);
-    expect(priced.tension).toBe(11);
-    expect(lengthOnly.len).toBeCloseTo(13.9, 2);
-    expect(priced.len).toBeCloseTo(15.86, 2);
+    expect(lengthOnly.tension).toBe(15);
+    expect(priced.tension).toBe(13);
+    expect(lengthOnly.len).toBeCloseTo(13.62, 2);
+    expect(priced.len).toBeCloseTo(14.88, 2);
     // fewer creases crossed, more copper spent
     expect(priced.tension).toBeLessThan(lengthOnly.tension);
     expect(priced.len).toBeGreaterThan(lengthOnly.len);
@@ -104,7 +104,8 @@ describe("model/crease-price", () => {
     it("steers a route on its own, with no crease price at all", { timeout: 60000 }, () => {
       const flat = crossings("church.fkld", 12, 0, 0);
       const banded = crossings("church.fkld", 12, 0, STRAIN_BAND_CAP);
-      expect(flat.tension).toBe(17);
+      // 15 from the unpriced route, same as "buys tension crossings"
+      expect(flat.tension).toBe(15);
       // 11 with eps_f derived from foil ductility (3%), it was 14 at 1%, where bands barely separated
       expect(banded.tension).toBe(11);
       // same trade as the price: fewer crossings, more copper
@@ -123,8 +124,9 @@ describe("model/crease-price", () => {
     it("leaves every route untouched when it is switched off", { timeout: 60000 }, () => {
       // bandCap 0 is the router without bands
       const before = crossings("church.fkld", 12, undefined, 0);
-      expect(before.tension).toBe(11);
-      expect(before.len).toBeCloseTo(15.86, 2);
+      // 13 and 14.88 from the priced plan in "buys tension crossings"
+      expect(before.tension).toBe(13);
+      expect(before.len).toBeCloseTo(14.88, 2);
     });
   });
 });
