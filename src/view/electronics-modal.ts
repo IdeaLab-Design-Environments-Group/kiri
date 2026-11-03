@@ -643,15 +643,14 @@ export class ElectronicsModal {
   }
 
   /** Leave the editor, same path as the Back control */
-  close(): void {
-    this.goBack();
-  }
+  close(): void { this.goBack(); }
 
   // ---- editing -------------------------------------------------------------
 
   /** Switch copper view (strips or carrier) */
   private selectView(mode: ViewMode): void {
     this.viewMode = mode;
+    this.syncButtons();
     this.render();
   }
 
