@@ -607,12 +607,12 @@ export function planNets(
   faces: FlatFace[],
   gaps: GapEdge[],
   tapeW: number,
-  /** Immovable copper no net may touch: bus runs and hand wires. A blocked net strands, it does not detour. */
+  /** Immovable unowned copper no net may touch. Bus and wires come as rails. A blocked net strands. */
   obstacles: Vec2[][] = [],
   sheet: SheetSpec = DEFAULT_SHEET,
   /** Tape width in mm, from the same call as tapeW. See seatLed. */
   tapeMm: number = TAPE_MM,
-  /** Bus runs tagged by rail net. A matching net may tap its rail. Still passed in obstacles for other nets. */
+  /** Bus runs and author wires tagged by net. A matching net may tap them. Others treat them as obstacles. */
   rails: { net: string; pts: Vec2[]; widths?: number[] }[] = [],
   /**
    * Pad metal for every part, see PadField. Keeps legs narrow over parts so nets reach adjacent pins.
