@@ -166,19 +166,22 @@ export function resolveNetlist(
     // battery has no footprint, its terminals are the drawn squares in batteryPads.
     // skip only if the bus already lays a rail for that net, else route to it like any terminal
     if (t.part === BATTERY_PART) {
+      // check before the rail check, which would skip an unknown battery pad
+      if (t.pad !== BATTERY_PWR_PAD && t.pad !== BATTERY_GND_PAD) {
+        faults.push({
+          kind: "no-such-part", why: `the battery has no terminal "${t.pad}"`, part: t.part, pad: t.pad, net: t.net,
+        });
+        continue;
+      }
       if (railNets.has(t.net)) {
         batteryNets.add(t.net);
         continue;
       }
-      const at = batteryPads && (t.pad === BATTERY_PWR_PAD
-        ? batteryPads.pwr
-        : t.pad === BATTERY_GND_PAD ? batteryPads.gnd : undefined);
+      const at = batteryPads && (t.pad === BATTERY_PWR_PAD ? batteryPads.pwr : batteryPads.gnd);
       if (!at) {
         faults.push({
           kind: "no-such-part",
-          why: batteryPads
-            ? `the battery has no terminal "${t.pad}"`
-            : `a terminal is on the battery, and there is no battery on this side`,
+          why: `a terminal is on the battery, and there is no battery on this side`,
           part: t.part,
           pad: t.pad,
           net: t.net,
