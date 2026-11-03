@@ -173,9 +173,10 @@ describe("model/resistor", () => {
   });
 
   it("refuses a break whose two halves pass closer than the weeding floor", () => {
-    // run zigzags back within 0.3mm of the cut end, under the weeding floor, so refused
+    // run bends back within 0.45mm of the cut end, under the weeding floor, so refused
+    // drop point chosen for puffin's current GND rail
     const { faces, gaps, base, plain } = puffin();
-    const r = planRoutes(faces, gaps, { ...base, resistors: [{ x: 74.528, y: 148.4578 }] });
+    const r = planRoutes(faces, gaps, { ...base, resistors: [{ x: 90.6328, y: 148.7805 }] });
     expect(r.resistors).toEqual([]);
     expect(r.traces).toEqual(plain.traces);
   });

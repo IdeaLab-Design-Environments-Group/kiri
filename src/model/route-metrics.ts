@@ -1,6 +1,8 @@
 /** Scores routing plans. Pure functions of laid copper, ranked by PlanKey via lexLess, worst fault first. */
 import type { Vec2 } from "./electronics.js";
 import type { PadPair, Trace2D } from "./trace-types.js";
+import { stripWidths } from "./pad-landing.js";
+import { TAPE_MM } from "./tape-width.js";
 import {
   cross,
   isOrigin,
@@ -14,6 +16,7 @@ import {
   segPointDist,
   segsCross,
   segsMeet,
+  stripsOverlap,
   sharesEnd,
   sub,
   unit,
@@ -57,6 +60,29 @@ export function countNetCrossings(traces: Trace2D[]): number {
       for (let a = 1; a < A.pts.length; a++) {
         for (let b = 1; b < B.pts.length; b++) {
           if (segsMeet(A.pts[a - 1]!, A.pts[a]!, B.pts[b - 1]!, B.pts[b]!)) n++;
+        }
+      }
+    }
+  }
+  return n;
+}
+
+/** Different-net contacts at cut strip widths, plus meeting centrelines. Used for ranking only. */
+export function countNetContacts(traces: Trace2D[], tapeW: number, pads: PadPair[], tapeMm = TAPE_MM): number {
+  const ws = traces.map((t) => t.widths ?? stripWidths(t, t.width ?? tapeW, pads, tapeMm));
+  let n = 0;
+  for (let i = 0; i < traces.length; i++) {
+    for (let j = i + 1; j < traces.length; j++) {
+      const A = traces[i]!, B = traces[j]!;
+      if (A.net === B.net) continue;
+      for (let a = 1; a < A.pts.length; a++) {
+        for (let b = 1; b < B.pts.length; b++) {
+          const p = A.pts[a - 1]!, q = A.pts[a]!, c = B.pts[b - 1]!, d = B.pts[b]!;
+          if (segsMeet(p, q, c, d)) { n++; continue; }
+          const wa = Math.min(ws[i]![a - 1]!, ws[i]![a]!), wb = Math.min(ws[j]![b - 1]!, ws[j]![b]!);
+          // a square-ended strip lies inside the round-ended one, so this far apart can't touch
+          if (segNearSeg(p, q, c, d) >= (wa + wb) / 2) continue;
+          if (stripsOverlap(p, q, c, d, wa, wb)) n++;
         }
       }
     }

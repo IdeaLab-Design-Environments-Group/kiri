@@ -85,7 +85,7 @@ export type {
   Trace2D,
 } from "./trace-types.js";
 
-export { crossesAny, patternDiag, ptKey, segsCross } from "./trace-geometry.js";
+export { crossesAny, patternDiag, ptKey, segsCross, stripsOverlap } from "./trace-geometry.js";
 import { type Target, nearestTour, tourOf, twoOpt } from "./led-tour.js";
 import { asTree, dodgeChips, junctions, straighten } from "./trace-shaping.js";
 import {
@@ -181,6 +181,7 @@ export {
 } from "./tape-width.js";
 import {
   countAcuteJoins,
+  countNetContacts,
   countNetCrossings,
   countOverLed,
   countUnderLed,
@@ -197,6 +198,7 @@ import {
 /** Plan scoring from route-metrics.ts */
 export {
   countAcuteJoins,
+  countNetContacts,
   countNetCrossings,
   countOverLed,
   countUnderLed,
@@ -459,7 +461,8 @@ export function planRoutes(
     // Chips first, then terminals, weighted apart so one fault is never traded for the other.
     countUnderLed(tr, padsFor(f), clearW, clearW * 1.2) + countOverLed(tr, padsFor(f)),
     countUnderTerminal(tr, term, termClear),
-    countNetCrossings(tr),
+    // measured on copper outlines, see countNetContacts
+    countNetContacts(tr, tapeW, padsFor(f), tapeMm),
     // One summed tier: acute joins (as length, overlapTol * 4), cross-net overlap and self overlap.
     // Splitting them into separate tuple entries would change the objective.
     countAcuteJoins(tr) * overlapTol * 4 + overlapLength(tr, overlapTol) + selfOverlapLength(tr, overlapTol),
