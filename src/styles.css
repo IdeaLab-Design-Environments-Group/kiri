@@ -72,6 +72,12 @@ body {
   gap: 0.5rem;
 }
 
+/* title never wraps, subtitle gives way first, pattern actions spaced off the page triggers */
+.app-header h1 { white-space: nowrap; }
+.header-actions > :nth-last-child(2) { margin-left: 0.75rem; }
+@media (max-width: 1180px) { .app-subtitle { display: none; } }
+@media (min-width: 900px) { .header-actions { flex-wrap: nowrap; } }
+
 /* ---- Grid (resizable cards: Convert · gutter · Viewer) ---- */
 .app-grid {
   flex: 1 1 auto;
