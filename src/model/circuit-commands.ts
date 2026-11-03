@@ -51,14 +51,13 @@ export function appendLegacyPart(kind: Exclude<PartListKind, "part">, point: Res
   return { apply: (c) => ({ ...c, [field]: [...legacyItems(c, kind), point] }) };
 }
 
-/**
- * Toggle the battery on this face. Its terminals go on PWR and GND, since + is PWR and − is GND.
- * Only seeded when the circuit declares both nets, a terminal on a missing net is a fault.
- */
+/** Toggle the battery on this face, or move it here keeping its terminals. Seeds PWR/GND if declared. */
 export function toggleBattery(face: number): CircuitCommand {
   return {
     apply: (c) => {
       const off = c.battery?.face === face;
+      // A move to another face carries the author's wiring with it.
+      if (c.battery && !off) return { ...c, battery: { face } };
       const others = (c.terminals ?? []).filter((t) => t.part !== BATTERY_PART);
       const declared = new Set((c.nets ?? []).map((n) => n.id));
       const seeded = declared.has(PWR_NET_ID) && declared.has(GND_NET_ID)

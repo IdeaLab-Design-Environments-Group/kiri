@@ -51,6 +51,22 @@ describe("circuit commands", () => {
     expect(off.terminals).toEqual([{ part: 0, pad: "1", net: "pwr" }]);
   });
 
+  it("keeps the battery's terminals when it moves to another face", () => {
+    // moving keeps the author's pad re-pointing, no reset to PWR and GND
+    const circuit: Circuit = {
+      leds: [],
+      battery: { face: 0 },
+      nets: [{ id: "pwr", name: "PWR" }, { id: "gnd", name: "GND" }, { id: "n1", name: "VBAT" }],
+      terminals: [
+        { part: BATTERY_PART, pad: "+", net: "n1" },
+        { part: BATTERY_PART, pad: "−", net: "gnd" },
+      ],
+    };
+    const moved = editCircuit(circuit, toggleBattery(3));
+    expect(moved.battery).toEqual({ face: 3 });
+    expect(moved.terminals).toEqual(circuit.terminals);
+  });
+
   it("seeds no battery terminals into a circuit that has not declared the rails", () => {
     // pre-netlist files have no nets, so a terminal naming a missing net is a fault
     const circuit: Circuit = { leds: [], battery: null };
