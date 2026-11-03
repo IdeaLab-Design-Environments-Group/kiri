@@ -26,7 +26,7 @@ import {
   type SheetSpec,
 } from "./fold-strain.js";
 import { CALIBRATED_DEMAND, tapeMmForDemand, traceDemand } from "./tape-demand.js";
-import { resolveNetlist, type NetlistFault } from "./netlist.js";
+import { padsOnFolds, resolveNetlist, type NetlistFault } from "./netlist.js";
 import { planNets, type RoutedNet } from "./net-routing.js";
 import { manualTraces, wireShorts } from "./manual-wire.js";
 import { type Box, type Footprint, type Pad, padAt, padSize } from "./footprint.js";
@@ -1003,8 +1003,9 @@ function routeDeclaredNets(
     ...(t.widths ? { widths: t.widths } : t.width !== undefined ? { widths: t.pts.map(() => t.width!) } : {}),
   });
   const rails = bus.map(asRail);
-  const { nets, faults, fields, pads } =
+  const { nets, faults: netFaults, fields, pads } =
     resolveNetlist(circuit, tapeW, tapeMm, new Set(rails.map((r) => r.net)), batteryPads);
+  const faults = [...netFaults, ...padsOnFolds(pads, gaps)];
   if (!nets.length) return { traces: [], nets: [], faults: [...faults, ...wireShorts(drawn, bus, tapeW)] };
   // Bus goes in as rails only, an untagged copy would block every tap. Hand wires go in tagged
   // with their net too, but stay out of resolveNetlist's rail set.

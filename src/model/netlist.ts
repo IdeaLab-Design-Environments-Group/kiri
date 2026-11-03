@@ -7,6 +7,7 @@ import {
   BATTERY_PART,
   BATTERY_PWR_PAD,
   type Circuit,
+  type GapEdge,
   type PlacedPart,
   type Terminal,
   type Vec2,
@@ -22,6 +23,7 @@ import {
 import { MIN_LAND_FRAC, weedGapFor } from "./tape-width.js";
 import { landingWidthFor, padRoomFor } from "./pad-landing.js";
 import type { PadField } from "./trace-types.js";
+import { polyCrosses } from "./trace-geometry.js";
 
 /** One resolved terminal: part, pad, position and net */
 export interface NetPoint {
@@ -54,6 +56,7 @@ export interface NetlistFault {
     | "duplicate-net"
     | "single-terminal-net"
     | "pads-too-close"
+    | "pad-on-fold"
     | "wire-short";
   /** User-facing, specific enough to act on */
   why: string;
@@ -353,12 +356,20 @@ export function resolveNetlist(
   return { nets, faults, fields, pads: padObstacles };
 }
 
-/**
- * There is no default netlist for a newly placed part, and `defaultTerminals` is gone (2026-08-28).
- *
- * It wired a two-pad part's terminals onto PWR and GND as it was dropped. Only LEDs ever reached it — the
- * editor gated it on the component being an LED — on the reasoning that an anode and a cathode have one
- * pair they can light on. The trouble was that the guess was *stored*: the sidebar showed it as the
- * author's own assignment, and an LED meant for a signal net had to be un-wired before it could be wired.
- * Placing a part and wiring it are two decisions and this made one of them silently.
- */
+/** No default nets for a newly placed part. Placing and wiring are separate decisions. */
+
+/** Parts with a pad on a fold line, one fault per part */
+export function padsOnFolds(pads: PadObstacle[], gaps: GapEdge[]): NetlistFault[] {
+  const byPart = new Map<number, string[]>();
+  for (const pad of pads) {
+    const ring = [...pad.outline, pad.outline[0]!];
+    if (!pad.outline.length || !gaps.some((g) => polyCrosses(ring, g.ends[0], g.ends[1]))) continue;
+    byPart.set(pad.part, [...(byPart.get(pad.part) ?? []), pad.pad]);
+  }
+  return [...byPart].map(([part, names]) => ({
+    kind: "pad-on-fold" as const,
+    why: `part ${part} has pad${names.length > 1 ? "s" : ""} ${names.join(", ")} across a fold, where the sheet ` +
+      `bends under the solder: turn or move the part so each pad sits flat on one tile.`,
+    part,
+  }));
+}
