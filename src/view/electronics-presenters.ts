@@ -331,6 +331,10 @@ export function statusLine(input: StatusInput): string {
   const batt = circuit.battery ? "battery set" : "no battery";
   let msg = `${n} LED${n === 1 ? "" : "s"} · ${batt}`;
   if (!circuit.battery && n > 0) msg += " · add a battery";
+  // battery pads shrink to fit a small tile, but only so far
+  if (circuit.battery && routed.batteryOverhang) {
+    msg += " · the battery's pads hang off its tile — move it to a bigger one";
+  }
   // report unreachable and unseated LEDs separately, the fixes differ
   const unseated = (routed.unseated ?? []).length;
   const un = routed.unreachable.length - unseated;

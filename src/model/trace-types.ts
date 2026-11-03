@@ -52,6 +52,8 @@ export interface Terminals {
   gnd: Vec2;
   /** Half-width of each pad after clamping to the tile */
   half: number;
+  /** Set when even the smallest pad hangs off the tile, reported since it can't be drawn right */
+  overhang?: true;
 }
 
 

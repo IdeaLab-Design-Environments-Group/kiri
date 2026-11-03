@@ -353,6 +353,37 @@ describe("model/electronics-routing", () => {
     }
   });
 
+  it("reports battery pads that hang off a tile too narrow to hold them", () => {
+    // pads shrink to fit down to a mountable floor, below it they overhang (20 of 70 faces on akde-decagon)
+    const inside = (p: { x: number; y: number }, poly: { x: number; y: number }[]): boolean => {
+      let w = false;
+      for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+        const a = poly[i]!, b = poly[j]!;
+        if ((a.y > p.y) !== (b.y > p.y) && p.x < ((b.x - a.x) * (p.y - a.y)) / (b.y - a.y) + a.x) w = !w;
+      }
+      return w;
+    };
+    const { faces, gaps } = load("akde-decagon-pyramid.fkld");
+    const tapeW = tapeWidthFor(faces);
+    let over = 0, fit = 0;
+    faces.forEach((face, i) => {
+      const term = batteryTerminals(face.centroid, patternDiag(faces), face.poly, tapeW);
+      const corners = [term.pwr, term.gnd].flatMap((c) =>
+        [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([sx, sy]) => ({ x: c.x + sx! * term.half, y: c.y + sy! * term.half })));
+      const hangs = corners.some((p) => !inside(p, face.poly));
+      expect(!!term.overhang, `face ${i}`).toBe(hangs);
+      if (hangs) over++;
+      else fit++;
+      if (hangs && over === 1) {
+        expect(planRoutes(faces, gaps, { leds: ledsOn(gaps, 2), battery: { face: i } }).batteryOverhang).toBe(true);
+      }
+      if (!hangs && fit === 1) {
+        expect(planRoutes(faces, gaps, { leds: ledsOn(gaps, 2), battery: { face: i } }).batteryOverhang).toBeFalsy();
+      }
+    });
+    expect(over, "no face overhangs: the fixture no longer shows the fault").toBeGreaterThan(0);
+  });
+
   it("does not lay a net twice over itself", { timeout: 20000 }, () => {
     // repeated tape: a net running back beside itself, akde-square laid 29% twice before it was scored
     const budget: Record<string, number> = {

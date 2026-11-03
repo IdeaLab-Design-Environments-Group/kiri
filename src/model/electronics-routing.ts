@@ -227,6 +227,8 @@ export interface RoutedCircuit {
    * Missing reads as no battery.
    */
   battery?: boolean;
+  /** Battery tile too narrow for its pads, which overhang it. See batteryTerminals. */
+  batteryOverhang?: true;
   /** LEDs whose package does not fit their hinge. Subset of unreachable, since the fix differs. */
   unseated: number[];
 }
@@ -330,6 +332,7 @@ export function planRoutes(
     return {
       traces: only.traces, pads, unreachable, unseated: [], resistors: [], switches: [], parts: [],
       nets: only.nets, netFaults: only.faults, battery: !!circuit.battery,
+      ...(term.overhang ? { batteryOverhang: true as const } : {}),
     };
   }
 
@@ -351,6 +354,7 @@ export function planRoutes(
     return {
       traces: only.traces, pads, unreachable, unseated: [], resistors: [], switches: [], parts: [],
       nets: only.nets, netFaults: only.faults, battery: !!circuit.battery,
+      ...(term.overhang ? { batteryOverhang: true as const } : {}),
     };
   }
 
@@ -932,6 +936,7 @@ export function planRoutes(
     nets: netted.nets,
     netFaults: netted.faults,
     battery: !!circuit.battery,
+    ...(term.overhang ? { batteryOverhang: true as const } : {}),
   };
 }
 
