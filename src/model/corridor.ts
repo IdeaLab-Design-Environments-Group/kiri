@@ -626,10 +626,12 @@ export function searchCorridor(
     if (origin && legOk && !legOk(origin, m)) continue;
     // first leg is checked against the other net's tape like a chord
     const cuts = origin && theirs ? (strict ? meetsAny(origin, m, theirs) : crossesAny(origin, m, theirs)) : false;
-    if (cuts && strict) continue;
+    // and against the other net's terminal
+    const sweeps = origin && forbid ? segPointDist(origin, m, forbid.at) < forbid.r : false;
+    if ((cuts || sweeps) && strict) continue;
     const k = ptKey(m);
     // price from the actual start so the first leg is not free
-    const d = cost(k, origin ? Math.sqrt(dist2(origin, m)) : 0) * (cuts ? TERMINAL_TOLL : 1);
+    const d = cost(k, origin ? Math.sqrt(dist2(origin, m)) : 0) * (cuts || sweeps ? TERMINAL_TOLL : 1);
     const w = bandAt(k);
     if (pack(w, d) < pack(worstOf.get(k) ?? Infinity, dist.get(k) ?? Infinity)) {
       dist.set(k, d);
