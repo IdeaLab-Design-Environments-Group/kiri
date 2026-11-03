@@ -275,6 +275,18 @@ describe("model/led-footprint", () => {
       expect(r.unreachable).toEqual([0, 1, 2]);
     });
 
+    it("reports an LED with more than two pads as unseated, not unreachable", () => {
+      // WS2812 and RGB LEDs have no ledSeat, report the package. Unknown parts stay unreachable
+      const { faces, gaps } = load("house.fkld");
+      const leds = ledsOn(gaps, 4);
+      leds[0] = { ...leds[0]!, component: "LED_ADDR_Worldsemi_WS2812B" };
+      leds[1] = { ...leds[1]!, component: "LED_RGB_CreeLED_CLV1A_FKB" };
+      leds[2] = { ...leds[2]!, component: "NOT_A_PART" };
+      const r = planRoutes(faces, gaps, { leds, battery: { face: 0 } });
+      expect(r.unreachable).toEqual([0, 1, 2]);
+      expect(r.unseated).toEqual([0, 1]);
+    });
+
     it("keeps pads index-aligned with circuit.leds even where some are refused", () => {
       // the modal indexes pads directly, so a refused LED keeps its slot
       const { faces, gaps } = load("house.fkld");

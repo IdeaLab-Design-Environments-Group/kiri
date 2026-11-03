@@ -140,7 +140,7 @@ export {
   tapeOffBodyAt,
   tapeOnBody,
 } from "./corridor.js";
-import { batteryTerminals, ledSeat, seatLed } from "./pad-landing.js";
+import { DEFAULT_LED, batteryTerminals, ledSeat, seatLed } from "./pad-landing.js";
 
 /** Landings, LED seats and battery terminals from pad-landing.ts */
 export {
@@ -323,8 +323,8 @@ export function planRoutes(
     }
     if (!gap || !seat || !legs) {
       unreachable.push(slot);
-      // package does not fit the tile, reported apart from unreachable
-      if (gap && seat && !legs) unseated.push(slot);
+      // hinge and part exist but the package won't fit the tile, also covers parts with no two-pad seat
+      if (gap && (seat ? !legs : !!footprintById(led.component ?? DEFAULT_LED))) unseated.push(slot);
       return;
     }
     targets.push({
