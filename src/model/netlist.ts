@@ -158,6 +158,8 @@ export function resolveNetlist(
   const seen = new Set<string>();
   /** Nets the battery is on. The bus reaches these at the battery. */
   const batteryNets = new Set<string>();
+  /** Net per accepted terminal's pin, see padPin. A pad wired twice keeps the net that was accepted. */
+  const wiredTo = new Map<string, string>();
   for (const t of circuit.terminals ?? []) {
     if (!byId.has(t.net)) {
       faults.push({ kind: "no-such-net", why: `no net "${t.net}"`, net: t.net, part: t.part, pad: t.pad });
@@ -242,6 +244,7 @@ export function resolveNetlist(
       continue;
     }
     seen.add(key);
+    wiredTo.set(`${t.part}\u0000${padPin(t.pad)}`, t.net);
     wiredParts.add(t.part);
     const here = placeOnce(t.part);
     const placedPad = here ? padOf(here, t.pad) : undefined;
@@ -314,8 +317,6 @@ export function resolveNetlist(
     }
   }
   // pads as obstacles from every part, wired or not
-  const wiredTo = new Map<string, string>();
-  for (const t of circuit.terminals ?? []) wiredTo.set(`${t.part}\u0000${padPin(t.pad)}`, t.net);
   const padObstacles: PadObstacle[] = [];
   parts.forEach((_, idx) => {
     const here = placeOnce(idx);

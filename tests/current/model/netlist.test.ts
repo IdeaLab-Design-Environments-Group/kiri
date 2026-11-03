@@ -132,6 +132,23 @@ describe("model/netlist", () => {
       expect(hit?.pad).toBe("1");
     });
 
+    it("leaves a doubly-assigned pad on the net that kept it", () => {
+      // the pad obstacle belongs to the accepted net, or the rejected net's legs run over it
+      const { pads } = resolveNetlist(circuit({
+        nets: [
+          { id: "n1", name: "PWR" },
+          { id: "n2", name: "GND" },
+        ],
+        terminals: [
+          { part: 0, pad: "1", net: "n1" },
+          { part: 1, pad: "1", net: "n1" },
+          { part: 0, pad: "1", net: "n2" },
+          { part: 1, pad: "2", net: "n2" },
+        ],
+      }), TAPE_W, TAPE_MM);
+      expect(pads.find((p) => p.part === 0 && p.pad === "1")?.net).toBe("n1");
+    });
+
     it("reports a net with one terminal, and leaves it out of the routing set", () => {
       // a net with one pad would route as a zero-length success
       const c = circuit({ terminals: [{ part: 0, pad: "1", net: "n1" }] });
