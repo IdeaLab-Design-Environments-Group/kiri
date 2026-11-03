@@ -5,9 +5,9 @@
 import type { FlatFace, GapEdge, Vec2 } from "./electronics.js";
 import { pointInFace } from "./electronics.js";
 // import from the owning modules, the router imports this file
-import { FOLD_PENALTY_FRAC, TAPE_MM, weedGapFor } from "./tape-width.js";
+import { FOLD_PENALTY_FRAC, TAPE_MM, bridgeSpanFor, weedGapFor } from "./tape-width.js";
 import { STRAIN_BAND_CAP } from "./fold-strain.js";
-import { buildCorridor, searchCorridor } from "./corridor.js";
+import { buildCorridor, crossesSeam, searchCorridor } from "./corridor.js";
 import { patternDiag, ptKey } from "./trace-geometry.js";
 import { narrowedTo } from "./pad-landing.js";
 import type { Corridor, PadField, Trace2D } from "./trace-types.js";
@@ -288,6 +288,8 @@ interface LegRules {
   faces: FlatFace[];
   /** Memoised widths by exact point, for this net. See layLeg. */
   widthMemo: Map<string, number>;
+  /** Whether a leg's tape stays on the material, see legOnBody */
+  onBody: (pts: Vec2[], widths: number[] | undefined) => boolean;
 }
 
 /**
@@ -297,10 +299,45 @@ interface LegRules {
 const DETOUR_STEPS = 6;
 const DETOUR_STEP_TAPES = 0.6;
 
+/**
+ * Whether a leg's tape (centreline and both edges) stays on material. Openings up to bridgeW are allowed.
+ * Read along the whole leg so lip-to-lip hops count as bridges. Leg ends can't be a bridge bank.
+ */
+function legOnBody(
+  faces: FlatFace[], pts: Vec2[], widths: number[] | undefined, tapeW: number, bridgeW: number,
+): boolean {
+  for (let k = 1; k < pts.length; k++) if (crossesSeam(faces, pts[k - 1]!, pts[k]!)) return false;
+  const step = tapeW / 4;
+  for (const side of [0, 1, -1]) {
+    let s = 0, runFrom = -1, first = true;
+    for (let k = 1; k < pts.length; k++) {
+      const a = pts[k - 1]!, b = pts[k]!;
+      const L = Math.hypot(b.x - a.x, b.y - a.y);
+      if (L < 1e-12) continue;
+      const n = Math.ceil(L / step), last = k === pts.length - 1;
+      for (let i = 0; i <= n; i++) {
+        if (i === n && !last) break; // the next segment starts here
+        const u = i / n, half = (side * widthAt(widths, k, u, tapeW)) / 2 / L;
+        const x = a.x + (b.x - a.x) * u - (b.y - a.y) * half, y = a.y + (b.y - a.y) * u + (b.x - a.x) * half;
+        const at = s + L * u;
+        if (pointInFace(faces, { x, y }) >= 0) runFrom = -1;
+        else if (first || (last && i === n)) return false; // air at a pad or rail: tape ending over nothing
+        else if (runFrom < 0) runFrom = at;
+        else if (at - runFrom > bridgeW) return false;
+        first = false;
+      }
+      s += L;
+    }
+  }
+  return true;
+}
+
 /** True if a path clears other nets and every foreign pad */
 function pathOk(
   pts: Vec2[], widths: number[] | undefined, r: LegRules,
-): { ok: true } | { ok: false; cuts: string | null } {
+  /** False for a leg piece ending on a corridor node, which skips the material test */
+  whole = true,
+): { ok: true } | { ok: false; cuts: string | null; edge?: true } {
   const wAt = (k: number): number => widths?.[k] ?? r.tapeW;
   for (let k = 1; k < pts.length; k++) {
     const a = pts[k - 1]!, b = pts[k]!;
@@ -313,6 +350,8 @@ function pathOk(
     // blame the pad's net if any. Unwired pins belong to nobody.
     if (over) return { ok: false, cuts: over.net };
   }
+  // a leg along a tile's outer edge can still hang half over air
+  if (whole && !r.onBody(pts, widths)) return { ok: false, cuts: null, edge: true };
   return { ok: true };
 }
 
@@ -321,7 +360,7 @@ function layLeg(
   a: Vec2, b: Vec2, mid: Vec2[],
   padWidthA: number | undefined, padWidthB: number | undefined,
   r: LegRules,
-): { ok: true; pts: Vec2[]; widths?: number[] } | { ok: false; cuts: string | null } {
+): { ok: true; pts: Vec2[]; widths?: number[] } | { ok: false; cuts: string | null; edge?: true } {
   // only metal within reach of the leg. Memoised per net since orders reuse the same points.
   const widthsOf = (pts: Vec2[], wp?: number, wq?: number): number[] | undefined => {
     let near: ReturnType<typeof nearLeg> | undefined;
@@ -376,7 +415,7 @@ function layLeg(
   // check first-hop bends on their own hop, then check one pairing whole. Checking all whole was too slow.
   const hopOk = (p: Vec2, w: Vec2, q: Vec2, wp?: number, wq?: number): boolean => {
     const pts = densifyNearFields([p, w, q], r.tapeW, r.fields);
-    return pathOk(pts, widthsOf(pts, wp, wq), r).ok;
+    return pathOk(pts, widthsOf(pts, wp, wq), r, false).ok;
   };
   const clearFirsts = firsts.filter((v) => hopOk(a, v, mid[0]!, padWidthA, undefined));
   for (const v of clearFirsts) {
@@ -389,7 +428,7 @@ function layLeg(
     const bent = build([v, ...mid, w]);
     if (pathOk(bent.pts, bent.widths, r).ok) return { ok: true, ...bent };
   }
-  return { ok: false, cuts: first.cuts };
+  return { ok: false, cuts: first.cuts, ...(first.edge ? { edge: true as const } : {}) };
 }
 
 function routeOne(
@@ -411,6 +450,8 @@ function routeOne(
   padGap: number,
   /** Width memo for this net, valid across orders */
   widthMemo: Map<string, number>,
+  /** Material test for every leg, see legOnBody */
+  onBody: (pts: Vec2[], widths: number[] | undefined) => boolean,
 ): {
   traces: Trace2D[];
   stranded: number[];
@@ -423,6 +464,8 @@ function routeOne(
   tapped: "none" | "laid" | "failed";
   /** True if a stranded terminal was blocked by copper or a pad with no net to blame */
   walled: boolean;
+  /** True if a stranded terminal was refused for leaving the material */
+  edged: boolean;
   /** How many stranded terminals are off the material */
   off: number;
 } {
@@ -431,7 +474,7 @@ function routeOne(
   const used = new Set<string>();
   const lines: Trace2D[] = [];
   const blame: string[] = [];
-  let walled = false;
+  let walled = false, edged = false;
   const accuse = (who: string | null): void => {
     if (who && who !== net.id && !blame.includes(who)) blame.push(who);
   };
@@ -442,7 +485,7 @@ function routeOne(
   const mine = theirs.filter((l) => l.rail === net.id).map((l) => l.pts);
   const others = theirs.filter((l) => l.rail !== net.id);
   const rules: LegRules = {
-    others, clearance, tapeW, fields, pads: foreignPads(pads, net.id, own), padGap, faces, widthMemo,
+    others, clearance, tapeW, fields, pads: foreignPads(pads, net.id, own), padGap, faces, widthMemo, onBody,
   };
 
   // pads off the material are stranded once
@@ -476,7 +519,8 @@ function routeOne(
     if (!leg.ok) {
       if (!stranded.includes(j)) stranded.push(j);
       accuse(leg.cuts);
-      if (leg.cuts === null) walled = true;
+      if (leg.edge) edged = true;
+      else if (leg.cuts === null) walled = true;
       continue;
     }
     reached.add(j);
@@ -513,7 +557,8 @@ function routeOne(
     tapped = "laid";
     break;
   }
-  return { traces, stranded, used, lines, blame, tapped, walled, off: faceOf.filter((f) => f < 0).length };
+  const off = faceOf.filter((f) => f < 0).length;
+  return { traces, stranded, used, lines, blame, tapped, walled, edged, off };
 }
 
 /**
@@ -552,6 +597,15 @@ export function planNets(
   const clearance = weedFloorFor(tapeW, tapeMm, sheet);
   const padGap = padClearanceFor(tapeW, tapeMm);
   const memo = nets.map(() => new Map<string, number>());
+  // Remembered, since every order lays most legs again.
+  const bridgeW = bridgeSpanFor(tapeW, tapeMm);
+  const bodyMemo = new Map<string, boolean>();
+  const onBody = (pts: Vec2[], widths: number[] | undefined): boolean => {
+    const key = JSON.stringify([pts, widths]);
+    let v = bodyMemo.get(key);
+    if (v === undefined) bodyMemo.set(key, (v = legOnBody(faces, pts, widths, tapeW, bridgeW)));
+    return v;
+  };
 
   const span = (n: ResolvedNet): number => {
     const xs = n.points.map((p) => p.at.x), ys = n.points.map((p) => p.at.y);
@@ -588,7 +642,8 @@ export function planNets(
     let stranded = 0, copper = 0;
     for (const idx of order) {
       const n = nets[idx]!;
-      const r = routeOne(n, faces, c, blocked, laid, clearance, owner, tapeW, fields, pads, padGap, memo[idx]!);
+      const r = routeOne(
+        n, faces, c, blocked, laid, clearance, owner, tapeW, fields, pads, padGap, memo[idx]!, onBody);
       for (const k of r.used) {
         blocked.add(k);
         if (!owner.has(k)) owner.set(k, n.id);
@@ -609,6 +664,7 @@ export function planNets(
         .filter((x): x is string => !!x);
       // mention unowned copper or pads too
       if (r.walled) inTheWay.push("other copper or a pad");
+      if (r.edged) inTheWay.push("the edge of the material");
       const tapWhy =
         r.tapped === "failed"
           ? `"${n.name}" could not be joined to the ${n.name} rail or wire without crossing other copper. ` +
