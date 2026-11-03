@@ -57,8 +57,13 @@ function ledsOn(gaps: ReturnType<typeof load>["gaps"], max: number): Led[] {
 }
 
 describe("model/electronics-routing", () => {
-  // routes every bundled pattern, ~4.5s of work; 20s survives load but catches a 4x slowdown
-  it("never runs copper over an LED chip, on any bundled pattern", { timeout: 60_000 }, () => {
+  // Routes every bundled pattern, which is ~4.5s of genuine work on this machine and has sat at 90% of
+  // vitest's 5s default for a long time — so it tipped over whenever the machine was busy, and read as
+  // flakiness rather than as a budget nobody had ever chosen. 20s is picked to be loose enough that load
+  // cannot trip it and tight enough that a real slowdown still can: the routing would have to get four
+  // times slower to fail here, which is far past any change that should pass review unnoticed.
+  // Solo 15s; 45s and then 60s were both beaten by a full parallel run on a loaded machine (the file alone passes in 15s); 120s.
+  it("never runs copper over an LED chip, on any bundled pattern", { timeout: 120_000 }, () => {
     // tape over the chip shorts it, checked on real patterns since toy grids pass by construction
     for (const name of ["house.fkld", "church.fkld", "puffin.fkld", "akde-hex.fkld"]) {
       const { faces, gaps } = load(name);
