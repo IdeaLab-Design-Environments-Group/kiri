@@ -1212,7 +1212,9 @@ function pickTab(
       a.index - b.index,
   );
 
-  let fallback: { index: number; side: Side; path: Vec2[]; over?: boolean } | null = null;
+  let fallback: { index: number; side: Side; path: Vec2[]; over: boolean } | null = null;
+  /** Shortest candidate over a part, used only if every candidate is. */
+  let overFallback: { index: number; side: Side; path: Vec2[]; over: boolean } | null = null;
   /** Clear of copper and parts but on a placed tab. Better than going over a part. */
   let crowded: { index: number; side: Side; path: Vec2[] } | null = null;
   for (const c of candidates) {
@@ -1223,7 +1225,6 @@ function pickTab(
       : { x: a.x + across.x * c.step * tapeW, y: a.y + across.y * c.step * tapeW };
     const end = onWindow(bend ?? a, c.side, win);
     const path = bend ? [a, bend, end] : [a, end];
-    if (!fallback) fallback = { index: c.index, side: c.side, path, over: false };
     // the whole tab path must stay off pads and terminals
     const overComponent = avoid.some((q) => {
       for (let k = 1; k < path.length; k++) {
@@ -1233,9 +1234,10 @@ function pickTab(
     });
     if (overComponent) {
       // keep the shortest as a fallback, a tab over a part beats a loose trace
-      if (!fallback) fallback = { index: c.index, side: c.side, path, over: true };
+      if (!overFallback) overFallback = { index: c.index, side: c.side, path, over: true };
       continue;
     }
+    if (!fallback) fallback = { index: c.index, side: c.side, path, over: false };
     const blocked = others.some((o) => {
       for (let k = 1; k < path.length; k++) {
         if (segNearRing(path[k - 1]!, path[k]!, o, tapeW)) return true;
@@ -1268,10 +1270,11 @@ function pickTab(
       clear: true, onComponent: forcedOntoComponent, overComponent: false,
     };
   }
+  fallback ??= overFallback;
   return fallback
     ? {
         index: fallback.index, side: fallback.side, path: fallback.path,
-        clear: false, onComponent: forcedOntoComponent, overComponent: !!fallback.over,
+        clear: false, onComponent: forcedOntoComponent, overComponent: fallback.over,
       }
     : null;
 }
