@@ -287,7 +287,7 @@ interface LegRules {
   padGap: number;
   faces: FlatFace[];
   /** Memoised widths by exact point, for this net. See layLeg. */
-  widthMemo: Map<string, number>;
+  widthMemo: Map<number, Map<number, number>>;
   /** Whether a leg's tape stays on the material, see legOnBody */
   onBody: (pts: Vec2[], widths: number[] | undefined) => boolean;
 }
@@ -367,12 +367,14 @@ function layLeg(
   const widthsOf = (pts: Vec2[], wp?: number, wq?: number): number[] | undefined => {
     let near: ReturnType<typeof nearLeg> | undefined;
     const at = (p: Vec2): number => {
-      const key = `${p.x},${p.y}`;
-      let w = r.widthMemo.get(key);
+      // nested x then y maps, cheaper than string keys
+      let row = r.widthMemo.get(p.x);
+      if (!row) r.widthMemo.set(p.x, (row = new Map()));
+      let w = row.get(p.y);
       if (w === undefined) {
         near ??= nearLeg(pts, r.fields, r.pads, r.padGap + r.tapeW / 2);
         w = Math.min(narrowedTo(r.tapeW, p, near.fields), padCapAt(p, near.pads, r.padGap, r.tapeW));
-        r.widthMemo.set(key, w);
+        row.set(p.y, w);
       }
       return w;
     };
@@ -451,7 +453,7 @@ function routeOne(
   /** Min gap from a run's edge to a foreign pad, see PAD_CLEARANCE_MM */
   padGap: number,
   /** Width memo for this net, valid across orders */
-  widthMemo: Map<string, number>,
+  widthMemo: Map<number, Map<number, number>>,
   /** Material test for every leg, see legOnBody */
   onBody: (pts: Vec2[], widths: number[] | undefined) => boolean,
 ): {
@@ -597,7 +599,7 @@ export function planNets(
     faces, gaps, patternDiag(faces) * FOLD_PENALTY_FRAC, tapeW, sheet, tapeMm, bandCap, graded);
   const clearance = weedFloorFor(tapeW, tapeMm, sheet);
   const padGap = padClearanceFor(tapeW, tapeMm);
-  const memo = nets.map(() => new Map<string, number>());
+  const memo = nets.map(() => new Map<number, Map<number, number>>());
   const foreign = nets.map((n) => foreignPads(pads, n.id, n.points));
   // Remembered, since every order lays most legs again.
   const bridgeW = bridgeSpanFor(tapeW, tapeMm);
