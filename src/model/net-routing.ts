@@ -446,8 +446,8 @@ function routeOne(
   tapeW: number,
   /** Metal near these legs, so a run stays narrow while over a part */
   fields: PadField[],
-  /** All pads, so a leg doesn't cross one or run wider than the room beside it */
-  pads: PadObstacle[],
+  /** Pads not on this net, found once per net, so legs neither cross one nor run wider than the room. */
+  foreign: ForeignPad[],
   /** Min gap from a run's edge to a foreign pad, see PAD_CLEARANCE_MM */
   padGap: number,
   /** Width memo for this net, valid across orders */
@@ -481,13 +481,12 @@ function routeOne(
     if (who && who !== net.id && !blame.includes(who)) blame.push(who);
   };
   const faceOf = net.points.map((p) => faceOfPoint(faces, p.at));
-  const own = net.points;
 
   // own rail is not an obstacle since the tap ends on it. Other rails still are.
   const mine = theirs.filter((l) => l.rail === net.id).map((l) => l.pts);
   const others = theirs.filter((l) => l.rail !== net.id);
   const rules: LegRules = {
-    others, clearance, tapeW, fields, pads: foreignPads(pads, net.id, own), padGap, faces, widthMemo, onBody,
+    others, clearance, tapeW, fields, pads: foreign, padGap, faces, widthMemo, onBody,
   };
 
   // pads off the material are stranded once
@@ -599,6 +598,7 @@ export function planNets(
   const clearance = weedFloorFor(tapeW, tapeMm, sheet);
   const padGap = padClearanceFor(tapeW, tapeMm);
   const memo = nets.map(() => new Map<string, number>());
+  const foreign = nets.map((n) => foreignPads(pads, n.id, n.points));
   // Remembered, since every order lays most legs again.
   const bridgeW = bridgeSpanFor(tapeW, tapeMm);
   const bodyMemo = new Map<string, boolean>();
@@ -645,7 +645,7 @@ export function planNets(
     for (const idx of order) {
       const n = nets[idx]!;
       const r = routeOne(
-        n, faces, c, blocked, laid, clearance, owner, tapeW, fields, pads, padGap, memo[idx]!, onBody);
+        n, faces, c, blocked, laid, clearance, owner, tapeW, fields, foreign[idx]!, padGap, memo[idx]!, onBody);
       for (const k of r.used) {
         blocked.add(k);
         if (!owner.has(k)) owner.set(k, n.id);
