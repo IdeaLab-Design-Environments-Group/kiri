@@ -152,10 +152,11 @@ function inPoly(p: Vec2, poly: Vec2[]): boolean {
   return inside;
 }
 
-/** True if the pad is on this net or duplicates one of its pads (XIAO ESP32C3 has 14 such pairs) */
-function padIsMine(pad: PadObstacle, mine: string, own: Vec2[]): boolean {
+/** True if the pad is on this net or a same-part duplicate of one of its pads (XIAO ESP32C3) */
+function padIsMine(pad: PadObstacle, mine: string, own: NetPoint[]): boolean {
   if (pad.net === mine) return true;
-  return own.some((q) => segToPoly(q, q, pad.outline) < 1e-9);
+  // same part only, another part's overlapping pad is a different net
+  return own.some((q) => q.part === pad.part && segToPoly(q.at, q.at, pad.outline) < 1e-9);
 }
 
 /**
@@ -164,7 +165,7 @@ function padIsMine(pad: PadObstacle, mine: string, own: Vec2[]): boolean {
  */
 function padHitBy(
   a: Vec2, b: Vec2, pads: PadObstacle[], mine: string, gap: number, wa: number, wb: number,
-  own: Vec2[] = [],
+  own: NetPoint[] = [],
 ): PadObstacle | null {
   for (const pad of pads) {
     if (padIsMine(pad, mine, own)) continue;
@@ -178,7 +179,7 @@ function padHitBy(
  * Lets legs narrow to squeeze between pins. Below the floor the gate refuses.
  */
 function padCapAt(
-  p: Vec2, pads: PadObstacle[], mine: string, gap: number, tapeW: number, own: Vec2[],
+  p: Vec2, pads: PadObstacle[], mine: string, gap: number, tapeW: number, own: NetPoint[],
 ): number {
   let room = Infinity;
   for (const pad of pads) {
@@ -387,8 +388,8 @@ interface LegRules {
   pads: PadObstacle[];
   padGap: number;
   netId: string;
-  /** This net's pad centres, see padIsMine */
-  own: Vec2[];
+  /** This net's terminals, see padIsMine */
+  own: NetPoint[];
   faces: FlatFace[];
 }
 
@@ -516,7 +517,7 @@ function routeOne(
     if (who && who !== net.id && !blame.includes(who)) blame.push(who);
   };
   const faceOf = net.points.map((p) => faceOfPoint(faces, p.at));
-  const own = net.points.map((p) => p.at);
+  const own = net.points;
 
   // own rail is not an obstacle since the tap ends on it. Other rails still are.
   const mine = theirs.filter((l) => l.rail === net.id).map((l) => l.pts);

@@ -295,6 +295,26 @@ describe("model/net-routing", () => {
     }
   });
 
+  it("refuses to land on a pad that another part on another net has stacked on top of it", () => {
+    // coincident pads on different nets are a short, the allowance is only for twin pads of one part
+    const fold = JSON.parse(readFileSync(`${EXAMPLES}house.fkld`, "utf8"));
+    const faces = flatFaces(fold);
+    const gaps = gapGraph(fold, faces).gaps;
+    const tapeW = tapeWidthFor(faces);
+    const on = (f: number) => ({ component: "C_1206", x: faces[f]!.centroid.x, y: faces[f]!.centroid.y, free: true, rot: 0 });
+    const r = planRoutes(faces, gaps, {
+      leds: [], battery: null,
+      parts: [on(6), on(6), on(7), on(4)],
+      nets: [{ id: "n1", name: "N1" }, { id: "n2", name: "N2" }],
+      terminals: [
+        { part: 0, pad: "1", net: "n1" }, { part: 2, pad: "1", net: "n1" },
+        { part: 1, pad: "1", net: "n2" }, { part: 3, pad: "1", net: "n2" },
+      ],
+    });
+    for (const n of r.nets) expect(n.stranded, n.name).not.toEqual([]);
+    expect(nearestBetweenNets(r.nets.flatMap((n) => n.traces))).toBeGreaterThanOrEqual(tapeW);
+  });
+
   it("reports a terminal stranded when the only terminal it was joined through is stranded", () => {
     // p1 and p2 inside a copper ring: p2 joined only to p1 is still cut off and must be reported
     const { faces, gaps, tapeW } = load("house.fkld");
