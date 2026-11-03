@@ -18,8 +18,10 @@ import { type AcrossPart, acrossPart, inlineNamedTerminals, padAxis, padRunBox, 
 import { R_1206, SW_SPDT } from "./footprints.generated.js";
 import { footprintById } from "./library.js";
 import { designators, partSvg } from "./part-render.js";
-import { type Side, type Win, SIDES, alongSide, densify, onWindow, pickTab, sideSpans } from "./carrier-tabs.js";
-export type { Win } from "./carrier-tabs.js";
+import {
+  type Side, type Win, SIDES, alongSide, densify, onWindow, openAtMany, pickTab, sideSpans,
+} from "./carrier-tabs.js";
+export { type Win, openAround, openAtMany } from "./carrier-tabs.js";
 
 const MARGIN = 8; // mm, must match the FKLD SVG export
 
@@ -446,118 +448,6 @@ function pointInRing(p: Vec2, ring: Vec2[]): boolean {
     } else if (b.y <= p.y && side < 0) wind--;
   }
   return wind !== 0;
-}
-
-/** Open a ring by `width` at several points, one arc per gap. Overlapping openings merge. */
-export function openAtMany(
-  ring: Vec2[],
-  indices: number[],
-  width: number,
-): { arcs: Vec2[][]; openings: { from: Vec2; to: Vec2 }[] } {
-  const n = ring.length;
-  if (n < 3 || !indices.length) return { arcs: [ring.slice()], openings: [] };
-  const seg: number[] = [];
-  let total = 0;
-  for (let i = 0; i < n; i++) {
-    const a = ring[i]!, b = ring[(i + 1) % n]!;
-    const l = Math.hypot(b.x - a.x, b.y - a.y);
-    seg.push(l);
-    total += l;
-  }
-  if (!(total > 0)) return { arcs: [ring.slice()], openings: [] };
-  const at = (i: number): number => {
-    let acc = 0;
-    for (let k = 0; k < i; k++) acc += seg[k]!;
-    return acc;
-  };
-  const wrap = (v: number): number => ((v % total) + total) % total;
-  const pointAt = (v: number): Vec2 => {
-    let t = wrap(v);
-    for (let i = 0; i < n; i++) {
-      if (t <= seg[i]! || i === n - 1) {
-        const a = ring[i]!, b = ring[(i + 1) % n]!;
-        const f = seg[i]! > 0 ? Math.min(t / seg[i]!, 1) : 0;
-        return { x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f };
-      }
-      t -= seg[i]!;
-    }
-    return ring[0]!;
-  };
-  // cap openings at half the ring, independent of tab count so dropping a tab moves nothing
-  const half = Math.min(width / 2, total / 8);
-  // in caller's order so each tab lands its sides on its own opening points
-  const openings = indices.map((i) => ({
-    from: pointAt(at(i) - half),
-    to: pointAt(at(i) + half),
-  }));
-  const cuts = indices
-    .map((i) => ({ from: wrap(at(i) - half), to: wrap(at(i) + half) }))
-    .sort((a, b) => a.from - b.from);
-
-  const arcs: Vec2[][] = [];
-  for (let k = 0; k < cuts.length; k++) {
-    const start = cuts[k]!.to;
-    const end = cuts[(k + 1) % cuts.length]!.from;
-    const span = wrap(end - start);
-    if (span < 1e-9) continue; // the two openings meet: no copper edge between them to cut
-    // walk along the arc from its start, ring-index order doubles back
-    const between = [];
-    for (let i = 0; i < n; i++) {
-      const d = wrap(at(i) - start);
-      if (d > 1e-9 && d < span) between.push({ d, p: ring[i]! });
-    }
-    between.sort((x, y) => x.d - y.d);
-    const arc: Vec2[] = [pointAt(start), ...between.map((b) => b.p), pointAt(end)];
-    if (arc.length >= 2) arcs.push(arc);
-  }
-  return { arcs, openings };
-}
-
-export function openAround(ring: Vec2[], index: number, width: number): Vec2[] {
-  const n = ring.length;
-  if (n < 3) return ring.slice();
-  // Arc length to each vertex, once round.
-  const seg: number[] = [];
-  let total = 0;
-  for (let i = 0; i < n; i++) {
-    const a = ring[i]!, b = ring[(i + 1) % n]!;
-    const l = Math.hypot(b.x - a.x, b.y - a.y);
-    seg.push(l);
-    total += l;
-  }
-  if (!(total > 0)) return ring.slice();
-  // half the tab each side, capped so a wide tab can't eat the ring
-  const half = Math.min(width / 2, total / 4);
-  const at = (i: number): number => {
-    let s = 0;
-    for (let k = 0; k < i; k++) s += seg[k]!;
-    return s;
-  };
-  const wrap = (s: number): number => ((s % total) + total) % total;
-  const pointAt = (s: number): Vec2 => {
-    let t = wrap(s);
-    for (let i = 0; i < n; i++) {
-      if (t <= seg[i]! || i === n - 1) {
-        const a = ring[i]!, b = ring[(i + 1) % n]!;
-        const f = seg[i]! > 0 ? Math.min(t / seg[i]!, 1) : 0;
-        return { x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f };
-      }
-      t -= seg[i]!;
-    }
-    return ring[0]!;
-  };
-
-  const s0 = wrap(at(index) + half);  // the far side of the tab: where the cut resumes
-  const s1 = wrap(at(index) - half);  // the near side: where it stops
-  const out: Vec2[] = [pointAt(s0)];
-  // Every vertex strictly between s0 and s1, walking forward and wrapping once.
-  for (let k = 1; k <= n; k++) {
-    const i = (index + k) % n;
-    const si = wrap(at(i) - s0);
-    if (si > 0 && si < wrap(s1 - s0)) out.push(ring[i]!);
-  }
-  out.push(pointAt(s1));
-  return out;
 }
 
 function ringPath(ring: Vec2[]): string {
