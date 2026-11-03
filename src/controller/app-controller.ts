@@ -67,6 +67,8 @@ export class AppController {
       this.electronics.setPrintSize(mm);
       // Re-render so the copper on the 3D model is re-planned at the new size too.
       this.render(this.store.getState());
+      // The open Export modal's SVG previews are cut at this size too (debounced inside).
+      this.exporter.refreshPreviews();
     });
     // STL export of printed tiles: height from the menu, gap from simTileGap, DEFAULT_PRINT_SIZE gives mm
     this.exporter.setStlProvider((heightUnits, maxSubdiv, printSizeMm) => {
