@@ -104,6 +104,8 @@ export function deleteNet(id: string): CircuitCommand {
       ...c,
       nets: (c.nets ?? []).filter((n) => n.id !== id),
       terminals: (c.terminals ?? []).filter((t) => t.net !== id),
+      // clear it, net ids get reused and a stale wire would join the next new net
+      ...(c.wires ? { wires: c.wires.map((w) => (w.net === id ? withoutNet(w) : w)) } : {}),
     }),
   };
 }
@@ -278,4 +280,9 @@ function cloneWire(w: ManualWire): ManualWire {
   if (w.net !== undefined) out.net = w.net;
   if (w.width !== undefined) out.width = w.width;
   return out;
+}
+
+function withoutNet(w: ManualWire): ManualWire {
+  const { net: _drop, ...rest } = w;
+  return rest;
 }
