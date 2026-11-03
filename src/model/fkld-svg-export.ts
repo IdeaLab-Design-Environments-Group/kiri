@@ -67,8 +67,14 @@ export function buildFkldSvgExport(
     y: (maxY - pts[i]!.y) * k + MARGIN,
   });
 
-  // Cut layer: B silhouette and C cuts, kept separate so cuts stroke on top of the silhouette fill.
-  // Score layer: M, V. F dropped.
+  // Cut: B silhouette and C cuts, separate so cuts stroke over the fill. Score: M, V. F dropped.
+  // U on a rim counts as rim, between two faces it is an unknown fold and left out.
+  const facesOn = new Map<string, number>();
+  for (const f of (fold.faces_vertices as number[][] | undefined) ?? [])
+    for (let j = 0; j < f.length; j++) {
+      const p = f[j]!, q = f[(j + 1) % f.length]!, key = p < q ? `${p},${q}` : `${q},${p}`;
+      facesOn.set(key, (facesOn.get(key) ?? 0) + 1);
+    }
   const boundaryEdges: [number, number][] = [];
   const cutEdges: [number, number][] = [];
   const scoreSegs: string[] = [];
@@ -77,7 +83,8 @@ export function buildFkldSvgExport(
     if (!e) continue;
     const a = e[0], b = e[1];
     if (a == null || b == null || a >= pts.length || b >= pts.length) continue;
-    const role = assign[i] ?? "B";
+    let role = (assign[i] ?? "B").toUpperCase();
+    if (role === "U" && (facesOn.get(a < b ? `${a},${b}` : `${b},${a}`) ?? 0) <= 1) role = "B";
     if (role === "B") {
       boundaryEdges.push([a, b]);
     } else if (role === "C") {
