@@ -25,7 +25,7 @@ const edgeKey = (a: number, b: number): string => (a < b ? `${a},${b}` : `${b},$
 
 /**
  * ASCII STL of the printed tiles. maxSubdiv is unused, inset defaults to TILE_INSET_FRAC.
- * printSize (mm) scales the longest side to it and recentres, like gen-house-door.ts. Null if no faces.
+ * printSize scales up by printScale, never down, as the SVGs do, and recentres. Null if no faces.
  */
 export function buildStlExport(
   fold: FoldFile,
@@ -52,7 +52,8 @@ export function buildStlExport(
     let xl = Infinity, xh = -Infinity, yl = Infinity, yh = -Infinity;
     for (const c of coordsXYZ) { xl = Math.min(xl, c[0]); xh = Math.max(xh, c[0]); yl = Math.min(yl, c[1]); yh = Math.max(yh, c[1]); }
     const span = Math.max(xh - xl, yh - yl) || 1;
-    const s = printSize / span, cx = (xl + xh) / 2, cy = (yl + yh) / 2;
+    // printScale's rule, restated since it imports this module: up, never down
+    const s = span < printSize ? printSize / span : 1, cx = (xl + xh) / 2, cy = (yl + yh) / 2;
     coordsXYZ = coordsXYZ.map((c): V3 => [(c[0] - cx) * s, (c[1] - cy) * s, c[2] * s]);
   }
 
