@@ -20,6 +20,7 @@ import {
   type RoutedCircuit,
   type Trace2D,
 } from "./electronics-routing.js";
+import { DEFAULT_SHEET, closureFraction, foldStrain } from "./fold-strain.js";
 import { toFlat, type WireContext } from "./manual-wire.js";
 import { padPin, resolveNetlist } from "./netlist.js";
 import { segNearSeg } from "./trace-geometry.js";
@@ -63,9 +64,6 @@ export const ALL_WIRE_FAULT_KINDS: readonly WireFaultKind[] = [
 export function isBuildable(faults: WireFault[]): boolean {
   return !faults.some((f) => ERRORS.has(f.kind));
 }
-
-/** Valleys past this many degrees close on themselves and can short, as in buildCorridor */
-const STEEP_VALLEY_DEG = 170;
 
 /** Below this angle between two strips leaving a point, the wedge of substrate between them tears. */
 const MIN_JOIN_ANGLE = Math.PI / 6;
@@ -246,14 +244,14 @@ function proximity(
   }
 }
 
-/** Crossed hinges that cut fold life or need bridging, mountains fatigue (Nakaya et al. SCF '25) */
+/** Hinges this wire crosses that cut fold life or need bridging, by the same strain reading as badHinge */
 function foldFatigue(t: Trace2D, ctx: WireContext, out: WireFault[]): void {
   const seen = new Set<number>();
   for (let i = 1; i < t.pts.length; i++) {
     const a = t.pts[i - 1]!, b = t.pts[i]!;
     for (const g of ctx.gaps) {
       if (!segsCross(a, b, g.ends[0], g.ends[1])) continue;
-      if (!badHinge(g)) continue;
+      if (!badHinge(g, ctx)) continue;
       if (seen.has(g.mid)) continue;
       seen.add(g.mid);
       out.push({
@@ -261,19 +259,23 @@ function foldFatigue(t: Trace2D, ctx: WireContext, out: WireFault[]): void {
         at: g.point,
         why: g.assignment === "C"
           ? "the wire spans a cut — there is no material under the tape here"
-          : "the wire crosses a hard fold — copper here cracks after about a hundred folding cycles",
+          : "the wire crosses a fold steep enough to crack copper within about a hundred folding cycles",
       });
     }
   }
 }
 
 /**
- * Fatigue risk test shared with buildCorridor. Only the "M" term fires on shipped patterns.
- * The C and steep-valley terms stay for hinges that could exist.
+ * Fatigue risk by the router's strain model: past routingThresholdStrain or folded shut.
+ * Cuts always count. Without fold angle or hinge width, falls back to M.
  */
-function badHinge(g: GapEdge): boolean {
-  const steepValley = g.dihedral != null && Math.abs(g.dihedral) > STEEP_VALLEY_DEG;
-  return g.assignment === "M" || g.assignment === "C" || (g.assignment === "V" && steepValley);
+function badHinge(g: GapEdge, ctx: WireContext): boolean {
+  if (g.assignment === "C") return true;
+  const tapeMm = ctx.tapeMm ?? TAPE_MM;
+  const hingeMm = Math.hypot(g.legB.x - g.legA.x, g.legB.y - g.legA.y) * (ctx.tapeW > 0 ? tapeMm / ctx.tapeW : 0);
+  if (g.dihedral == null || !(hingeMm > 0)) return g.assignment === "M";
+  const sheet = ctx.sheet ?? DEFAULT_SHEET;
+  return foldStrain(hingeMm, g.dihedral, sheet) >= sheet.routingThresholdStrain || closureFraction(g.dihedral) >= 1;
 }
 
 /** Bends sharp enough to tear when weeding: the wire's own angles plus countAcuteJoins' delta, by point */

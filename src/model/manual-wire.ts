@@ -8,6 +8,7 @@ import {
 } from "./electronics.js";
 // import from defining modules: the router resolves these wires, so importing it would be a cycle
 import { TAPE_MM } from "./tape-width.js";
+import type { SheetSpec } from "./fold-strain.js";
 import { batteryTerminals, ledSeat, seatLed } from "./pad-landing.js";
 import { patternDiag, segNearSeg } from "./trace-geometry.js";
 import type { Trace2D } from "./trace-types.js";
@@ -51,6 +52,8 @@ export interface WireContext {
   tapeW: number;
   /** Tape width in mm, tapeMmFor(faces, sheetMm). Defaults to TAPE_MM. Pass with tapeW or scale is wrong. */
   tapeMm?: number;
+  /** Sheet the router planned for, so crease strain matches. Defaults to DEFAULT_SHEET. */
+  sheet?: SheetSpec;
 }
 
 /** Footprint mm to pattern units, same conversion as the router and netlist */

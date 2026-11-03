@@ -1131,7 +1131,8 @@ export class ElectronicsModal {
 
   /** Faces, gaps and tape width that wire ends resolve against, same as the router */
   private wireContext(): WireContext {
-    return { faces: this.faces, gaps: this.gaps, circuit: this.circuit, tapeW: this.tapeW() };
+    const { faces, gaps, circuit, sheetSpec: sheet } = this;
+    return { faces, gaps, circuit, tapeW: this.tapeW(), tapeMm: this.tapeMm(), sheet };
   }
 
   /**
