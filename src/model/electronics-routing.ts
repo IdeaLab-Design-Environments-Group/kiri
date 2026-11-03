@@ -638,12 +638,18 @@ export function planRoutes(
             const n = leftOf(d);
             const side = sideOf(a, d, c) > 0 ? -1 : 1;
             const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
-            const w = add(mid, scale(n, side * clearW * 1.6));
-            const better =
-              segNearSeg(a, w, hit.pwr, hit.gnd) >= clearW &&
-              segNearSeg(w, b, hit.pwr, hit.gnd) >= clearW &&
-              onBody(a, w) && onBody(w, b);
-            if (better) out.push(w);
+            // Try a sidestep at the span midpoint, then one abreast of the chip.
+            // A chord running along the hinge can cross the chip far from the midpoint.
+            const along = (c.x - a.x) * d.x + (c.y - a.y) * d.y;
+            const foot = add(a, scale(d, Math.max(0, Math.min(len(sub(b, a)), along))));
+            const abreast = add(foot, scale(n, side * (len(sub(hit.pwr, hit.gnd)) / 2 + clearW * 1.6)));
+            const w = [add(mid, scale(n, side * clearW * 1.6)), abreast].find(
+              (q) =>
+                segNearSeg(a, q, hit.pwr, hit.gnd) >= clearW &&
+                segNearSeg(q, b, hit.pwr, hit.gnd) >= clearW &&
+                onBody(a, q) && onBody(q, b),
+            );
+            if (w) out.push(w);
           }
           out.push(b);
         }

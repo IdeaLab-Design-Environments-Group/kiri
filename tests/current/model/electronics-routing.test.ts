@@ -64,6 +64,13 @@ describe("model/electronics-routing", () => {
     }
   });
 
+  it("steps a chord running along a hinge off that hinge's chip", { timeout: 60_000 }, () => {
+    // guitar-headstock 24 LEDs: a GND chord ran along LED 3's hinge over the chip, midpoint sidestep missed it
+    const { faces, gaps } = load("guitar-headstock.fkld");
+    const r = planRoutes(faces, gaps, { leds: ledsOn(gaps, 24), battery: { face: 0 } });
+    expect(countOverLed(r.traces, r.pads)).toBe(0);
+  });
+
   it("emits a handful of strips, not two per LED", { timeout: 30000 }, () => {
     // bus topology: a few long runs per net at any LED count, one run per tree branch, nothing taped twice
     const { faces, gaps } = load("puffin.fkld");
