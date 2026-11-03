@@ -2,7 +2,7 @@
 import type { FoldFile } from "./fold-file.js";
 import { DEFAULT_PRINT_SIZE } from "./stl-export.js";
 
-/** Pattern units per mm of cut. 1 for patterns already at physical size, never shrunk to fit. */
+/** Mm of cut per pattern unit. 1 for patterns already at physical size, never shrunk to fit. */
 export function printScale(fold: FoldFile, sheetMm: number = DEFAULT_PRINT_SIZE): number {
   const coords = (fold.vertices_coords ?? []) as unknown[][];
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
