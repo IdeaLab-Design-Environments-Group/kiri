@@ -4,7 +4,7 @@
  * Built here rather than in the editor, which is over its line budget. Pure DOM in, callbacks out: nothing
  * in this file reaches the circuit; the editor decides what putting a pad on a net means.
  */
-import type { PadPanel } from "./electronics-presenters.js";
+import type { NetRow, PadPanel } from "./electronics-presenters.js";
 
 export interface PadRowHandlers {
   /** Put the pad on the net of this name (declaring it if new). `""` takes the pad off its net. */
@@ -78,4 +78,46 @@ export function fillPadRows(into: HTMLElement, panel: PadPanel, listId: string, 
     row.appendChild(off);
     into.appendChild(row);
   }
+}
+
+/** A net's pads as child rows, labelled by designator and pad like `R1 · 2` */
+export function netChildren(
+  on: NetRow[], colour: string, unassign: (part: number, pad: string) => void,
+): HTMLElement {
+  const kids = document.createElement("div");
+  kids.className = "el-net-kids";
+  kids.setAttribute("role", "group");
+  for (const t of on) {
+    const kid = document.createElement("div");
+    kid.className = t.derived ? "el-net-kid is-derived" : "el-net-kid";
+    kid.setAttribute("role", "treeitem");
+    const dot = document.createElement("i");
+    dot.className = "el-net-kid-dot";
+    dot.setAttribute("style", `background:${colour}`);
+    const label = document.createElement("span");
+    label.className = "el-net-kid-name";
+    label.textContent = t.label;
+    kid.appendChild(dot);
+    kid.appendChild(label);
+    if (t.derived) {
+      // router-wired row, no control since a removal would just come back on replan
+      label.title = `${t.label} — wired by the router, not by hand`;
+      const note = document.createElement("span");
+      note.className = "el-net-kid-note";
+      note.textContent = "router";
+      kid.appendChild(note);
+    } else {
+      label.title = `Pad ${t.pad} of ${t.label.split(" · ")[0]}`;
+      const off = document.createElement("button");
+      off.type = "button";
+      off.className = "el-net-kid-off";
+      off.textContent = "×";
+      off.title = `Take ${t.label} off this net`;
+      off.setAttribute("aria-label", `Unwire ${t.label} from this net`);
+      off.addEventListener("click", () => unassign(t.part!, t.pad!));
+      kid.appendChild(off);
+    }
+    kids.appendChild(kid);
+  }
+  return kids;
 }
