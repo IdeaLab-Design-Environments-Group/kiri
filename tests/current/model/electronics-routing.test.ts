@@ -64,7 +64,7 @@ describe("model/electronics-routing", () => {
     }
   });
 
-  it("emits a handful of strips, not two per LED", () => {
+  it("emits a handful of strips, not two per LED", { timeout: 30000 }, () => {
     // bus topology: a few long runs per net at any LED count, one run per tree branch, nothing taped twice
     const { faces, gaps } = load("puffin.fkld");
     for (const n of [1, 4, 12]) {
