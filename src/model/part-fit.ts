@@ -179,8 +179,8 @@ export function breakRuns(
     let split = moved
       ? splitRun(out, bestRun, moved.seg, moved.t, body)
       : { traces: out, span: null };
-    // refuse if the run doubles back and the halves touch
-    if (split.span && halvesTouch(split.traces[bestRun]!, split.traces[bestRun + 1]!, keepOut.clear)) {
+    // refuse if the halves touch directly or join round a loop, the part would be bypassed
+    if (split.span && halvesJoined(split.traces, bestRun, keepOut.clear)) {
       split = { traces: out, span: null };
     }
     out = split.traces;
@@ -387,9 +387,26 @@ function keepOutAlong(run: Trace2D, segs: { a: Vec2; b: Vec2 }[], clear: number)
   return out;
 }
 
-/** True if the two halves of a broken run overlap, strips w wide with square ends */
-function halvesTouch(first: Trace2D, second: Trace2D, w: number): boolean {
+/** True if halves ri and ri + 1 are still one copper piece, directly or via same-net runs */
+function halvesJoined(traces: Trace2D[], ri: number, w: number): boolean {
   if (!(w > 0)) return false;
+  const net = traces[ri]!.net;
+  const seen = new Set([ri]);
+  const queue = [ri];
+  while (queue.length) {
+    const from = traces[queue.pop()!]!;
+    for (const [ti, t] of traces.entries()) {
+      if (seen.has(ti) || t.net !== net || !runsTouch(from, t, w)) continue;
+      if (ti === ri + 1) return true;
+      seen.add(ti);
+      queue.push(ti);
+    }
+  }
+  return false;
+}
+
+/** True if two runs' copper overlaps, strips w wide with square ends */
+function runsTouch(first: Trace2D, second: Trace2D, w: number): boolean {
   for (let i = 1; i < first.pts.length; i++) {
     for (let j = 1; j < second.pts.length; j++) {
       if (stripsOverlap(first.pts[i - 1]!, first.pts[i]!, second.pts[j - 1]!, second.pts[j]!, w)) return true;
