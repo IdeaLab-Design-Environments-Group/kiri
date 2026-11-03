@@ -53,10 +53,10 @@ function faceOfPoint(faces: FlatFace[], p: Vec2): number {
 }
 
 /** Minimum spanning tree over straight-line distance, approximating corridor cost */
-function spanningEdges(points: NetPoint[]): [number, number][] {
-  const inTree = [0];
+function spanningEdges(points: NetPoint[], root = 0): [number, number][] {
+  const inTree = [root];
   const out: [number, number][] = [];
-  const rest = points.map((_, i) => i).slice(1);
+  const rest = points.map((_, i) => i).filter((i) => i !== root);
   while (rest.length) {
     let best = Infinity, bi = 0, bj = 0;
     for (const i of inTree) {
@@ -503,8 +503,14 @@ function routeOne(
   // pads off the material are stranded once
   faceOf.forEach((f, i) => { if (f < 0) stranded.push(i); });
 
-  for (const [i, j] of spanningEdges(net.points)) {
-    if (faceOf[i]! < 0 || faceOf[j]! < 0) { if (!stranded.includes(j)) stranded.push(j); continue; }
+  // root on the material. Edges from an unreached terminal strand their far end too.
+  const root = Math.max(0, faceOf.findIndex((f) => f >= 0));
+  const reached = new Set([root]);
+  for (const [i, j] of spanningEdges(net.points, root)) {
+    if (!reached.has(i) || faceOf[i]! < 0 || faceOf[j]! < 0) {
+      if (!stranded.includes(j)) stranded.push(j);
+      continue;
+    }
     const a = net.points[i]!.at, b = net.points[j]!.at;
     // plain searchCorridor: crossing exclusion and per-leg tests gave no extra reach or clearance.
     // The whole-path check below holds the guarantee. blocked is only a toll.
@@ -527,6 +533,7 @@ function routeOne(
       accuse(leg.cuts);
       continue;
     }
+    reached.add(j);
     claim(leg.pts, used);
     const trace: Trace2D = { net: net.id, pts: leg.pts, ...(leg.widths ? { widths: leg.widths } : {}) };
     lines.push(trace);
