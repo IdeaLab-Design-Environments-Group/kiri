@@ -1,6 +1,6 @@
 /**
- * Copper tape router: a 2-opted tour past every LED, PWR and GND on its two banks, two strips total.
- * Never over an LED body, crossings reduced but not eliminated where the tour meets a hinge end-on.
+ * Copper tape auto-router. Two-rail bus: one 2-opted tour past every LED, PWR and GND on either side.
+ * The router picks each LED's polarity, reported in RoutedCircuit.pads. Flat pattern mm.
  */
 import {
   type Battery,
