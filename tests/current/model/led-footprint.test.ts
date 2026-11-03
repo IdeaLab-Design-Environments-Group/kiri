@@ -266,6 +266,15 @@ describe("model/led-footprint", () => {
       expect(r.unreachable).toEqual([1]);
     });
 
+    it("still reports unseated LEDs when none of them could be seated", () => {
+      // with nothing seated the early return skipped the copy, so every 0603 read as unreachable
+      const { faces, gaps } = load("house.fkld");
+      const leds = ledsOn(gaps, 3, "LED_0603");
+      const r = planRoutes(faces, gaps, { leds, battery: { face: 0 } });
+      expect(r.unseated).toEqual([0, 1, 2]);
+      expect(r.unreachable).toEqual([0, 1, 2]);
+    });
+
     it("keeps pads index-aligned with circuit.leds even where some are refused", () => {
       // the modal indexes pads directly, so a refused LED keeps its slot
       const { faces, gaps } = load("house.fkld");

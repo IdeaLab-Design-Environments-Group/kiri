@@ -339,7 +339,7 @@ export function planRoutes(
     // Pass the battery squares so the netlist can reach them, see netlist.ts BATTERY_PART.
     const only = routeDeclaredNets(circuit, faces, gaps, tapeW, [], sheet, tapeMm, term);
     return {
-      traces: only.traces, pads, unreachable, unseated: [], resistors: [], switches: [], parts: [],
+      traces: only.traces, pads, unreachable, unseated, resistors: [], switches: [], parts: [],
       nets: only.nets, netFaults: only.faults, battery: !!circuit.battery,
       ...(term.overhang ? { batteryOverhang: true as const } : {}),
     };
@@ -372,7 +372,7 @@ export function planRoutes(
     // Pass the battery squares so the netlist can reach them, see netlist.ts BATTERY_PART.
     const only = routeDeclaredNets(circuit, faces, gaps, tapeW, [], sheet, tapeMm, term);
     return {
-      traces: only.traces, pads, unreachable, unseated: [], resistors: [], switches: [], parts: [],
+      traces: only.traces, pads, unreachable, unseated, resistors: [], switches: [], parts: [],
       nets: only.nets, netFaults: only.faults, battery: !!circuit.battery,
       ...(term.overhang ? { batteryOverhang: true as const } : {}),
     };
