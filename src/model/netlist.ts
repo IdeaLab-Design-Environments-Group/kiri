@@ -51,6 +51,7 @@ export interface NetlistFault {
     | "unknown-component"
     | "bad-placement"
     | "duplicate-terminal"
+    | "duplicate-net"
     | "single-terminal-net"
     | "pads-too-close"
     | "wire-short";
@@ -270,7 +271,14 @@ export function resolveNetlist(
   }
 
   const nets: ResolvedNet[] = [];
+  const emitted = new Set<string>();
   for (const n of circuit.nets ?? []) {
+    // first declaration keeps the id
+    if (emitted.has(n.id)) {
+      faults.push({ kind: "duplicate-net", why: `net id "${n.id}" is declared more than once`, net: n.id });
+      continue;
+    }
+    emitted.add(n.id);
     const pts = points.get(n.id)!;
     // a battery net is never short of terminals, the bus rail connects it
     if (pts.length < 2 && !(pts.length === 1 && railNets.has(n.id)) && !batteryNets.has(n.id)) {
