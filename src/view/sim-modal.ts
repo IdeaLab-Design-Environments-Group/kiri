@@ -258,7 +258,11 @@ export class SimModal {
       // reapply on each build, setScene replaces the geometry the copper is pinned to
       this.canvas.setOverlay(this.traces);
       this.canvas.setOverlayVisible(this.showElectronics);
-      this.canvas.setStatusListener(({ stretch, held, drive }) => {
+      this.canvas.setStatusListener(({ stretch, held, drive, error }) => {
+        if (error) {
+          this.statusEl.textContent = `Fold stopped: ${error}`;
+          return;
+        }
         const pct = stretch * 100;
         // red past 5% strain, as in Origami Simulator
         this.strainEl.classList.toggle("is-hot", pct > 5);

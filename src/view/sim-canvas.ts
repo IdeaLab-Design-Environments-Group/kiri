@@ -100,7 +100,7 @@ export class SimCanvas implements SimView {
   private running = false;
   /** Drives the solver over time, owns foldPercent and cadence. See sim/fold-run.ts */
   private runner: FoldRunner | null = null;
-  private onStatus: ((s: { stretch: number; held: boolean; drive: FoldDrive }) => void) | null = null;
+  private onStatus: ((s: { stretch: number; held: boolean; drive: FoldDrive; error?: string }) => void) | null = null;
   private lastReported = -1;
   /** Last held flag sent, so a change in it is reported on its own */
   private lastHeld: boolean | null = null;
@@ -271,7 +271,7 @@ export class SimCanvas implements SimView {
   }
 
   /** Subscribe to fold status: mean tensile strain and whether the guide still holds */
-  setStatusListener(fn: (s: { stretch: number; held: boolean; drive: FoldDrive }) => void): void {
+  setStatusListener(fn: (s: { stretch: number; held: boolean; drive: FoldDrive; error?: string }) => void): void {
     this.onStatus = fn;
     this.lastReported = -1;
   }
@@ -334,7 +334,19 @@ export class SimCanvas implements SimView {
 
   private advance(): void {
     if (!this.fold || this.frozen || !this.runner) return; // frozen: hold the pose, orbit only
-    this.runner.frame();
+    try {
+      this.runner.frame();
+    } catch (err) {
+      // solver threw: hold the last pose and report it. Scrubbing the fold retries
+      this.frozen = true;
+      this.onStatus?.({
+        stretch: meanTensileStrain(this.fold.model),
+        held: false,
+        drive: this.fold.model.foldDrive ?? "chord",
+        error: (err as Error).message ?? String(err),
+      });
+      return;
+    }
     this.flushGeometry();
     this.reportStatus();
     this.maybeFreeze();
