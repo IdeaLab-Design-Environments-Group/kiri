@@ -1143,12 +1143,6 @@ export class ElectronicsModal {
     return [...this.routed.traces, ...manualTraces(this.wireContext())];
   }
 
-  /** Drawn wires the strips file drops because their net is neither pwr nor gnd, for the status line */
-  private unlayeredWires(): number {
-    return manualTraces(this.wireContext())
-      .filter((t) => t.net !== "pwr" && t.net !== "gnd").length;
-  }
-
   /** Wire tool overlay group, re-queried since draw() replaces it. Stub before the first draw */
   private liveLayer(): { innerHTML: string } {
     return (this.svg.querySelector(".el-live") as { innerHTML: string } | null) ?? { innerHTML: "" };
@@ -2162,7 +2156,6 @@ export class ElectronicsModal {
       design: this.design, fold: this.fold, traces: this.allTraces(), tapeW: this.tapeW(), side,
       mirror: this.mirror, sheetMm: this.sheetMm, pads: this.routed.pads, resistors: this.routed.resistors,
       switches: this.routed.switches, parts: this.routedParts(), keepOff: this.keepOff(),
-      unlayeredWires: this.unlayeredWires(),
     };
   }
 

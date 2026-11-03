@@ -12,6 +12,7 @@ import {
   weedGapFor,
 } from "./electronics-routing.js";
 import { printScale } from "./print-scale.js";
+import { NET_PALETTE } from "./net-palette.js";
 import { type Box, type Footprint, type Pad, holes, MM_PER_INCH, padAt, padSize, terminals } from "./footprint.js";
 import { type AcrossPart, acrossPart, inlineNamedTerminals, padAxis, padRunBox, seatSigns } from "./parts.js";
 import { R_1206, SW_SPDT } from "./footprints.generated.js";
@@ -84,6 +85,8 @@ export interface CopperSvgExport {
   svg: string;
   /** Strips per net to peel and lay. */
   counts: { pwr: number; gnd: number };
+  /** Same for every other net (declared or free wire), each on its own layer. */
+  nets: { net: string; count: number }[];
   /** Nominal strip width in mm. See narrowestMm. */
   widthMm: number;
   /** Narrowest copper in the file in mm, often well under widthMm. tooNarrow doesn't see it. */
@@ -168,7 +171,7 @@ export function buildCopperSvgExport(
     ...parts.map((w) => partShapeOf(w, T)?.notch),
   ].filter((n): n is Vec2[] => !!n && n.length >= 3);
 
-  const layer = (net: "pwr" | "gnd"): { body: string; count: number } => {
+  const layer = (net: string): { body: string; count: number } => {
     const runs = traces.filter((t) => t.net === net && t.pts.length >= 2);
     const paths: string[] = [];
     for (const t of runs) {
@@ -180,13 +183,15 @@ export function buildCopperSvgExport(
     return { body: paths.join("\n    "), count: paths.length };
   };
 
-  const pwr = layer("pwr");
-  const gnd = layer("gnd");
+  const nets = new Set(["pwr", "gnd", ...traces.filter((t) => t.pts.length >= 2).map((t) => t.net)]);
+  const [pwr, gnd, ...others] = [...nets].map((net) => ({ net, ...layer(net) }));
   // carrier builds the same list, so designators match across files
   const marks = partsLayer(drawnParts(resistors, switches, parts, pads), T);
+  const group = (id: string, fill: string, body: string): string =>
+    `  <g id="${id}" fill="${fill}" stroke="none" fill-rule="evenodd">\n    ${body}\n  </g>`;
   const body =
-    `  <g id="pwr" fill="${PWR_FILL}" stroke="none" fill-rule="evenodd">\n    ${pwr.body}\n  </g>\n` +
-    `  <g id="gnd" fill="${GND_FILL}" stroke="none" fill-rule="evenodd">\n    ${gnd.body}\n  </g>` +
+    [group("pwr", PWR_FILL, pwr!.body), group("gnd", GND_FILL, gnd!.body), ...others.map((l, i) =>
+      group(`net-${l.net.replace(/[^\w-]/g, "_")}`, NET_PALETTE[i % NET_PALETTE.length]!, l.body))].join("\n") +
     // parts layer, never cut
     (marks.length ? `\n  <g id="parts">\n    ${marks.join("\n    ")}\n  </g>` : "");
 
@@ -198,7 +203,8 @@ export function buildCopperSvgExport(
     svg:
       `<svg xmlns="http://www.w3.org/2000/svg" width="${fmt(w)}mm" height="${fmt(h)}mm" ` +
       `viewBox="0 0 ${fmt(w)} ${fmt(h)}">\n${body}\n</svg>\n`,
-    counts: { pwr: pwr.count, gnd: gnd.count },
+    counts: { pwr: pwr!.count, gnd: gnd!.count },
+    nets: others.map(({ net, count }) => ({ net, count })),
   };
 }
 

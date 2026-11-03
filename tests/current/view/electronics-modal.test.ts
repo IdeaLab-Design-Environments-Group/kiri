@@ -2932,8 +2932,8 @@ describe("view/electronics-modal", () => {
       done();
     });
 
-    it("carries a wire on no rail in the carrier file, and says the strips file could not", () => {
-      // carrier keeps runs on any net, strips only has PWR and GND layers, so a free-to-free wire is in neither
+    it("cuts a wire on no rail on a layer of its own in the strips file, and holds it in the carrier", () => {
+      // a free-to-free wire is its own net, so strips gives it its own layer
       const { modal } = openOn(grid2x2());
       const { svgs, done } = catchDownloads();
       drawWire(modal, [{ x: 0.4, y: 0.4 }, { x: 1.6, y: 0.6 }]);
@@ -2941,9 +2941,8 @@ describe("view/electronics-modal", () => {
 
       modal.overlay.querySelector(".el-export").dispatch("click", {});
       expect(svgs, "the file was not built at all").toHaveLength(1);
-      // the status names which file has it and how to put it on a rail
-      expect(modal.statusEl.textContent).toContain("1 drawn wire is not in this file");
-      expect(modal.statusEl.textContent).toContain("carrier file carries them all");
+      expect(svgs[0]).toMatch(/<g id="net-[^"]+"[^>]*>\s*<path /);
+      expect(modal.statusEl.textContent).toContain("1 strip on 1 other net");
 
       modal.overlay.querySelector(".el-export-carrier").dispatch("click", {});
       expect(svgs).toHaveLength(2);

@@ -21,8 +21,6 @@ export interface ExportRequest {
   switches?: { a: Vec2; b: Vec2; flip?: boolean }[];
   parts?: PlacedPartMark[];
   keepOff?: Vec2[];
-  /** Drawn wires on neither rail, which the strips file cannot carry */
-  unlayeredWires?: number;
 }
 
 /** File to save and a message, or only the message when nothing was built */
@@ -49,7 +47,7 @@ function nothingToExport(side: string): ExportResult {
   return { message: `Nothing to export on the ${side} — place a battery and at least one LED, or draw a wire` };
 }
 
-/** Copper as separate strips, one cut layer per rail. Hand-drawn wires count as copper */
+/** Copper as separate strips, one cut layer per net. Hand-drawn wires count as copper */
 export function stripsExport(req: ExportRequest): ExportResult {
   if (!req.fold || !req.traces.length) return nothingToExport(req.side);
   const out = req.design.strips({
@@ -58,19 +56,16 @@ export function stripsExport(req: ExportRequest): ExportResult {
     parts: req.parts,
   });
   const { pwr, gnd } = out.counts;
+  // every other net (declared or free wire) has its own layer, counted here
+  const more = out.nets.reduce((n, l) => n + l.count, 0);
+  const others = more
+    ? `${more} strip${more === 1 ? "" : "s"} on ${out.nets.length} other net${out.nets.length === 1 ? "" : "s"}, `
+    : "";
   let message =
     `Exported ${out.filename} — ${pwr} PWR strip${pwr === 1 ? "" : "s"}, ` +
-    `${gnd} GND strip${gnd === 1 ? "" : "s"}, ${mm(out.widthMm)}mm wide${mirrorNote(req.mirror)}`;
+    `${gnd} GND strip${gnd === 1 ? "" : "s"}, ${others}${mm(out.widthMm)}mm wide${mirrorNote(req.mirror)}`;
   // strip width follows the pattern, which need not be at physical scale
   if (out.tooNarrow) message += " — too narrow to cut; scale the pattern up before cutting";
-  // warn about drawn wires on neither PWR nor GND, which this file leaves out
-  const missed = req.unlayeredWires ?? 0;
-  if (missed > 0) {
-    message +=
-      ` — warning: ${missed} drawn wire${missed === 1 ? " is" : "s are"} not in this file;` +
-      ` the strips file cuts PWR and GND only, so draw a wire from a battery terminal to put it on a rail` +
-      ` (the carrier file carries them all)`;
-  }
   return { filename: out.filename, svg: out.svg, message };
 }
 

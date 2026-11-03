@@ -1,5 +1,5 @@
 /**
- * Net colours and the two default nets. Ids pwr and gnd match the bus rail tags and export layers.
+ * Net colours and the two default nets. Ids pwr and gnd match the bus rail tags and the PWR/GND layers.
  * A declared net with a rail's id taps that rail (tapCandidates). Renaming PWR_NET_ID breaks it silently.
  */
 import type { Circuit, Net } from "./electronics.js";
