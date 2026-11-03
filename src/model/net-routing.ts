@@ -203,8 +203,13 @@ function densifyNearFields(pts: Vec2[], tapeW: number, fields: PadField[]): Vec2
   for (let i = 1; i < pts.length; i++) {
     const a = out[out.length - 1]!, b = pts[i]!;
     const len = Math.hypot(b.x - a.x, b.y - a.y);
-    // only split segments within reach of some field
-    const near = fields.some((f) => ptSegDist(f.at, a, b) <= f.reach + tapeW);
+    // only split segments within reach of some field. Box test first.
+    const x0 = Math.min(a.x, b.x), x1 = Math.max(a.x, b.x), y0 = Math.min(a.y, b.y), y1 = Math.max(a.y, b.y);
+    const near = fields.some((f) => {
+      const r = f.reach + tapeW;
+      if (f.at.x < x0 - r || f.at.x > x1 + r || f.at.y < y0 - r || f.at.y > y1 + r) return false;
+      return ptSegDist(f.at, a, b) <= r;
+    });
     if (near && len > step) {
       // cap points per segment
       const n = Math.min(Math.ceil(len / step), 64);
