@@ -265,6 +265,17 @@ describe("model/part-routing", () => {
     expect(breakRuns([run], [{ x: 0.5, y: 0 }], 4).placed).toEqual([]);
   });
 
+  it("leaves out a part whose break is too narrow to weed", () => {
+    // a 0603 bridges 0.70mm, under the weeding floor, so it is refused like LED_0603 in seatLed
+    const { faces, gaps, base, plain } = fixture(3);
+    const at = longestMid(plain.traces);
+    for (const id of ["C_0603", "R_0603"]) {
+      const r = planRoutes(faces, gaps, { ...base, parts: [{ component: id, x: at.x, y: at.y }] });
+      expect(r.parts, id).toEqual([]);
+      expect(r.traces, id).toEqual(plain.traces);
+    }
+  });
+
   it("routes a circuit with no parts exactly as it did before parts existed", () => {
     // recorded run counts and copper with no parts, re-recorded for real LED footprints and for 1.5mm tape
     // no pattern gained or lost an LED, hinge length is what limits akde-square-pyramid and bistable-star

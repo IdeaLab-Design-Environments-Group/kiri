@@ -862,6 +862,8 @@ export function planRoutes(
     if (!fp) continue;
     const fit = partFit(fp);
     if (!(fit.gap > 0)) continue; // nothing to break a rail for
+    // refuse gaps below the weeding floor seatLed uses
+    if (fit.gap < MIN_WEED_MM) continue;
     const drops = group.map((g) => g.part);
     const broke = breakRuns(partTraces, drops, toFlat(fit.gap), {
       before: toFlat(fit.before),
