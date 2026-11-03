@@ -755,7 +755,9 @@ export function planNets(
     // rip-up: put the worst loser before each of its blockers. Lowest index wins ties, so it's deterministic.
     let worst = -1, lost = 0;
     for (const [idx, list] of got.blame) {
-      const n = got.nets[idx]?.stranded.length ?? 0;
+      // count a failed rail tap as a loss, matching the score
+      const net = got.nets[idx];
+      const n = (net?.stranded.length ?? 0) + (net?.railTap === "failed" ? 1 : 0);
       if (list.length && (n > lost || (n === lost && worst >= 0 && idx < worst))) { worst = idx; lost = n; }
     }
     if (worst < 0) continue;
