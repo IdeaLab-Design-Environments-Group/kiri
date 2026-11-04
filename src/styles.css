@@ -1781,6 +1781,24 @@ body.is-tutorials .app-legend {
 .tut-search:focus {
   border-color: var(--accent, #2563eb);
 }
+.tut-tab {
+  font: inherit;
+  font-size: 0.82rem;
+  padding: 0.28rem 0.75rem;
+  background: #fff;
+  color: #344054;
+  cursor: pointer;
+}
+.tut-tab:hover { background: var(--surface-soft, #f8f9fb); }
+.tut-tab.is-active {
+  background: var(--accent, #2563eb);
+  color: #fff;
+}
+.tut-body[hidden] { display: none; }
+/* single walkthrough spans the page width */
+.tut-grid.tut-walk-grid { grid-template-columns: minmax(0, 1fr); max-width: 1100px; }
+/* recorded at 1600 x 1160, height capped so controls stay on screen */
+.tut-walk-card .tut-video { aspect-ratio: 1600 / 1160; max-height: calc(100vh - 220px); }
 .tut-tally {
   font-size: 0.78rem;
   color: #667085;

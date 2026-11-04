@@ -216,6 +216,17 @@ export const TUTORIAL_SECTIONS: TutorialSection[] = [
   },
 ];
 
+/** Walkthroughs tab: long narrated end-to-end recordings, under public/tutorials/walkthroughs/ */
+export const WALKTHROUGHS: Tutorial[] = [
+  {
+    slug: "kiri-zero-to-hero",
+    title: "kiri zero to hero",
+    blurb:
+      "One project from start to finish: load a model, cut and fold it, place and route the "
+      + "electronics, and export everything for fabrication.",
+  },
+];
+
 /** All tutorials flat, for tests and the search filter */
 export function allTutorials(): Tutorial[] {
   return TUTORIAL_SECTIONS.flatMap((s) => s.items);
