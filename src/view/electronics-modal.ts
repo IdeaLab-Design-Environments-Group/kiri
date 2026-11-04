@@ -153,6 +153,7 @@ import { fillPadRows, netChildren } from "./electronics-pad-rows.js";
 // scene emitter for the ratsnest overlay, see draw()
 import type { FoldFile } from "../model/fold-file.js";
 import { HOME, currentRoute, goToRoute, onRouteChange } from "./route.js";
+import { enterFocusScope } from "./dialog-focus.js";
 
 /** Whether a key target is a text field, so shortcuts skip typing. Tag check for the test DOM */
 function isTyping(target: unknown): boolean {
@@ -221,6 +222,8 @@ const PX_PER_RENDERED_MM = 18;
 export class ElectronicsModal {
   private readonly overlay: HTMLElement;
   private readonly trigger: HTMLButtonElement;
+  /** Undoes {@link enterFocusScope}: set while open, so closing gives focus back to what opened it. */
+  private leaveFocus: (() => void) | null = null;
   private readonly svg: SVGSVGElement;
   private readonly statusEl: HTMLElement;
   private readonly toolButtons = new Map<Tool, HTMLButtonElement>();
@@ -531,6 +534,8 @@ export class ElectronicsModal {
     this.overlay.hidden = false;
     document.body?.classList.add("is-electronics");
     this.trigger.classList.add("is-active");
+    // A page, not a dialog: focus goes in, with no trap, and back to the Electronics button on the way out.
+    this.leaveFocus ??= enterFocusScope(this.overlay, this.trigger);
     // load the rest of the library on open and refill the picker, held so tests can await it
     this.libraryReady = loadRestOfLibrary().then(() => this.fillPalette());
     // "none": showing the page is not an edit, so copper is not marked stale
@@ -542,6 +547,8 @@ export class ElectronicsModal {
     this.overlay.hidden = true;
     document.body?.classList.remove("is-electronics");
     this.trigger.classList.remove("is-active");
+    this.leaveFocus?.();
+    this.leaveFocus = null;
   }
 
   /** Back control: go to the model page. Browser Back goes through syncRoute */
