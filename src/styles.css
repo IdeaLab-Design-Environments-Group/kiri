@@ -1797,8 +1797,8 @@ body.is-tutorials .app-legend {
 .tut-body[hidden] { display: none; }
 /* single walkthrough spans the page width */
 .tut-grid.tut-walk-grid { grid-template-columns: minmax(0, 1fr); max-width: 1100px; }
-/* recorded at 1600 x 1160, height capped so controls stay on screen */
-.tut-walk-card .tut-video { aspect-ratio: 1600 / 1160; max-height: calc(100vh - 220px); }
+/* recorded at 1600 x 1100, height capped so controls stay on screen */
+.tut-walk-card .tut-video { aspect-ratio: 1600 / 1100; max-height: calc(100vh - 220px); }
 .tut-tally {
   font-size: 0.78rem;
   color: #667085;
