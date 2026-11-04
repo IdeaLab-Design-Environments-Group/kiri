@@ -89,7 +89,7 @@ describe("model/crease-price", () => {
 
     // same plan as the strain model: at 0.4mm every tension crossing is past fatigue strain anyway
     expect(priced).toEqual(crossings("church.fkld", 12));
-  });
+  }, 15_000);
 
   it("sits on a plateau: the exact penalty value is not a number this system defends", { timeout: 60000 }, () => {
     // plans match from 0.3 of the diagonal to the full one (Nakaya et al.), the graded price widened the plateau

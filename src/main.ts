@@ -1,5 +1,8 @@
 /** Composition root: builds the store, views and controller and mounts them. */
 import "./styles.css";
+import "./styles-welcome.css";
+import { installFirstRun } from "./view/first-run.js";
+import { applyHeaderCopy } from "./view/header-copy.js";
 import { AppStore } from "./model/app-store.js";
 import { ConvertPanel } from "./view/convert-panel.js";
 import { ViewerFrame } from "./view/viewer-frame.js";
@@ -38,8 +41,18 @@ exportModal.mountTrigger(header.element); // …then Export SVG…
 electronics.mountTrigger(header.element); // …then Electronics (LED copper-tape routing)…
 examples.mountTrigger(header.element); // then Examples
 tutorials.mountTrigger(header.element); // then Tutorials
-header.appendActionButtons(); // …then Create / Load sample / cut&fold ▶
+header.appendActionButtons(); // …then Create pyramid / Cut & fold
 document.querySelector(".app-header")?.appendChild(header.element);
+
+// ---- Global error reporting ------------------------------------------------
+// Anything that escapes a handler lands on the status line instead of vanishing into the console.
+const reportFailure = (what: string, reason: unknown): void => {
+  const detail = reason instanceof Error ? reason.message : String(reason);
+  console.error(what, reason);
+  store.setStatus(`Unexpected error: ${detail}`.slice(0, 300), "bad");
+};
+window.addEventListener("error", (e) => reportFailure("Uncaught error", e.error ?? e.message));
+window.addEventListener("unhandledrejection", (e) => reportFailure("Unhandled rejection", e.reason));
 
 // ---- Controller -----------------------------------------------------------
 const controller = new AppController(store, convert, viewer, header, simModal, exportModal, patternEditor, electronics);
@@ -49,3 +62,7 @@ examples.onPick((slug) => void controller.loadExample(slug));
 
 // load the bundled FKLD example on first paint (no-op under file://)
 void controller.loadSample(false);
+installFirstRun(viewer.element, convert.element, controller); // first-run welcome card
+// One vocabulary: labels and tooltips for every header button; the "needs" part follows enablement.
+// Subscribed after the controller, so it runs once the buttons were enabled or disabled for this state.
+store.subscribe(() => applyHeaderCopy(header.element));

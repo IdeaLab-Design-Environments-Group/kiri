@@ -113,7 +113,7 @@ import {
   netTally,
   netlistTrouble,
   partsTally,
-  statusLine,
+  statusLine, syncRouteHint, syncWireDelete,
 } from "./electronics-presenters.js";
 // re-export the presenters so callers holding the modal can reach them
 export {
@@ -149,6 +149,7 @@ import {
 import { TILE_INSET_FRAC } from "../model/tile-subdiv.js";
 import { type ManualWire, type WireContext, manualTraces } from "../model/manual-wire.js";
 import { WireTool, type WireHost } from "./wire-tool.js";
+import { fillPadRows, netChildren } from "./electronics-pad-rows.js";
 // scene emitter for the ratsnest overlay, see draw()
 import type { FoldFile } from "../model/fold-file.js";
 import { HOME, currentRoute, goToRoute, onRouteChange } from "./route.js";
@@ -210,6 +211,9 @@ const PAD_LABEL_VIEW_FRACTION = 0.035;
 
 /** Assumed canvas width in px when the element cannot report one (headless DOM) */
 const CANVAS_PX = 900;
+
+/** LED count from which Route is slow enough to deserve a "routing…" frame before it blocks. */
+const BUSY_FEEDBACK_LEDS = 8;
 
 /** Screen px per rendered mm for partSvg's text floor; 18 is where glyphs become legible */
 const PX_PER_RENDERED_MM = 18;
@@ -418,6 +422,10 @@ export class ElectronicsModal {
       this.toolButtons.set(tool, btn);
     }
     this.overlay.querySelector(".el-clear")!.addEventListener("click", () => this.clear());
+    this.overlay.querySelector(".el-wire-delete")!.addEventListener("click", () => {
+      this.wire.deleteSelected();
+      this.renderStatus();
+    });
     for (const btn of this.overlay.querySelectorAll<HTMLButtonElement>(".el-export")) {
       const side: Side = btn.dataset.side === "outside" ? "outside" : "inside";
       btn.addEventListener("click", () => this.exportCopper(side));
@@ -437,7 +445,8 @@ export class ElectronicsModal {
       this.autoButtons.set(on, btn);
     }
     this.routeBtn = this.overlay.querySelector<HTMLButtonElement>(".el-route")!;
-    this.routeBtn.addEventListener("click", () => this.routeNow());
+    this.routeBtn.addEventListener("click", () => this.routeNowWithFeedback());
+    this.overlay.querySelector(".el-route-clear")!.addEventListener("click", () => this.clearRoutes());
     for (const btn of this.overlay.querySelectorAll<HTMLButtonElement>(".el-place")) {
       const mode = btn.dataset.place === "free" ? "free" : "gap";
       btn.addEventListener("click", () => this.selectPlaceMode(mode));
@@ -1225,7 +1234,7 @@ export class ElectronicsModal {
       row.appendChild(del);
       this.netList.appendChild(row);
 
-      if (net.open && net.pads.length) this.netList.appendChild(this.netChildren(net.pads, net.colour));
+      if (net.open && net.pads.length) this.netList.appendChild(netChildren(net.pads, net.colour, (part, pad) => this.assignPad(part, pad, "")));
     }
     this.renderSidebar();
   }
@@ -1239,46 +1248,6 @@ export class ElectronicsModal {
     warn.title = net.stranded.why;
     warn.setAttribute("aria-label", warn.title);
     return warn;
-  }
-
-  /** A net's pads as child rows, labelled by designator and pad like `R1 · 2` */
-  private netChildren(on: NetRow[], colour: string): HTMLElement {
-    const kids = document.createElement("div");
-    kids.className = "el-net-kids";
-    kids.setAttribute("role", "group");
-    for (const t of on) {
-      const kid = document.createElement("div");
-      kid.className = t.derived ? "el-net-kid is-derived" : "el-net-kid";
-      kid.setAttribute("role", "treeitem");
-      const dot = document.createElement("i");
-      dot.className = "el-net-kid-dot";
-      dot.setAttribute("style", `background:${colour}`);
-      const label = document.createElement("span");
-      label.className = "el-net-kid-name";
-      label.textContent = t.label;
-      kid.appendChild(dot);
-      kid.appendChild(label);
-      if (t.derived) {
-        // router-wired row, no control since a removal would just come back on replan
-        label.title = `${t.label} — wired by the router, not by hand`;
-        const note = document.createElement("span");
-        note.className = "el-net-kid-note";
-        note.textContent = "router";
-        kid.appendChild(note);
-      } else {
-        label.title = `Pad ${t.pad} of ${t.label.split(" · ")[0]}`;
-        const off = document.createElement("button");
-        off.type = "button";
-        off.className = "el-net-kid-off";
-        off.textContent = "×";
-        off.title = `Take ${t.label} off this net`;
-        off.setAttribute("aria-label", `Unwire ${t.label} from this net`);
-        off.addEventListener("click", () => this.assignPad(t.part!, t.pad!, ""));
-        kid.appendChild(off);
-      }
-      kids.appendChild(kid);
-    }
-    return kids;
   }
 
   /** Toggle a net's branch. View state only */
@@ -1374,49 +1343,9 @@ export class ElectronicsModal {
     this.padsGroup.hidden = false;
     this.padPart.textContent = panel.heading;
 
-    // shared datalist of net names, suggested while typing
-    const list = document.createElement("datalist");
-    list.id = `el-nets-${sel.index}`;
-    for (const name of panel.suggestions) {
-      const opt = document.createElement("option");
-      opt.value = name;
-      list.appendChild(opt);
-    }
-    this.padList.appendChild(list);
-
-    for (const pad of panel.rows) {
-      const row = document.createElement("div");
-      row.className = "el-pad";
-      row.setAttribute("role", "treeitem");
-      if (pad.last) row.classList.add("is-last");
-
-      const tag = document.createElement("span");
-      tag.className = "el-pad-name";
-      tag.textContent = pad.pad;
-      tag.title = pad.padTitle;
-
-      const dot = document.createElement("i");
-      dot.className = "el-pad-dot";
-      // setAttribute since the test DOM has no .style. Zero size when unassigned so names stay aligned
-      if (pad.colour) dot.setAttribute("style", `background:${pad.colour}`);
-      else dot.classList.add("is-empty");
-
-      const name = document.createElement("input");
-      name.type = "text";
-      name.className = "el-pad-net";
-      name.value = pad.netName;
-      name.placeholder = "—";
-      name.dataset.pad = pad.pad;
-      name.setAttribute("list", list.id);
-      name.setAttribute("aria-label", `Net for pad ${pad.pad}`);
-      name.title = "type a net name. A name that is not yet a net declares it; empty takes the pad off.";
-      name.addEventListener("change", () => this.wirePad(sel.index, pad.pad, name.value));
-
-      row.appendChild(tag);
-      row.appendChild(dot);
-      row.appendChild(name);
-      this.padList.appendChild(row);
-    }
+    fillPadRows(this.padList, panel, `el-nets-${sel.index}`, {
+      assign: (pad, name) => this.wirePad(sel.index, pad, name),
+    });
   }
 
   /** Put a pad on the named net, declaring it if needed. Empty clears it. Case-insensitive, see nameTaken */
@@ -1564,13 +1493,17 @@ export class ElectronicsModal {
   }
 
   /** Run fn with side temporarily active, then restore it. Lets exports read any side without rendering */
-  private withSide<T>(side: Side, fn: () => T): T {
+  private withSide<T>(side: Side, fn: () => T): T | undefined {
     const prior = this.side;
     this.side = side;
     try {
       // replan a stale side before exporting so a cut file never uses an outdated plan.
       // Check stale since an empty side can hold a fresh empty plan that is not EMPTY_ROUTE.
-      if (this.stale) this.forceReplan();
+      if (this.stale && !this.forceReplan()) {
+        // The re-plan failed, so the plan in hand is the stale one: say so and make no file from it.
+        this.statusEl.textContent += " — export cancelled";
+        return undefined;
+      }
       return fn();
     } finally {
       this.side = prior;
@@ -1872,13 +1805,22 @@ export class ElectronicsModal {
   }
 
   /** Plan regardless of mode. Used by new pattern, Clear all and the Route button */
-  private forceReplan(): void {
-    this.routed = this.fold
-      ? this.design.route({
-          faces: this.faces, gaps: this.gaps, circuit: this.circuit, sheetMm: this.sheetMm, sheet: this.sheetSpec,
-        })
-      : EMPTY_ROUTE;
-    this.stale = false;
+  private forceReplan(): boolean {
+    try {
+      this.routed = this.fold
+        ? this.design.route({
+            faces: this.faces, gaps: this.gaps, circuit: this.circuit, sheetMm: this.sheetMm, sheet: this.sheetSpec,
+          })
+        : EMPTY_ROUTE;
+      this.stale = false;
+      return true;
+    } catch (err) {
+      // Keep the last plan on screen (still marked stale) and say why, rather than letting the click die silently.
+      console.error(err);
+      this.stale = true;
+      this.statusEl.textContent = `routing failed: ${err instanceof Error ? err.message : String(err)}`;
+      return false;
+    }
   }
 
   /** Toggle Auto routing. Turning it on replans at once */
@@ -1891,11 +1833,42 @@ export class ElectronicsModal {
   }
 
   /** Route button. Not an edit, so nothing goes to the store. Repaints nets since derived rows read the plan */
+  /** Route button. Routing is synchronous and takes seconds on big boards (8+ LEDs), so there paint
+   *  "routing…" first — two frames, so the browser actually shows it before the thread is busy. Small
+   *  boards route on the spot, as before. */
+  private routeNowWithFeedback(): void {
+    if (this.circuit.leds.length < BUSY_FEEDBACK_LEDS) {
+      this.routeNow();
+      return;
+    }
+    this.routeBtn.disabled = true;
+    this.statusEl.textContent = "routing…";
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      try {
+        this.routeNow();
+      } finally {
+        this.routeBtn.disabled = false;
+      }
+    }));
+  }
+
+  /** Empty the router's traces and keep everything the author made: parts, nets and hand-drawn wires.
+   *  Not an edit — the circuit is unchanged — so nothing is stored. Marked stale when there is something
+   *  to route, so the Route button says the copper is gone and not just hidden. */
+  private clearRoutes(): void {
+    this.routed = EMPTY_ROUTE;
+    this.stale = this.circuit.leds.length > 0 || this.placedCount() > 0;
+    this.draw();
+    this.renderNets();
+  }
+
   private routeNow(): void {
-    this.forceReplan();
+    const ok = this.forceReplan();
+    const failure = this.statusEl.textContent;
     this.draw();
     this.renderNets();
     this.renderStatus();
+    if (!ok) this.statusEl.textContent = failure; // renderStatus would paint over the reason
   }
 
   private render(): void {
@@ -2186,7 +2159,8 @@ export class ElectronicsModal {
   private renderStatus(): void {
     const selPart = this.partSelection();
     const sel = this.selected;
-    this.routeBtn?.classList.toggle("is-stale", this.stale);
+    syncRouteHint(this.routeBtn, this.circuit.leds.length, this.stale);
+    syncWireDelete(this.overlay.querySelector(".el-wire-sect"), this.wire.selected());
     this.statusEl.textContent = statusLine({
       circuit: this.circuit,
       routed: this.routed,

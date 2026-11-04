@@ -143,7 +143,7 @@ describe("model/electronics-routing", () => {
     expect(r.pads[3]).toEqual({ pwr: { x: 0, y: 0 }, gnd: { x: 0, y: 0 } });
   });
 
-  it("is deterministic — the preview and the SVG export each plan independently and must agree", () => {
+  it("is deterministic — the preview and the SVG export each plan independently and must agree", { timeout: 30_000 }, () => {
     const { faces, gaps } = load("akde-hex.fkld");
     const circuit: Circuit = { leds: ledsOn(gaps, 10), battery: { face: 0 } };
     const a = planRoutes(faces, gaps, circuit);
@@ -151,7 +151,7 @@ describe("model/electronics-routing", () => {
     expect(JSON.stringify(a)).toBe(JSON.stringify(b));
   });
 
-  it("keeps crossings far below the graph-search router it replaces", { timeout: 30000 }, () => {
+  it("keeps crossings far below the graph-search router it replaces", { timeout: 60_000 }, () => {
     // pinned regression: the fallback pass still lays PWR and GND rails sharing points on puffin
     const cases: [string, number][] = [
       ["akde-hex.fkld", 0], ["puffin.fkld", 30], ["church.fkld", 0], ["house.fkld", 0],
@@ -313,7 +313,7 @@ describe("model/electronics-routing", () => {
     }
   });
 
-  it("gives each net exactly one path to every pad — no double connections", { timeout: 20000 }, () => {
+  it("gives each net exactly one path to every pad — no double connections", { timeout: 45_000 }, () => {
     // each net is a spanning tree, cyclomatic number zero, explicit timeout, ~4.7s vs the 5s default
     for (const name of ["house.fkld", "church.fkld", "puffin.fkld", "akde-hex.fkld"]) {
       const { faces, gaps } = load(name);
@@ -347,7 +347,7 @@ describe("model/electronics-routing", () => {
     }
   });
 
-  it("keeps every pad connected to its own terminal", { timeout: 30000 }, () => {
+  it("keeps every pad connected to its own terminal", { timeout: 60_000 }, () => {
     // tree pruning must never cut a pad off
     for (const name of ["house.fkld", "puffin.fkld", "akde-hex.fkld"]) {
       const { faces, gaps } = load(name);

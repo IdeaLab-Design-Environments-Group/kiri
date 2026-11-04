@@ -69,6 +69,8 @@ export class AppController {
       this.electronics.setPrintSize(mm);
       // Re-render so the copper on the 3D model is re-planned at the new size too.
       this.render(this.store.getState());
+      // The open Export modal's SVG previews are cut at this size too (debounced inside).
+      this.exporter.refreshPreviews();
     });
     // STL export of printed tiles: height from the menu, gap from simTileGap, DEFAULT_PRINT_SIZE gives mm
     this.exporter.setStlProvider((heightUnits, maxSubdiv, printSizeMm) => {
@@ -86,7 +88,7 @@ export class AppController {
     // View intents → controller handlers.
     this.convert.onFileChosen((file) => this.loadFromFile(file));
     this.header.onCreatePyramid(() => this.createPyramid());
-    this.header.onKirigamize(() => this.kirigamize());
+    this.header.onKirigamize(() => void this.kirigamize());
 
     // pattern editor commits a drawn grid as FKLD and shows it, the serializer feeds its download
     this.patternEditor.onUse((grid) => this.usePattern(grid));
@@ -112,7 +114,7 @@ export class AppController {
     const m = state.model;
     this.convert.renderFacts(m ? deriveFacts(m) : []);
     this.convert.setStatus(state.status.msg, state.status.kind);
-    this.header.setKirigamizeEnabled(!!m);
+    this.header.setKirigamizeEnabled(!!m && !this.busy);
     // sim is enabled for what would be simulated: viewer model first, else the loaded fold
     const simObject = resolveElectronicsTarget(m, state.viewerShown)?.object ?? null;
     this.sim.setEnabled(!!simObject && canSimulate(simObject));
@@ -136,20 +138,32 @@ export class AppController {
   /** Planned copper pinned to the mesh for the sim, routed here since the modal may never open */
   private tracesForSim(fold: FoldFile | null): AnchoredMesh[] {
     const { circuits, circuitSide, simTileGap } = this.store.getState();
-    return this.electronicsPlanning.foldedOverlay({
+    const seen: { msg: string | null } = { msg: null };
+    const traces = this.electronicsPlanning.foldedOverlay({
       fold,
       circuit: circuits[circuitSide],
       tileGap: simTileGap,
       sheetMm: this.exporter.printSizeMm(),
+      onWarning: (message) => (seen.msg = message),
     });
+    const warning = seen.msg;
+    // Render runs on every store update, and showing the warning is itself an update: report each distinct
+    // warning once, and forget it as soon as planning succeeds again.
+    if (warning !== this.lastCopperWarning) {
+      this.lastCopperWarning = warning;
+      if (warning) this.store.setStatus(warning, "bad");
+    }
+    return traces;
   }
+
+  private lastCopperWarning: string | null = null;
 
   // ---- intents (each: a service call + a store update) ---------------------
 
   loadFromFile(file: File): void {
     readModelFile(
       file,
-      (model) => this.apply(model),
+      (model) => this.applyImported(model),
       (err) => {
         // parse errors clear the model, IO errors (unsupported type, unreadable file) keep it
         if (err.domain === "parse") this.store.update({ model: null, status: { msg: err.message, kind: "bad" } });
@@ -162,25 +176,35 @@ export class AppController {
    * Pipeline M1–M5: condition, curvature, cut plan, seamed unfold, pack, emit FKLD, sim fold, d_H check.
    * FOLD/FKLD models go straight to the viewer.
    */
-  kirigamize(): void {
+  async kirigamize(): Promise<void> {
     const m = this.store.model;
-    if (!m) return;
+    if (!m || this.busy) return;
     if (m.kind === "fold") {
       this.viewer.show(m.object, m.name); // already a pattern, just show it
       this.store.setStatus(`Showing "${m.name}" in the viewer (already a FOLD/FKLD pattern).`, "ok");
       return;
     }
+    this.busy = true;
+    this.header.setKirigamizeEnabled(false, true);
     this.store.setStatus(`Kirigamizing ${m.name}… (plan cuts → unfold → emit → verify)`, "");
     try {
+      // The pipeline is synchronous: let the status line and the disabled button paint first.
+      await nextPaint();
       const outcome = kirigamizeMesh(m.text, m.ext, m.name);
       this.showPattern(outcome.fkld, outcome.name);
       this.store.setStatus(outcome.summary, outcome.ok ? "ok" : "bad");
     } catch (err) {
       // PipelineError keeps its "<stage>: <message>" text, others get the kirigamize prefix
-      const { msg, kind } = statusFromError(err, "pipeline", "kirigamize failed");
+      const { msg, kind } = statusFromError(err, "pipeline", "Cut & fold failed");
       this.store.setStatus(msg, kind);
+    } finally {
+      this.busy = false;
+      this.header.setKirigamizeEnabled(!!this.store.model);
     }
   }
+
+  /** True while a kirigamize run is in flight (blocks re-entry). */
+  private busy = false;
 
   /** Commit a hand-drawn crease pattern (the editor's lattice) as an FKLD pattern and show it. */
   usePattern(grid: PatternGrid): void {
@@ -218,7 +242,7 @@ export class AppController {
       this.apply(model);
       if (model.kind === "fold") this.viewer.show(model.object, model.name);
     } catch {
-      this.store.setStatus(`Could not load ${name} (serve over http to read the examples).`, "bad");
+      this.store.setStatus(`Could not load ${name}: the examples need the app served over http. Run "npm run dev" and open the printed address, or drop a model file on the left.`, "bad");
     }
   }
 
@@ -230,7 +254,7 @@ export class AppController {
       if (announce) this.store.setStatus("Loaded bundled sample into the viewer.", "ok");
     } catch {
       if (announce)
-        this.store.setStatus("Sample fetch failed (serve over http). The viewer shows it by default.", "");
+        this.store.setStatus("Could not load the house example: serve the app over http (run \"npm run dev\" and open the printed address), or drop a model file on the left.", "");
     }
   }
 
@@ -241,9 +265,41 @@ export class AppController {
     this.store.update({ model, status: loadedStatus(model), circuits: NO_CIRCUITS });
   }
 
+  /**
+   * Commit a model imported from a file. A pattern is shown in the viewer (as examples are), so Sim,
+   * Electronics and Export, which prefer the viewer's model, use the imported one. A mesh has no pattern
+   * yet: the stale viewer model is dropped from state so those features do not act on it.
+   */
+  private applyImported(model: LoadedModel): void {
+    this.apply(model);
+    if (model.kind === "fold") {
+      this.store.update({ viewerShown: { object: model.object, name: model.name } });
+      this.viewer.show(model.object, model.name);
+    } else {
+      this.store.update({
+        viewerShown: null,
+        status: {
+          msg: `Loaded ${model.ext.toUpperCase()} mesh "${model.name}". The viewer still shows the previous pattern; press Cut & fold to convert this mesh.`,
+          kind: "",
+        },
+      });
+    }
+  }
+
   /** Commit a generated pattern and show it in the viewer. */
   private showPattern(fkld: FoldFile, name: string): void {
     this.apply({ kind: "fold", name, object: fkld });
     this.viewer.show(fkld, name);
   }
+}
+
+/** Resolve after the browser has painted: two animation frames, with a timer fallback when rAF is missing. */
+export function nextPaint(): Promise<void> {
+  return new Promise((resolve) => {
+    if (typeof requestAnimationFrame !== "function") {
+      setTimeout(resolve, 0);
+      return;
+    }
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+  });
 }
