@@ -168,14 +168,14 @@ export function buildFoldNet(state: KirigamiState): FoldNet {
     cutKeys.add(ekey(vid(outerR1), vid(foldPt)));
     cutKeys.add(ekey(vid(outerL2), vid(foldPt)));
 
-    // left half (5-gon) fanned from innerMid. outerR1→tip[k] is polygon k's right slant mountain
-    addTri(innerMid, foldPt, outerR1);
-    addTri(innerMid, outerR1, tip[k]);
-    addTri(innerMid, tip[k], innerL);
-    // Right half (5-gon innerR, innerMid, foldPt, outerL2, tip[k+1]).
-    addTri(innerMid, innerR, tip[kp]);
-    addTri(innerMid, tip[kp], outerL2);
-    addTri(innerMid, outerL2, foldPt);
+    // left half (5-gon) fanned from innerL, its reflex corner. outerR1→tip[k] is the right slant mountain
+    addTri(innerL, tip[k], outerR1);
+    addTri(innerL, outerR1, foldPt);
+    addTri(innerL, foldPt, innerMid);
+    // Right half (5-gon tip[k+1], outerL2, foldPt, innerMid, innerR), fanned from innerR.
+    addTri(innerR, innerMid, foldPt);
+    addTri(innerR, foldPt, outerL2);
+    addTri(innerR, outerL2, tip[kp]);
   }
 
   // unique edges, classified by face adjacency

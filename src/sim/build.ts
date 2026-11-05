@@ -2,7 +2,7 @@ import type { KirigamiState } from "@kirigami/model/types.js";
 import { buildFoldNet, foldNetFromMesh, type FoldNet } from "./foldnet.js";
 import { buildModel, DEFAULT_PARAMS, type BarHingeModel, type SolverParams } from "./model.js";
 import { FoldSolver } from "./solver.js";
-import { add, distance, dot, normalize, scale, sub, vec3, type Vec3 } from "./vec3.js";
+import { add, cross, distance, dot, length, normalize, scale, sub, vec3, type Vec3 } from "./vec3.js";
 
 /** Sim material: vinyl is a flexible sheet, printed is rigid tiles on fabric hinges with thickness. */
 export type SimMaterial = "vinyl" | "printed";
@@ -27,7 +27,7 @@ export function buildFoldScene(state: KirigamiState, params: SolverParams = DEFA
 
 /**
  * Drive every node to an isometric goal pose built from the pyramid geometry (#14), in net units.
- * Lateral faces map rigidly onto pyramid faces, molecules fold flat into fins inside.
+ * Rim corners swing inward by a shared φ so molecule valleys fold to VALLEY_FOLD, short of π.
  */
 export function setupGuidedFold(model: BarHingeModel, net: FoldNet): void {
   const goal = pyramidGoal(net);
@@ -40,8 +40,36 @@ export function setupGuidedFold(model: BarHingeModel, net: FoldNet): void {
   }
 }
 
+/** Goal valley fold per molecule (rad), under the sim's MAX_FOLD of 2.7 with margin. */
+export const VALLEY_FOLD = 2;
+
 /** Isometric folded position of every FoldNet node, see setupGuidedFold. */
 export function pyramidGoal(net: FoldNet): Vec3[] {
+  // valley fold drops from π as φ grows, scan for the first φ reaching VALLEY_FOLD, then bisect
+  const STEP = 0.01;
+  let lo = -1;
+  let hi = -1;
+  for (let phi = STEP; phi < Math.PI / 2; phi += STEP) {
+    const placed = placePyramid(net, phi);
+    if (!placed) continue;
+    if (placed.valleyFold > VALLEY_FOLD) lo = phi;
+    else if (lo >= 0) {
+      hi = phi;
+      break;
+    }
+  }
+  if (hi < 0) throw new Error(`pyramidGoal: no rim swing folds the valleys to ${VALLEY_FOLD}`);
+  for (let i = 0; i < 50; i++) {
+    const mid = 0.5 * (lo + hi);
+    const placed = placePyramid(net, mid);
+    if (placed && placed.valleyFold > VALLEY_FOLD) lo = mid;
+    else hi = mid;
+  }
+  return placePyramid(net, hi)!.goal;
+}
+
+/** Place all nodes with rim corners swung out by phi. Null when no isometric fin exists at that angle. */
+function placePyramid(net: FoldNet, phi: number): { goal: Vec3[]; valleyFold: number } | null {
   const { N, R, H } = net.meta;
   const flat = net.vertices;
   const goal: (Vec3 | undefined)[] = new Array(flat.length);
@@ -86,52 +114,76 @@ export function pyramidGoal(net: FoldNet): Vec3[] {
     goal[t] = add(gMid, add(scale(gAlong, dot(d, fAlong)), scale(gUp, dot(d, fUp))));
   }
 
-  // Molecules: a flat-folded fin in Σ_k, tucked inside.
+  // swing w about edge p→q shared with (third, p, q); 0 keeps them coplanar, positive turns toward inward
+  const swing = (w: number, p: number, q: number, third: number, angle: number, inward: Vec3): Vec3 => {
+    const fe = normalize(sub(flat[q], flat[p]));
+    const fr = sub(flat[w], flat[p]);
+    const along = dot(fr, fe);
+    const across = length(sub(fr, scale(fe, along)));
+    const ge = normalize(sub(goal[q]!, goal[p]!));
+    const gt = sub(goal[third]!, goal[p]!);
+    const away = normalize(scale(sub(gt, scale(ge, dot(gt, ge))), -1));
+    let n = normalize(cross(ge, away));
+    if (dot(n, inward) < 0) n = scale(n, -1);
+    return add(goal[p]!, add(scale(ge, along), scale(add(scale(away, Math.cos(angle)), scale(n, Math.sin(angle))), across)));
+  };
+
+  let valleyFold = 0;
   for (let k = 0; k < N; k++) {
+    const kp = (k + 1) % N;
     const [oR, oL2] = net.basePairs[k];
     const f = net.valleyOuter[k];
-    const t = net.tips[k];
-    const t2 = net.tips[(k + 1) % N];
-    const m = net.edges.find((e) => e.assignment === "V" && (e.a === f || e.b === f));
-    if (!m) throw new Error(`pyramidGoal: molecule ${k} has no valley`);
-    const mid = m.a === f ? m.b : m.a;
+    const v = net.edges.find((e) => e.assignment === "V" && (e.a === f || e.b === f));
+    if (!v) throw new Error(`pyramidGoal: molecule ${k} has no valley`);
+    const mid = v.a === f ? v.b : v.a;
 
+    // Σ_k coords: ρ along the corner direction, z up, off = distance out of plane
     const u = vec3(Math.cos(baseAngle[k]), Math.sin(baseAngle[k]), 0);
     const n = vec3(-u.y, u.x, 0);
-    const inPlane = (rho: number, z: number): Vec3 => vec3(rho * u.x, rho * u.y, z);
-    const B = { rho: R, z: 0 };
-    const tg = goal[t]!;
-    const tOff = dot(tg, n);
-    const tIn = { rho: dot(tg, u), z: tg.z };
-    const midToTip = Math.sqrt(Math.max(0, flatDist(mid, t) ** 2 - tOff * tOff)); // in-plane reach to the tip
-    goal[mid] = inPlane(...tuckedIntersection(tIn, midToTip, B, flatDist(mid, oR), R, H));
-    const mg = goal[mid]!;
-    goal[f] = inPlane(...tuckedIntersection({ rho: dot(mg, u), z: mg.z }, flatDist(f, mid), B, flatDist(f, oR), R, H));
+    const inPlane = ([rho, z]: [number, number]): Vec3 => vec3(rho * u.x, rho * u.y, z);
+    const project = (p: Vec3) => ({ rho: dot(p, u), z: p.z, off: dot(p, n) });
+    const reach = (len: number, off: number): number => Math.sqrt(len * len - off * off);
 
-    // inner-rim corners keep their flat place in the (mid, outer, tip) plane, overlapping as in the flat net
-    for (const [tip, outer] of [
-      [t, oR],
-      [t2, oL2],
+    // each half's rim corner, swung inward toward Σ_k
+    const rims: number[] = [];
+    for (const [t, outer, faceOuter] of [
+      [net.tips[k], oR, net.basePairs[(k - 1 + N) % N][1]],
+      [net.tips[kp], oL2, net.basePairs[kp][0]],
     ]) {
-      const rim = other(mid, tip, outer);
-      const fe = normalize(sub(flat[tip], flat[mid]));
-      const fo = sub(flat[outer], flat[mid]);
-      const fw = normalize(sub(fo, scale(fe, dot(fo, fe))));
-      const fr = sub(flat[rim], flat[mid]);
-      const ge = normalize(sub(goal[tip]!, mg));
-      const go = sub(goal[outer]!, mg);
-      const gw = normalize(sub(go, scale(ge, dot(go, ge))));
-      goal[rim] = add(mg, add(scale(ge, dot(fr, fe)), scale(gw, dot(fr, fw))));
+      const rim = other(t, outer, faceOuter);
+      const side = Math.sign(dot(goal[t]!, n));
+      goal[rim] = swing(rim, t, outer, faceOuter, phi, scale(n, -side));
+      if (Math.sign(dot(goal[rim]!, n)) !== side) return null; // past Σ_k: the halves would cross
+      rims.push(rim);
     }
+
+    const rp = project(goal[rims[0]]!);
+    const fp = tuckedIntersection(rp, reach(flatDist(f, rims[0]), rp.off), { rho: R, z: 0 }, flatDist(f, oR), R, H);
+    if (!fp) return null;
+    goal[f] = inPlane(fp);
+    const mp = tuckedIntersection(rp, reach(flatDist(mid, rims[0]), rp.off), project(goal[f]!), flatDist(mid, f), R, H);
+    if (!mp) return null;
+    goal[mid] = inPlane(mp);
+
+    // valley fold = π minus the opening between the rim corners along the valley
+    const axis = normalize(sub(goal[f]!, goal[mid]!));
+    const [pa, pb] = rims.map((r) => {
+      const d = sub(goal[r]!, goal[mid]!);
+      return normalize(sub(d, scale(axis, dot(d, axis))));
+    });
+    valleyFold = Math.max(valleyFold, Math.PI - Math.acos(Math.max(-1, Math.min(1, dot(pa, pb)))));
   }
 
-  return goal.map((g, i) => {
-    if (!g) throw new Error(`pyramidGoal: node ${i} has no goal`);
-    return g;
-  });
+  return {
+    goal: goal.map((g, i) => {
+      if (!g) throw new Error(`pyramidGoal: node ${i} has no goal`);
+      return g;
+    }),
+    valleyFold,
+  };
 }
 
-/** Point in plane Σ (ρ, z) at r1 from c1 and r2 from c2, picking the one deeper inside the pyramid. */
+/** Point in plane Σ (ρ, z) at r1 from c1 and r2 from c2, deeper inside the pyramid. Null if none. */
 function tuckedIntersection(
   c1: { rho: number; z: number },
   r1: number,
@@ -139,15 +191,14 @@ function tuckedIntersection(
   r2: number,
   R: number,
   H: number,
-): [number, number] {
+): [number, number] | null {
   const dx = c2.rho - c1.rho;
   const dz = c2.z - c1.z;
   const d = Math.hypot(dx, dz);
   const a = (r1 * r1 - r2 * r2 + d * d) / (2 * d);
   const h2 = r1 * r1 - a * a;
-  // no intersection means no isometric fold, so throw
-  if (!(h2 > -1e-12 * r1 * r1)) throw new Error("pyramidGoal: molecule cannot fold flat isometrically");
-  const h = Math.sqrt(Math.max(0, h2));
+  if (!(h2 >= 0)) return null;
+  const h = Math.sqrt(h2);
   const px = c1.rho + (a * dx) / d;
   const pz = c1.z + (a * dz) / d;
   const cands: [number, number][] = [
