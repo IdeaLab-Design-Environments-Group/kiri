@@ -117,7 +117,7 @@ import {
   netTally,
   netlistTrouble,
   partsTally, railsReady,
-  statusLine, syncRouteHint, syncWireDelete, syncWireWidth,
+  statusLine, syncExportNote, syncRouteHint, syncWireDelete, syncWireWidth,
 } from "./electronics-presenters.js";
 // re-export the presenters so callers holding the modal can reach them
 export {
@@ -158,6 +158,7 @@ import { fillPadRows, netChildren } from "./electronics-pad-rows.js";
 import type { FoldFile } from "../model/fold-file.js";
 import { HOME, currentRoute, goToRoute, onRouteChange } from "./route.js";
 import { enterFocusScope } from "./dialog-focus.js";
+import { downloadBlob } from "./dom.js";
 
 /** Whether a key target is a text field, so shortcuts skip typing. Tag check for the test DOM */
 function isTyping(target: unknown): boolean {
@@ -1636,6 +1637,7 @@ export class ElectronicsModal {
 
   /** Redraw, then notify the controller, it pushes nothing back, so the redraw must happen here */
   private emit(replan: Replan = "auto"): void {
+    syncExportNote(this.overlay, ""); // an edit may have put something there to export: the old refusal is stale
     // render first, the nets panel reads derived rows from the new plan. Mark stale before rendering.
     // "now" forces a plan here. "later" and "none" draw via draw() so Auto cannot replan.
     if (replan === "now") this.forceReplan();
@@ -2160,19 +2162,10 @@ export class ElectronicsModal {
 
   /** Save the file if built and always write the status line */
   private saveExport(out: ExportResult): void {
-    if (out.filename && out.svg !== undefined) this.download(out.filename, out.svg);
+    const saved = !!out.filename && out.svg !== undefined;
+    if (saved) downloadBlob(out.filename!, new Blob([out.svg!], { type: "image/svg+xml" }));
     this.statusEl.textContent = out.message;
-  }
-
-  private download(filename: string, svg: string): void {
-    const url = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" }));
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
+    syncExportNote(this.overlay, saved ? "" : out.message); // a refusal is also written under the buttons
   }
 
 
