@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { buildScene } from "../../../src/sim/scene.js";
-import { meanTensileStrain, maxTensileStrain } from "../../../src/sim/strain.js";
+import { meanTensileStrain, maxTensileStrain, REFERENCE_ONLY_EXAMPLES } from "../../../src/sim/strain.js";
 import { FoldRunner } from "../../../src/sim/fold-run.js";
 import { kabsch, applyRigid } from "../../../src/pipeline/verify.js";
 import type { BarHingeModel } from "../../../src/sim/model.js";
@@ -31,7 +31,7 @@ const REACHABLE = [
  * Presets whose declared form isn't an isometry (akde-decagon: 118% worst bar, >5% on 130 of 140).
  * Held only to staying finite and not stretching past what their goal asks.
  */
-const UNREACHABLE = ["akde-hex.fkld", "akde-decagon-pyramid.fkld"];
+const UNREACHABLE = REFERENCE_ONLY_EXAMPLES; // the same list marks them reference only on load
 
 const GUIDED = [...REACHABLE, ...UNREACHABLE];
 
