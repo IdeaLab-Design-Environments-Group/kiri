@@ -15,6 +15,8 @@ import { ElectronicsModal } from "./view/electronics-modal.js";
 import { ExamplesPage } from "./view/examples-page.js";
 import { TutorialsPage } from "./view/tutorials-page.js";
 import { AppController } from "./controller/app-controller.js";
+import { createElectronicsPlanning } from "./services/electronics-service.js";
+import { backgroundOverlayPlanner } from "./services/folded-overlay-worker.js";
 
 const app = document.getElementById("app");
 if (!app) throw new Error("Missing #app root");
@@ -57,8 +59,10 @@ const reportFailure = (what: string, reason: unknown): void => {
 window.addEventListener("error", (e) => reportFailure("Uncaught error", e.error ?? e.message));
 window.addEventListener("unhandledrejection", (e) => reportFailure("Unhandled rejection", e.reason));
 
-// ---- Controller -----------------------------------------------------------
-const controller = new AppController(store, convert, viewer, simModal, exportModal, patternEditor, electronics);
+// Controller
+// route the folded copper in a Web Worker when available, big boards take seconds (#21)
+const planning = createElectronicsPlanning(backgroundOverlayPlanner() ?? undefined);
+const controller = new AppController(store, convert, viewer, simModal, exportModal, patternEditor, electronics, planning);
 
 // load a picked example like the bundled sample
 examples.onPick((slug) => void controller.loadExample(slug));

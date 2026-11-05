@@ -95,7 +95,7 @@ export class AppController {
     // one material app-wide. The printed build has hinge gaps between tiles and vinyl does not,
     // so routing and folding have to use the same one
     this.electronics.onMaterialChange((material) => this.store.update({ simMaterial: material }));
-    // Folded form: the model page's 3D sim with the planned copper on it, planned at any LED count.
+    // Folded form: 3D sim with planned copper. A background planner opens it at once, copper follows.
     this.electronics.onOpenForm(() => {
       this.electronics.close();
       const { model, viewerShown } = this.store.getState();
@@ -145,6 +145,9 @@ export class AppController {
       force,
       onWarning: (message) => { seen.msg = message; seen.kind = "bad"; },
       onDeferred: (message) => { seen.msg = message; seen.kind = ""; },
+      onBusy: (message) => { seen.msg = message; seen.kind = ""; },
+      // a plan landed for the current inputs, so re-render
+      onPlanned: () => this.render(this.store.getState()),
     });
     const warning = seen.msg;
     // Showing a warning is a store update too, so report each distinct warning once.
