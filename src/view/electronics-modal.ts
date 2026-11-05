@@ -296,6 +296,8 @@ export class ElectronicsModal {
   private materialHandler: (m: SimMaterial) => void = () => {};
   /** Asked for the folded form of the current build */
   private formHandler: () => void = () => {};
+  /** Called when Route is pressed, so the folded copper can plan too */
+  private routeHandler: () => void = () => {};
   /** Last tap's pick, an LED or a rail part, or null */
   private selected: Selection | null = null;
   /**
@@ -464,7 +466,8 @@ export class ElectronicsModal {
       this.autoButtons.set(on, btn);
     }
     this.routeBtn = this.overlay.querySelector<HTMLButtonElement>(".el-route")!;
-    this.routeBtn.addEventListener("click", () => this.routeNowWithFeedback());
+    // notify the app first so the folded copper plan starts before this blocks
+    this.routeBtn.addEventListener("click", () => { this.routeHandler(); this.routeNowWithFeedback(); });
     this.overlay.querySelector(".el-route-clear")!.addEventListener("click", () => this.clearRoutes());
     for (const btn of this.overlay.querySelectorAll<HTMLButtonElement>(".el-place")) {
       const mode = btn.dataset.place === "free" ? "free" : "gap";
@@ -657,6 +660,11 @@ export class ElectronicsModal {
   /** Called when Folded form is pressed */
   onOpenForm(handler: () => void): void {
     this.formHandler = handler;
+  }
+
+  /** Called when Route is pressed, the controller plans folded copper too */
+  onRoute(handler: () => void): void {
+    this.routeHandler = handler;
   }
 
   /** Set the print size and re-plan, since tape is a fixed 3.25mm whatever the sheet */
