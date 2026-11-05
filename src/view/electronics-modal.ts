@@ -1,7 +1,7 @@
 /**
  * Electronics editor: place LEDs, the battery and parts on the flat pattern and plan their copper.
- * Copper is planned only by the Route button. Auto replans placement edits, never net edits.
- * See autoRoute, Replan, replan. Coordinates are flat pattern mm.
+ * Copper is planned only by Route. Net edits always wait. LEDs and the battery wait until both exist,
+ * then Auto plans. Coordinates are flat pattern mm.
  */
 import {
   type Circuit,
@@ -112,7 +112,7 @@ import {
   netPanelRows,
   netTally,
   netlistTrouble,
-  partsTally,
+  partsTally, railsReady,
   statusLine, syncRouteHint, syncWireDelete, syncWireWidth,
 } from "./electronics-presenters.js";
 // re-export the presenters so callers holding the modal can reach them
@@ -1050,8 +1050,8 @@ export class ElectronicsModal {
       this.runCommand(appendLed(led));
       this.select({ kind: "led", index: this.circuit.leds.length - 1 });
     }
-    // battery and LEDs only join PWR and GND, so defer like a net edit, see Replan
-    this.emit("later");
+    // LED or battery defers until both exist, then plans like any placement (#37)
+    this.emit(railsReady(this.circuit) ? "auto" : "later");
   }
 
   /** Router positions for placed library parts, defaults to empty for older plans */

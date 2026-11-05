@@ -281,6 +281,15 @@ export function buildPadRows(
   };
 }
 
+/** PWR and GND rails are worth planning: a battery and at least one LED (#37) */
+export function railsReady(circuit: Circuit): boolean {
+  return !!circuit.battery && hasLed(circuit);
+}
+
+function hasLed(circuit: Circuit): boolean {
+  return circuit.leds.length > 0 || (circuit.parts ?? []).some((p) => /^LED/.test(p.component));
+}
+
 /** Netlist faults from resolveNetlist (via planRoutes netFaults) as one sentence */
 export function netlistTrouble(circuit: Circuit, routed: RoutedCircuit): string {
   // an empty net is not a fault, only a net with one pad. Seeded PWR and GND start empty
@@ -368,9 +377,12 @@ export function statusLine(input: StatusInput): string {
           ? " · tap to lay a point, tap the last one or press Enter to finish"
           : " · tap the pattern to start a wire";
   }
-  msg += netlistTrouble(circuit, routed);
+  // skip stale netlist faults while Auto waits for the other half of the rails
+  const waiting = input.autoRoute && input.stale && !!circuit.battery !== hasLed(circuit);
+  if (!waiting) msg += netlistTrouble(circuit, routed);
   // stale warning before the selection hint since it is about the whole drawing
-  if (input.stale) msg += " · copper is out of date — press Route";
+  if (waiting) msg += " · copper is planned once there is an LED and a battery — or press Route";
+  else if (input.stale) msg += " · copper is out of date — press Route";
   else if (!input.autoRoute) msg += " · routing on request";
   const sel = input.selected;
   const picked = input.picked;
