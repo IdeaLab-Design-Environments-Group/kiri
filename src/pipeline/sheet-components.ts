@@ -1,6 +1,6 @@
 /** Connected pieces of a cut sheet. Union-find, no string keys, since the relief search calls it a lot. */
 
-import type { TriMesh } from "./types.js";
+import type { MeshTopology, TriMesh } from "./types.js";
 
 /** Label faces by shared-edge connectivity, numbered by lowest face index. */
 export function labelComponents(mesh: TriMesh): { count: number; label: number[] } {
@@ -41,4 +41,30 @@ export function labelComponents(mesh: TriMesh): { count: number; label: number[]
     label.push(r === f ? count++ : label[r]);
   }
   return { count, label };
+}
+
+/** True if cutting along cutEdges keeps the faces in one piece. Vents can't fix a failure here. */
+export function cutKeepsOnePiece(mesh: TriMesh, topo: MeshTopology, cutEdges: Iterable<number>): boolean {
+  const cut = new Set(cutEdges);
+  const parent: number[] = [];
+  for (let f = 0; f < mesh.faces.length; f++) parent.push(f);
+  const find = (x: number): number => {
+    while (parent[x] !== x) {
+      parent[x] = parent[parent[x]];
+      x = parent[x];
+    }
+    return x;
+  };
+  let pieces = mesh.faces.length;
+  for (let e = 0; e < topo.edges.length; e++) {
+    const ef = topo.edges[e].faces;
+    if (ef.length !== 2 || cut.has(e)) continue;
+    const a = find(ef[0]);
+    const b = find(ef[1]);
+    if (a !== b) {
+      parent[a] = b;
+      pieces--;
+    }
+  }
+  return pieces <= 1;
 }
