@@ -2,7 +2,7 @@
  * Controller: turns view intents into service calls and store updates, and pushes state to every view.
  * Use-case logic lives in src/services.
  */
-import { type AppState, AppStore, type CircuitSide } from "../model/app-store.js";
+import { type AppState, AppStore, type CircuitSide, type StatusKind } from "../model/app-store.js";
 import { deriveFacts } from "../model/derive-facts.js";
 import { type FoldFile, type LoadedModel } from "../model/fold-file.js";
 import { canSimulate } from "../sim/index.js";
@@ -95,9 +95,11 @@ export class AppController {
     // one material app-wide. The printed build has hinge gaps between tiles and vinyl does not,
     // so routing and folding have to use the same one
     this.electronics.onMaterialChange((material) => this.store.update({ simMaterial: material }));
-    // "Folded form": the model page's 3D sim on the editor's material, with the planned copper
+    // Folded form: the model page's 3D sim with the planned copper on it, planned at any LED count.
     this.electronics.onOpenForm(() => {
       this.electronics.close();
+      const { model, viewerShown } = this.store.getState();
+      this.sim.setTraces(this.tracesForSim(resolveElectronicsTarget(model, viewerShown)?.object ?? null, true));
       void this.sim.open();
     });
 
@@ -132,22 +134,26 @@ export class AppController {
   }
 
   /** Planned copper pinned to the mesh for the sim, routed here since the modal may never open */
-  private tracesForSim(fold: FoldFile | null): AnchoredMesh[] {
+  private tracesForSim(fold: FoldFile | null, force = false): AnchoredMesh[] {
     const { circuits, circuitSide, simTileGap } = this.store.getState();
-    const seen: { msg: string | null } = { msg: null };
+    const seen: { msg: string | null; kind: StatusKind } = { msg: null, kind: "" };
     const traces = this.electronicsPlanning.foldedOverlay({
       fold,
       circuit: circuits[circuitSide],
       tileGap: simTileGap,
       sheetMm: this.exporter.printSizeMm(),
-      onWarning: (message) => (seen.msg = message),
+      force,
+      onWarning: (message) => { seen.msg = message; seen.kind = "bad"; },
+      onDeferred: (message) => { seen.msg = message; seen.kind = ""; },
     });
     const warning = seen.msg;
-    // Render runs on every store update, and showing the warning is itself an update: report each distinct
-    // warning once, and forget it as soon as planning succeeds again.
+    // Showing a warning is a store update too, so report each distinct warning once.
     if (warning !== this.lastCopperWarning) {
+      // drop a stale "copper missing" line once the copper is there
+      const stale = this.lastCopperWarning;
       this.lastCopperWarning = warning;
-      if (warning) this.store.setStatus(warning, "bad");
+      if (warning) this.store.setStatus(warning, seen.kind);
+      else if (stale !== null && this.store.getState().status.msg === stale) this.store.setStatus("");
     }
     return traces;
   }

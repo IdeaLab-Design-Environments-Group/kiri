@@ -40,7 +40,14 @@ export interface FoldedOverlayInput {
   sheet?: SheetSpec;
   /** Called with a short message when the copper could not be planned (the overlay is then empty). */
   onWarning?: (message: string) => void;
+  /** Plan even at DEFERRED_OVERLAY_LEDS or more LEDs. */
+  force?: boolean;
+  /** Called when a big board's plan is deferred until requested (overlay empty). */
+  onDeferred?: (message: string) => void;
 }
+
+/** From this many LEDs the folded overlay plans only on request (#21). Matches BUSY_FEEDBACK_LEDS. */
+export const DEFERRED_OVERLAY_LEDS = 8;
 
 /** Memoized folded overlay planning, one per controller. */
 export function createElectronicsPlanning(): ElectronicsPlanningAdapter {
@@ -48,8 +55,8 @@ export function createElectronicsPlanning(): ElectronicsPlanningAdapter {
 }
 
 /**
- * Run plan only when an input changes identity. Store replaces inputs, never mutates them.
- * Failed plans are cached with their warning, which repeats on every reuse.
+ * Run plan only when an input changes identity. Failed plans are cached with their warning.
+ * Boards of DEFERRED_OVERLAY_LEDS or more need force, deferral itself is not cached.
  */
 export function memoizeFoldedOverlay(
   plan: (input: FoldedOverlayInput) => AnchoredMesh[],
@@ -63,6 +70,11 @@ export function memoizeFoldedOverlay(
       && last.input.sheetMm === input.sheetMm
       && last.input.sheet === input.sheet;
     if (!same) {
+      const leds = input.circuit?.leds.length ?? 0;
+      if (!input.force && leds >= DEFERRED_OVERLAY_LEDS) {
+        input.onDeferred?.(`${leds} LEDs: routing them takes a while, so the folded copper is planned on request. Press Folded form in Electronics to see it.`);
+        return [];
+      }
       let warning: string | null = null;
       const traces = plan({ ...input, onWarning: (message) => (warning = message) });
       last = { input, traces, warning };
