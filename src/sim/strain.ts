@@ -42,6 +42,6 @@ export function maxTensileStrain(m: BarHingeModel): number {
 
 /**
  * Examples whose declared form is not an isometry of their net, so no fold reaches it (#14, #24).
- * Goal stretch 34% (hex), 118% (decagon). Remove a name once its regenerated file folds.
+ * Hex goal asks 34% stretch. Remove a name once its regenerated file folds.
  */
-export const REFERENCE_ONLY_EXAMPLES: readonly string[] = ["akde-hex.fkld", "akde-decagon-pyramid.fkld"];
+export const REFERENCE_ONLY_EXAMPLES: readonly string[] = ["akde-hex.fkld"];

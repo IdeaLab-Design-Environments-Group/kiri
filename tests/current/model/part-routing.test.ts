@@ -290,13 +290,8 @@ describe("model/part-routing", () => {
     // no pattern gained or lost an LED, hinge length is what limits akde-square-pyramid and bistable-star
     const before: [string, number, number, number][] = [
       ["akde-decagon-pyramid", 1, 2, 75.47206013267432],
-      // Re-recorded on 2026-11-03, when the router began refusing PWR touching GND. akde-decagon at three
-      // went 6 runs / 403 units -> 5 / 913: the old plan had 4 PWR/GND contacts, and avoiding them costs
-      // the copper. akde-hex and church at three grew 6% and 51%; puffin at three lost a run.
-      // Re-recorded on 2026-11-04, for LED legs laid through the run that passes the pad instead of as a
-      // separate stub: akde-hex at three 6 -> 5 runs and 371.86 -> 369.04, house 6 -> 5 and 4.39 -> 4.36,
-      // akde-decagon 913.04 -> 912.33 (5 runs still). Nothing moved at one LED, nor on church or puffin.
-      ["akde-decagon-pyramid", 3, 5, 912.332282491698],
+      // re-recorded for PWR/GND refusal, LED legs through the run and akde-decagon (#14)
+      ["akde-decagon-pyramid", 3, 3, 221.974738993651],
       ["akde-hex", 1, 2, 105.15717799886949],
       ["akde-hex", 3, 5, 369.04272592190995],
       ["akde-square-pyramid", 1, 0, 0],

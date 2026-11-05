@@ -25,12 +25,10 @@ const REACHABLE = [
   "puffin.fkld",
   "bistable-star-tiling.fkld",
   "kirigami-flap.fkld",
+  "akde-decagon-pyramid.fkld",
 ];
 
-/**
- * Presets whose declared form isn't an isometry (akde-decagon: 118% worst bar, >5% on 130 of 140).
- * Held only to staying finite and not stretching past what their goal asks.
- */
+/** Non-isometric declared forms (akde-hex: 34% worst bar), held to finite, bounded stretch */
 const UNREACHABLE = REFERENCE_ONLY_EXAMPLES; // the same list marks them reference only on load
 
 const GUIDED = [...REACHABLE, ...UNREACHABLE];
@@ -196,7 +194,7 @@ describe("the fold path is physical, not a blend between keyframes", () => {
     it(`${name}: sheet neither stretches nor crushes along the way`, { timeout: 120_000 }, () => {
       const r = settled(name).ramp;
 
-      // these five stay at 0.00–0.44% stretch, their forms are exact isometries
+      // these six stay at 0.00–0.44% stretch, their forms are exact isometries
       expect(r.pathStretch).toBeLessThan(0.04);
 
       // fold-line crush bound
@@ -208,7 +206,7 @@ describe("the fold path is physical, not a blend between keyframes", () => {
 
     it(`${name}: still lands its declared form after the guide lets go`, { timeout: 120_000 }, () => {
       const r = settled(name).ramp;
-      // 0.0–6.5% of span across the five after release, a sprung fold lands far outside
+      // 0.0–6.5% of span across the six after release, a sprung fold lands far outside
       expect(r.goalOff).toBeLessThan(0.09);
     });
   }
@@ -216,14 +214,14 @@ describe("the fold path is physical, not a blend between keyframes", () => {
 
 describe("a folded form the sheet could not reach is reported, not hidden", () => {
   // decides once which presets are reachable, splitting REACHABLE from UNREACHABLE
-  it("the five reachable presets declare exact isometries", () => {
+  it("the six reachable presets declare exact isometries", () => {
     for (const name of REACHABLE) {
       expect(goalTensileDemand(buildScene(load(name))!.scene.model)).toBeLessThan(0.01);
     }
   });
 
-  it("both AKDE presets declare a form their own flat net cannot make", () => {
-    // akde-hex asks 34% of its worst bar, akde-decagon 118%; a smaller timestep doesn't help
+  it("akde-hex declares a form its own flat net cannot make", () => {
+    // akde-hex asks 34% of its worst bar, a smaller timestep doesn't help
     for (const name of UNREACHABLE) {
       expect(goalTensileDemand(buildScene(load(name))!.scene.model)).toBeGreaterThan(0.2);
     }
@@ -291,7 +289,7 @@ describe("folded layers do not end up on the wrong side of each other", () => {
 
   for (const name of REACHABLE) {
     it(`${name}: layers rest against each other, not through`, { timeout: 120_000 }, () => {
-      // zero on four of five, puffin allows 8 since contact is vertex-vs-triangle only, no continuous detection
+      // zero on five of six, puffin allows 8 since contact is vertex-vs-triangle only, no continuous detection
       expect(wrongSidePairs(settled(name).scene.model)).toBeLessThanOrEqual(name === "puffin.fkld" ? 8 : 0);
     });
   }

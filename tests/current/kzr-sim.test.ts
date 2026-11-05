@@ -44,9 +44,24 @@ describe("kirigamizer app sim path (src/sim via scene.buildScene)", () => {
     expect(maxTensileStrain(model)).toBeLessThan(0.12);
   });
 
-  // akde-hex and decagon are reference-only (#14): their goals aren't isometric to the flat net
-  // once a regenerated file passes mean < 0.05, max < 0.12, move it to REACHABLE in fold-realism.test.ts
-  it("hex and decagon goal poses are not isometric (reference-only, known gap)", () => {
+  // decagon regenerated (#14): goal is isometric, valleys at 2 rad, settles within pyramid bounds
+  it("folds the AKDE decagon guided, within the pyramid's strain bounds", { timeout: 30000 }, () => {
+    const built = buildScene(loadExample("akde-decagon-pyramid.fkld"))!;
+    expect(built.mode).toBe("guided");
+    const { model, solver } = built.scene;
+    const flat = model.position.slice();
+    model.position.set(model.goal);
+    expect(maxTensileStrain(model)).toBeLessThan(1e-4);
+    model.position.set(flat);
+    solver.solve(16000, 1);
+    expect(meanTensileStrain(model)).toBeLessThan(0.05);
+    expect(maxTensileStrain(model)).toBeLessThan(0.12);
+  });
+
+  // akde-hex stays reference-only (#14), its goal isn't isometric (mean 0.054, max 0.336)
+  // once it passes mean < 0.05, max < 0.12, move it to REACHABLE in fold-realism.test.ts
+  it("hex goal pose is not isometric (reference-only, known gap)", () => {
+    expect(REFERENCE_ONLY_EXAMPLES).toEqual(["akde-hex.fkld"]);
     for (const name of REFERENCE_ONLY_EXAMPLES) {
       const { model } = buildScene(loadExample(name))!.scene;
       model.position.set(model.goal);

@@ -15,23 +15,8 @@ const FOLD_EASE = 0.05;
 /** End a frame early once a node moves this fraction of the span, so the guide-release snap is drawn. */
 const FAST_MOTION = 0.01;
 /**
- * The same cap while the fold is still travelling to the target, for a model whose guide is kinematic.
- *
- * `FAST_MOTION` binds on almost every frame of a ramp, so it, not the ease, set how fast the fold followed the
- * slider: on house the fold trailed a steady drag by 60% of the whole fold. Raising it does not change a single
- * solver step, only how many run before a frame is drawn, and a kinematic guide carries the sheet along a path,
- * so how quickly the path is walked does not change which pose it arrives at. Measured on every bundled example
- * that has one: settled pose within 0.04% of a span of the old cadence, and the fold trails a steady drag by
- * about half as much (house 60% of the fold behind, now 22%; clock-case 72%, now 42%).
- *
- * Not higher, because the price is paid per frame: more of the 80 steps run before each draw. At 4% the lag
- * falls to its floor (21%, set by the ease) but a frame on puffin or teapot-body averages 10-13 ms against
- * 3-4 ms, which is most of a 60fps frame. At 2% the same frames average 6-7 ms.
- *
- * Not for a `chord` guide (akde-decagon-pyramid, akde-hex, bistable-star-tiling): the same change moved the
- * AKDE ones to a different settled pose, 4% to 44% of a span, which is the wrong-branch failure the header
- * describes. They keep {@link FAST_MOTION} throughout. Raising the EASE instead, which is what "close big gaps
- * faster" amounts to, moved even kinematic poses (bat-wing-left, 5%), so the ease is left alone too.
+ * Frame motion cap during the ramp for kinematic guides, so the fold keeps up with the slider.
+ * Chord guides keep FAST_MOTION, a higher cap changes their settled pose.
  */
 const RAMP_MOTION = 0.02;
 /** Steps between motion checks within a frame. */
