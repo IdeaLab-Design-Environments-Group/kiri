@@ -847,6 +847,7 @@ export function buildCopperCarrierExport(
     if (ring.length < 3) return true;
     // only the other net's runs block a tab, same-net runs overlap by design
     const others = rings.filter((r, i) => i !== ri && r.net !== net).map((r) => r.ring);
+    const mates = rings.filter((r, i) => i !== ri && r.net === net).map((r) => r.ring);
     // tabs this run earns by perimeter, kept modest since each is snipped by hand
     let perimeter = 0;
     for (let i = 0; i < ring.length; i++) {
@@ -859,7 +860,7 @@ export function buildCopperCarrierExport(
     const picks: { index: number; side: Side; path: Vec2[] }[] = [];
     const taken = [...avoid];
     for (let t = 0; t < want; t++) {
-      const choice = pickTab(ring, others, win, tape, taken, chosen, partEnds);
+      const choice = pickTab(ring, others, win, tape, taken, chosen, partEnds, mates);
       if (!choice) break;
       const poor = !choice.clear || choice.onComponent || choice.overComponent;
       if (t === 0 && poor && spare && rings.some((_, j) => fused(ri, j))) return false;

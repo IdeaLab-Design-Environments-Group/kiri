@@ -41,6 +41,8 @@ export function pickTab(
   placed: { side: Side; path: Vec2[] }[] = [],
   /** Part pads a tab should avoid gripping. Softer than `avoid`, a clear tab here beats crossing a net. */
   noGrip: Vec2[] = [],
+  /** Other runs on this run's net, which anchors avoid where possible. */
+  mates: Vec2[][] = [],
 ): {
   index: number;
   side: Side;
@@ -56,8 +58,9 @@ export function pickTab(
   // nine offsets do as well as twenty-four
   const SIDE_STEPS = [0, 1.5, -1.5, 3, -3, 5, -5, 8, -8];
   const candidates: { index: number; side: Side; step: number; reach: number }[] = [];
-  ring.forEach((p, i) => {
-    if (onComponent(p)) return; // a pad or a terminal: grip the trace elsewhere
+  /** All anchor, wall and sideways-step combos, minus anchors `skip` rejects. */
+  const gather = (skip: (p: Vec2) => boolean): void => ring.forEach((p, i) => {
+    if (skip(p)) return;
     const dist: [Side, number][] = [
       ["left", p.x - win.x0], ["right", win.x1 - p.x],
       ["top", p.y - win.y0], ["bottom", win.y1 - p.y],
@@ -69,22 +72,16 @@ export function pickTab(
       }
     }
   });
+  /** Where this run meets its own net. A tab here gets clipped by the other run and leaves the outline open. */
+  const inJunction = (p: Vec2): boolean =>
+    mates.some((m) => pointInRing(p, m) || m.some((q, k) => ptSegDist(p, q, m[(k + 1) % m.length]!) < tapeW));
+  gather((p) => onComponent(p) || inJunction(p)); // a pad or a terminal: grip the trace elsewhere
+  if (!candidates.length) gather(onComponent); // nowhere else to grip: a junction it is
   let forcedOntoComponent = false;
   if (!candidates.length) {
     // whole run sits on components, so retry without the exclusion and flag it
     forcedOntoComponent = true;
-    ring.forEach((p, i) => {
-      const dist: [Side, number][] = [
-        ["left", p.x - win.x0], ["right", win.x1 - p.x],
-        ["top", p.y - win.y0], ["bottom", win.y1 - p.y],
-      ];
-      for (const [side, d] of dist) {
-        if (d < 0) continue;
-        for (const step of SIDE_STEPS) {
-          candidates.push({ index: i, side, step, reach: d + Math.abs(step) * tapeW });
-        }
-      }
-    });
+    gather(() => false);
   }
   // charge for crowded walls in tape widths, enough to shift a tab to another wall
   const crowd = (side: Side): number => placed.filter((q) => q.side === side).length;
@@ -209,6 +206,15 @@ function segSegDist(a: Vec2, b: Vec2, c: Vec2, d: Vec2): number {
   // crossing segments are at distance 0
   if (segsIntersect(a, b, c, d)) return 0;
   return Math.min(ptSegDist(a, c, d), ptSegDist(b, c, d), ptSegDist(c, a, b), ptSegDist(d, a, b));
+}
+
+function pointInRing(p: Vec2, ring: Vec2[]): boolean {
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const a = ring[i]!, b = ring[j]!;
+    if ((a.y > p.y) !== (b.y > p.y) && p.x < ((b.x - a.x) * (p.y - a.y)) / (b.y - a.y) + a.x) inside = !inside;
+  }
+  return inside;
 }
 
 function ptSegDist(p: Vec2, a: Vec2, b: Vec2): number {

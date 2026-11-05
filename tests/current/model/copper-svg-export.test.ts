@@ -1054,6 +1054,23 @@ describe("model/copper-svg-export", () => {
     expect(out.unclosedCuts).toBe(0);
   });
 
+  it("leaves no more cuts unclosed at twelve LEDs than it did when measured", { timeout: 60_000 }, () => {
+    // open ends from tabs anchored on same-net junctions, puffin's are strips in its head. Shrink only
+    const budget: Record<string, number> = {
+      "house.fkld": 0,
+      "church.fkld": 0,
+      "puffin.fkld": 8,
+      "akde-hex.fkld": 2,
+      "akde-square-pyramid.fkld": 0,
+      "akde-decagon-pyramid.fkld": 2,
+    };
+    for (const [name, want] of Object.entries(budget)) {
+      const { fold, traces, tapeW, keepOff, pads } = planned(name, 12);
+      const out = buildCopperCarrierExport(fold, traces, tapeW, "k", keepOff, undefined, undefined, pads);
+      expect(out.unclosedCuts, `${name}: fragments that would not close`).toBeLessThanOrEqual(want);
+    }
+  });
+
   it("spreads its tabs over the walls instead of stacking them on one", () => {
     // tabs sorted by distance alone pile onto the nearest wall, and stacked tabs can't be snipped apart
     const toSeg = (p: Vec2, a: Vec2, b: Vec2): number => {
