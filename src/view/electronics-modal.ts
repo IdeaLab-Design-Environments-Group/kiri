@@ -31,6 +31,7 @@ import {
   appendLed,
   appendLegacyPart,
   appendPlacedPart,
+  appendPlacedParts,
   assignPad as assignPadCommand,
   clearPlacedCircuit,
   cloneCircuit,
@@ -81,6 +82,8 @@ import {
 } from "../model/electronics-design.js";
 import { footprintById } from "../model/library.js";
 import { mountingHint, mountingOf } from "../model/part-mounting.js";
+import { withSocket } from "../model/socket-seat.js";
+import { socketAction } from "./socket-action.js";
 import {
   BLOCKED,
   BLOCKED_SHOWN,
@@ -273,6 +276,8 @@ export class ElectronicsModal {
   private tool: Tool = "led";
   /** Gap by default, since a fold is where copper most wants to cross */
   private placeMode: PlaceMode = "gap";
+  /** Drop the armed part with its socket (#36). Cleared by arming anything */
+  private withSocketArmed = false;
   private viewMode: ViewMode = "strips";
   /** Cut mirror per axis, off by default */
   private mirror: Mirror = { x: false, y: false };
@@ -711,6 +716,7 @@ export class ElectronicsModal {
     // Arming anything is the end of browsing the library, whichever control did it.
     if (this.menuOpen) this.setMenuOpen(false);
     this.tool = tool;
+    this.withSocketArmed = false;
     // arming a tool means placing, so the picked part no longer swallows the next tap
     this.selectedByPick = false;
     // disarming the wire tool abandons a half-drawn wire
@@ -778,7 +784,7 @@ export class ElectronicsModal {
     armed: Component | undefined,
   ): void {
     this.partMenu.innerHTML = "";
-    this.partTrigger.textContent = armed ? partLabel(armed) : "Pick a part…";
+    this.partTrigger.textContent = armed ? partLabel(armed) + (this.withSocketArmed ? " + socket" : "") : "Pick a part…";
     this.partTrigger.classList.toggle("is-empty", !armed);
 
     for (const { label } of PART_GROUPS) {
@@ -803,6 +809,9 @@ export class ElectronicsModal {
         row.classList.toggle("is-armed", isArmed);
         row.addEventListener("click", () => this.chooseFromMenu(c.id));
         body.appendChild(row);
+        // Arming clears the pairing, so "+ socket" sets it after arming the part.
+        const pair = socketAction(c.id, (id) => { this.chooseFromMenu(id); this.withSocketArmed = true; this.fillPalette(); });
+        if (pair) body.appendChild(pair);
       }
     }
     if (shown.length === 0) this.addShelf("No part matches", 0, false, true);
@@ -868,6 +877,14 @@ export class ElectronicsModal {
     this.armPicked();
     this.setMenuOpen(false);
     this.fillPalette();
+  }
+
+  /** Place a library part, plus socket if armed, and select it as one edit */
+  private dropPart(part: PlacedPart): void {
+    const parts = this.withSocketArmed ? withSocket(part, this.tapeW(), this.tapeMm()) : [part];
+    const at = (this.circuit.parts ?? []).length;
+    this.runCommand(appendPlacedParts(parts));
+    this.select({ kind: "part", index: at + parts.length - 1 });
   }
 
   private toggleMenu(): void {
@@ -974,10 +991,8 @@ export class ElectronicsModal {
     }
     const part = this.activePart();
     if (part) {
-      // near a rail the part is stored as a point and snapped to the nearest run at plan time.
-      // Away from rails it stands free on the sheet, wired by nets or drawn copper.
-      const placed = this.circuit.parts ?? [];
-      // gap mode: stand the part on the hinge, turned to cross it, stored as free with that angle
+      // near a rail the part is stored as a point and snapped at plan time. Away from rails it stands free.
+      // Gap mode stands it on the hinge, turned to cross it, stored free with that angle.
       if (this.placeMode === "gap") {
         const hit = nearestGap(this.gaps, flat);
         if (!hit || hit.dist > this.pickRadius()) return;
@@ -985,8 +1000,7 @@ export class ElectronicsModal {
         // perpendicular to the hinge so a pad lands on each tile
         const rot = ((Math.atan2(q.x - p.x, -(q.y - p.y)) * 180) / Math.PI + 360) % 360;
         const mid = { x: (p.x + q.x) / 2, y: (p.y + q.y) / 2 };
-        this.runCommand(appendPlacedPart({ component: part.id, x: mid.x, y: mid.y, free: true, rot }));
-        this.select({ kind: "part", index: placed.length });
+        this.dropPart({ component: part.id, x: mid.x, y: mid.y, free: true, rot });
         this.emit();
         return;
       }
@@ -1000,8 +1014,7 @@ export class ElectronicsModal {
       const seat: PlacedPart = onRail
         ? { component: part.id, x: near!.point.x, y: near!.point.y, rot: near!.rot }
         : { component: part.id, x: flat.x, y: flat.y, free: true };
-      this.runCommand(appendPlacedPart(seat));
-      this.select({ kind: "part", index: placed.length });
+      this.dropPart(seat);
       this.emit();
       return;
     }

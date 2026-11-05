@@ -1191,6 +1191,20 @@ body.is-electronics .app-legend {
   cursor: default;
 }
 .el-part-row.is-dead:hover { background: none; color: var(--muted, #98a2b3); }
+/* place a plug-in board with its socket (#36) */
+.el-part-with-socket {
+  align-self: flex-start;
+  margin: 0 0 0.25rem 1.5rem;
+  padding: 0.1rem 0.45rem;
+  font: inherit;
+  font-size: 0.72rem;
+  border: 1px solid var(--border, #d0d5dd);
+  border-radius: 999px;
+  background: var(--surface, #fff);
+  color: var(--accent-strong, #1741c4);
+  cursor: pointer;
+}
+.el-part-with-socket:hover { background: var(--accent-soft, #eef3ff); }
 /* large library, so search plus a grouped list, with a count of what is on offer */
 .el-part-search {
   font: inherit;
