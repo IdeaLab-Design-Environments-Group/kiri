@@ -288,8 +288,11 @@ describe("model/copper-svg-export", () => {
     });
 
     it("tabs at the tape's own width, clear of the other net, using whichever wall is free", { timeout: 90_000 }, () => {
-      // tabs across another net short it, all at 0 (a spur fused to a held run needs no tab)
-      const budget: Record<string, number> = { "akde-hex.fkld": 0, "house.fkld": 0, "church.fkld": 0 };
+      // tabs across another net short it, all pinned at 0
+      const budget: Record<string, number> = {
+        "akde-hex.fkld": 0, "house.fkld": 0, "church.fkld": 0,
+        "puffin.fkld": 0, "akde-square-pyramid.fkld": 0, "akde-decagon-pyramid.fkld": 0,
+      };
       for (const [name, want] of Object.entries(budget)) {
         const { fold, traces, tapeW } = planned(name, 12);
         const out = buildCopperCarrierExport(fold, traces, tapeW);
@@ -308,13 +311,13 @@ describe("model/copper-svg-export", () => {
     });
 
     it("grips the trace body, never a pad or a battery terminal", { timeout: 60_000 }, () => {
-      // tabs must avoid pads, the outermost points of every run. Zero except puffin, one run all under a part
+      // tabs on pads sit under the LED, pads are the nearest-wall search's first hit
       const budget: Record<string, number> = {
         "house.fkld": 0,
         "church.fkld": 0,
         "akde-hex.fkld": 0,
         "akde-square-pyramid.fkld": 0,
-        "puffin.fkld": 2,
+        "puffin.fkld": 0,
       };
       for (const [name, want] of Object.entries(budget)) {
         const { fold, traces, tapeW, keepOff } = planned(name, 12);
@@ -350,14 +353,14 @@ describe("model/copper-svg-export", () => {
     });
 
     it("does not run a tab over a pad or a terminal", { timeout: 30000 }, () => {
-      // the whole tab must stay off parts on its way to the wall. Zero except crowded puffin
+      // tab must not cross parts on its way to the wall either, all read 0
       const budget: Record<string, number> = {
         "house.fkld": 0,
         "church.fkld": 0,
         "akde-hex.fkld": 0,
         "akde-decagon-pyramid.fkld": 0,
         "akde-square-pyramid.fkld": 0,
-        "puffin.fkld": 2,
+        "puffin.fkld": 0,
       };
       for (const [name, want] of Object.entries(budget)) {
         const { fold, traces, tapeW, keepOff } = planned(name, 12);
@@ -1094,6 +1097,25 @@ describe("model/copper-svg-export", () => {
         if (apart(p, q) < tape) fused.push(`${i}/${i + 1 + k}`);
       }));
       expect(fused, `${name}: tabs touching`).toEqual([]);
+    }
+  });
+
+  it("keeps every tab within its measured length at twelve LEDs", { timeout: 60_000 }, () => {
+    // tab length is otherwise unbounded, longest in mm rounded up, shrink only
+    const budget: Record<string, number> = {
+      "house.fkld": 60,
+      "church.fkld": 62,
+      "puffin.fkld": 88,
+      "akde-hex.fkld": 182,
+      "akde-square-pyramid.fkld": 82,
+      "akde-decagon-pyramid.fkld": 267,
+    };
+    for (const [name, want] of Object.entries(budget)) {
+      const { fold, traces, tapeW, keepOff, pads } = planned(name, 12);
+      const out = buildCopperCarrierExport(fold, traces, tapeW, "k", keepOff, undefined, undefined, pads);
+      const length = (p: Vec2[]): number =>
+        p.slice(1).reduce((s, q, i) => s + Math.hypot(q.x - p[i]!.x, q.y - p[i]!.y), 0);
+      expect(Math.max(...out.tabPaths.map(length)), `${name}: longest tab in mm`).toBeLessThanOrEqual(want);
     }
   });
 
