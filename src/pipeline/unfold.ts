@@ -670,7 +670,7 @@ export function cutAlongEdges(
     if (!applied) {
       throw new PipelineError(
         "unfold",
-        `no vent placement at vertex ${v} absorbs ${excess.toFixed(4)} rad while keeping the sheet connected — mesh too coarse for this defect`,
+        `no vent placement at vertex ${v} absorbs ${excess.toFixed(4)} rad: every candidate disconnects the sheet, leaves an earlier vent short of 2π, runs out of material, or cannot finish its carve`,
         { vertex: v },
       );
     }
