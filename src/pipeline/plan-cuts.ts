@@ -1,6 +1,6 @@
 /**
  * Cut planning (M2/K2): greedy MST over δ≠0 vertices, weighted len(e) + λ·vis(e).
- * Each boundary loop is joined at most once, so the sheet stays one piece and cylinders open.
+ * Forest touches each boundary loop once, on open surfaces each δ<0 slit takes its own path out.
  */
 
 import { edgeLength } from "./mesh.js";
@@ -144,8 +144,8 @@ function boundaryLoops(topo: MeshTopology): number[][] {
   return [...loops.values()];
 }
 
-/** Spanning forest of an edge subset (drops cycle-closing edges). */
-function spanningForest(topo: MeshTopology, edgeSet: Set<number>): Set<number> {
+/** Spanning forest of an edge subset. Each boundary loop counts as one node so no tree hits it twice. */
+function spanningForest(topo: MeshTopology, edgeSet: Set<number>, loops: number[][]): Set<number> {
   const parent = new Map<number, number>();
   const find = (x: number): number => {
     let r = x;
@@ -153,6 +153,7 @@ function spanningForest(topo: MeshTopology, edgeSet: Set<number>): Set<number> {
     parent.set(x, r);
     return r;
   };
+  for (const loop of loops) for (const v of loop) parent.set(v, loop[0]);
   const kept = new Set<number>();
   for (const e of edgeSet) {
     const { a, b } = topo.edges[e];
@@ -246,8 +247,11 @@ export function planCuts(
     const loopEnd = (i: number, j: number): number =>
       loops[j].reduce((best, v) => (loopSols[i].dist[v] < loopSols[i].dist[best] ? v : best));
 
+    // on open surfaces each slit takes its own path out, else its vent swallows other saddles
+    const ownSlit = (v: number): boolean => hasBoundary && perVertexAction[v] === "slit";
+    for (const v of cutTerminals.filter(ownSlit)) for (const e of extractPath(boundarySol!, v)) cutSet.add(e);
     type Node = number | { loop: number };
-    const nodes: Node[] = [...cutTerminals, ...loops.map((_, loop) => ({ loop }))];
+    const nodes: Node[] = [...cutTerminals.filter((v) => !ownSlit(v)), ...loops.map((_, loop) => ({ loop }))];
     const distOf = (u: Node, v: Node): number => {
       if (typeof u !== "number" && typeof v !== "number") return loopSols[u.loop].dist[loopEnd(u.loop, v.loop)];
       if (typeof u !== "number") return loopSols[u.loop].dist[v as number];
@@ -286,7 +290,7 @@ export function planCuts(
       for (const e of path) cutSet.add(e);
     }
     // path unions can close cycles, prune to a forest
-    const forest = spanningForest(topo, cutSet);
+    const forest = spanningForest(topo, cutSet, loops);
     cutSet.clear();
     for (const e of forest) cutSet.add(e);
 

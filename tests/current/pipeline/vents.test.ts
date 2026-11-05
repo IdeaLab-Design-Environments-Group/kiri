@@ -9,7 +9,7 @@ import { angleDefects } from "../../../src/pipeline/curvature.js";
 import { kirigamize } from "../../../src/pipeline/kirigamize.js";
 import { buildTopology, edgeKey } from "../../../src/pipeline/mesh.js";
 import { planCuts } from "../../../src/pipeline/plan-cuts.js";
-import { cutAlongEdges, findSelfOverlap } from "../../../src/pipeline/unfold.js";
+import { cutAlongEdges, findSelfOverlap, unfoldPatch } from "../../../src/pipeline/unfold.js";
 import { pointTriangleDistance } from "../../../src/pipeline/verify.js";
 import { PipelineError, type TriMesh, type UnfoldResult, type Vec2 } from "../../../src/pipeline/types.js";
 import { makeDoubleSaddleFan, makeEnneper, makeSaddleFan, makeSaddleRoof } from "./fixtures/targets.js";
@@ -227,7 +227,6 @@ describe("double saddle fan — multi-vent dynamic excess", () => {
   });
 });
 
-// these throw inside seamedUnfold until the connectivity fix lands, keep them, don't skip
 describe("saddle roof + Enneper — many-vent invariants", () => {
   it("saddle roof: one sheet, ≥7 vents, 2π everywhere, no overlap, ventEdges on sheet", () => {
     const result = kirigamize(makeSaddleRoof(), { verify: false });
@@ -290,8 +289,8 @@ describe("carveCone termination — saddle roof + Enneper", () => {
 
 describe("saddle roof — vent cones carve through whole faces", () => {
   it("cutting the planned forest with vents adds a bounded number of faces", () => {
-    // zigzagging cone carve must not blow up the face count (32 to 312 uncapped). Limit is 5x: 153 faces,
-    // 6 of 7 vents placed raw, kirigamize still places all 7.
+    // zigzagging cone carve must not blow up the face count (32 to 312 uncapped). With a slit per saddle
+    // and the carve following the lips: 38 faces, 8 vents.
     const { mesh, topo, defects } = conditioned(makeSaddleRoof());
     const plan = planCuts(mesh, topo, defects, { lambda: 0, strategy: "dart" });
     const ventAngles = new Map<number, number>();
@@ -303,6 +302,27 @@ describe("saddle roof — vent cones carve through whole faces", () => {
     expect(cut.vents.length).toBeGreaterThanOrEqual(6);
     expect(cut.mesh.faces.length).toBeLessThanOrEqual(5 * mesh.faces.length);
   });
+});
+
+// centre saddle's slit passes a second saddle to the boundary, the double cover lies between the lips
+describe("saddle roof — a vent whose slit passes another saddle", () => {
+  for (const n of [4, 5, 6]) {
+    it(`n=${n}: the raw cut already develops without overlap, 2π at every vent`, () => {
+      const { mesh, topo, defects } = conditioned(makeSaddleRoof(n));
+      const plan = planCuts(mesh, topo, defects, { lambda: 0, strategy: "dart" });
+      const ventAngles = new Map<number, number>();
+      plan.perVertexAction.forEach((a, v) => {
+        if (a === "slit" && defects.defects[v] < 0) ventAngles.set(v, -defects.defects[v]);
+      });
+      const cut = cutAlongEdges(mesh, topo, plan.cutEdges, ventAngles);
+      const flat = unfoldPatch(cut, cut.mesh.faces.map((_, f) => f));
+      expect(findSelfOverlap(flat, cut.mesh.faces)).toBeNull();
+      const unfold = { flat, faces: cut.mesh.faces, origVertex: cut.origVertex, vents: cut.vents } as unknown as UnfoldResult;
+      expect(cut.vents.length).toBeGreaterThanOrEqual(ventAngles.size / 2);
+      expectTwoPiInvariant(unfold);
+      expectVentEdgesOnSheet(unfold);
+    });
+  }
 });
 
 describe("error path — vent vertex with no incident slit", () => {
