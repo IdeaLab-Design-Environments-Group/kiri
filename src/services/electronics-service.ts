@@ -42,9 +42,35 @@ export interface FoldedOverlayInput {
   onWarning?: (message: string) => void;
 }
 
-export const defaultElectronicsPlanning: ElectronicsPlanningAdapter = {
-  foldedOverlay: resolveFoldedCopperOverlay,
-};
+/** Memoized folded overlay planning, one per controller. */
+export function createElectronicsPlanning(): ElectronicsPlanningAdapter {
+  return { foldedOverlay: memoizeFoldedOverlay(resolveFoldedCopperOverlay) };
+}
+
+/**
+ * Run plan only when an input changes identity. Store replaces inputs, never mutates them.
+ * Failed plans are cached with their warning, which repeats on every reuse.
+ */
+export function memoizeFoldedOverlay(
+  plan: (input: FoldedOverlayInput) => AnchoredMesh[],
+): (input: FoldedOverlayInput) => AnchoredMesh[] {
+  let last: { input: FoldedOverlayInput; traces: AnchoredMesh[]; warning: string | null } | null = null;
+  return (input) => {
+    const same = last
+      && last.input.fold === input.fold
+      && last.input.circuit === input.circuit
+      && last.input.tileGap === input.tileGap
+      && last.input.sheetMm === input.sheetMm
+      && last.input.sheet === input.sheet;
+    if (!same) {
+      let warning: string | null = null;
+      const traces = plan({ ...input, onWarning: (message) => (warning = message) });
+      last = { input, traces, warning };
+    }
+    if (last!.warning !== null) input.onWarning?.(last!.warning);
+    return last!.traces;
+  };
+}
 
 /** Planned and drawn copper pinned to the mesh for the folded preview. Pure. */
 export function resolveFoldedCopperOverlay({
