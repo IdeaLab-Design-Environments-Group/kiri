@@ -13,7 +13,14 @@ export interface SimView {
   setOverlayVisible(visible: boolean): void;
   /** Fold status: mean tensile strain (0.01 = 1%), held while guided, error once if the solver threw */
   setStatusListener(fn: (s: { stretch: number; held: boolean; drive: FoldDrive; error?: string }) => void): void;
+  /** Applied fold (0..1) per drawn frame, lags the target while easing */
+  setProgressListener(fn: (applied: number) => void): void;
   warmToTarget(): void;
+  /**
+   * Run a goal-driven fold to its target faster: same frames, fewer drawn. draw: false draws none.
+   * A new target ends it. Free folds ignore it.
+   */
+  hurryToTarget(opts: { draw: boolean }): void;
   start(): void;
   stop(): void;
 }

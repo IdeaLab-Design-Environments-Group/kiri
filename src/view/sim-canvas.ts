@@ -3,7 +3,7 @@ import { SimCameraFollow } from "./sim-camera-follow";
 import { foldFrame } from "./sim-camera-fit.js";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import type { BarHingeModel, FoldDrive, FoldNet, FoldScene, FoldSolver, SimMaterial } from "../sim/index.js";
-import { applyPrintedClosure, FoldRunner, FOLD_REACHED_EPS, meanTensileStrain } from "../sim/index.js";
+import { applyPrintedClosure, FoldRunner, FOLD_REACHED_EPS, meanTensileStrain, WARM_BUDGET_MS } from "../sim/index.js";
 import { DEFAULT_MAX_SUBDIV, MAX_TILE_GAP, MIN_TILE_GAP, planSubTiles, TILE_INSET_FRAC, TILE_THICK_FRAC } from "../model/tile-subdiv.js";
 import type { AnchoredMesh } from "../model/trace-anchor.js";
 import { GND_COLOUR, PWR_COLOUR } from "../model/net-palette.js";
@@ -31,6 +31,8 @@ const SETTLE_FRAMES = 10;
 const SETTLE_REL = 4e-4;
 /** Hard cap: freeze this many frames after reaching the target (~4 s) */
 const MAX_SETTLE_FRAMES = 240;
+/** Time box per drawn frame in hurryToTarget, ms. About two display frames */
+const HURRY_FRAME_MS = 30;
 
 /** Colour for declared net ids missing from the table, which would otherwise draw white like mark */
 const NET_COLOUR = 0x4a8fd8;
@@ -97,8 +99,12 @@ export class SimCanvas implements SimView {
   private tileSign: Float32Array | null = null; // per-face ±1: extrude side, made consistent across mixed winding
   // per net-tri edge: pinch the midpoint open at interior edges and C cuts, corners stay as pivots
   private tileEdgePinch: boolean[][] | null = null;
-  // open flat (0) so the full sheet and its cuts show first
+  // a new scene starts flat (0), the modal then sets the fold it opens on
   private targetFold = 0;
+  /** Set while hurryToTarget runs: whether the frames on the way are drawn */
+  private hurry: { draw: boolean } | null = null;
+  private onProgress: ((applied: number) => void) | null = null;
+  private lastProgress = -1;
   private running = false;
   /** Drives the solver over time, owns foldPercent and cadence. See sim/fold-run.ts */
   private runner: FoldRunner | null = null;
@@ -158,6 +164,8 @@ export class SimCanvas implements SimView {
     this.material = scene.material ?? "vinyl";
 
     this.runner = new FoldRunner(model, scene.solver);
+    this.endHurry();
+    this.lastProgress = -1;
     this.lastReported = -1;
     this.lastHeld = null;
     this.frozen = false;
@@ -274,7 +282,7 @@ export class SimCanvas implements SimView {
     return this.cpu ? "cpu" : "none";
   }
 
-  /** Fast-forward a guided fold to the slider target. No-op at target 0 */
+  /** Fast-forward a guided fold to the target in one time-boxed burst, for rebuilds mid-fold */
   warmToTarget(): void {
     if (!this.fold || !this.runner) return;
     this.runner.warmToTarget();
@@ -283,7 +291,25 @@ export class SimCanvas implements SimView {
     this.prevPos = this.fold.model.position.slice();
   }
 
+  setProgressListener(fn: (applied: number) => void): void {
+    this.onProgress = fn;
+    this.lastProgress = -1;
+  }
+
+  /** See SimView.hurryToTarget. Runs the runner's own frames, only fewer are drawn (#38) */
+  hurryToTarget({ draw }: { draw: boolean }): void {
+    if (!this.runner?.toGoal || this.targetFold < FOLD_REACHED_EPS || this.runner.settled()) return;
+    this.hurry = { draw };
+    if (!draw) this.group.visible = false; // nothing of the way there, not even the flat sheet
+  }
+
+  private endHurry(): void {
+    this.hurry = null;
+    this.group.visible = true;
+  }
+
   setFoldPercent(p: number): void {
+    this.endHurry(); // the user has the slider: from here the fold goes at its own pace
     this.targetFold = Math.min(1, Math.max(0, p));
     this.runner?.setTarget(this.targetFold);
     this.frozen = false; // scrubbing wakes a frozen fold
@@ -341,10 +367,21 @@ export class SimCanvas implements SimView {
 
   private advance(): void {
     if (!this.fold || this.frozen || !this.runner) return; // frozen: hold the pose, orbit only
+    let arrivedUnseen = false;
     try {
-      this.runner.frame();
+      if (this.hurry) {
+        const { draw } = this.hurry;
+        this.runner.warmToTarget(undefined, draw ? HURRY_FRAME_MS : WARM_BUDGET_MS);
+        if (this.runner.settled()) {
+          this.endHurry();
+          arrivedUnseen = !draw;
+        } else if (!draw) return; // still on the way, and none of it is drawn
+      } else {
+        this.runner.frame();
+      }
     } catch (err) {
       // solver threw: hold the last pose and report it. Scrubbing the fold retries
+      this.endHurry();
       this.frozen = true;
       this.onStatus?.({
         stretch: meanTensileStrain(this.fold.model),
@@ -356,8 +393,17 @@ export class SimCanvas implements SimView {
     }
     this.flushGeometry();
     this.reportStatus();
+    this.reportProgress();
     this.maybeFreeze();
-    this.followPose(this.frozen); // one O(N) pass while folding; on the freeze frame settle fully
+    // cheap follow while folding, full settle on freeze. An unseen arrival snaps too
+    this.followPose(this.frozen || arrivedUnseen);
+  }
+
+  private reportProgress(): void {
+    const applied = this.foldPercent;
+    if (!this.onProgress || applied === this.lastProgress) return;
+    this.lastProgress = applied;
+    this.onProgress(applied);
   }
 
   private reportStatus(): void {

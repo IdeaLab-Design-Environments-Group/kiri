@@ -16,7 +16,7 @@ export {
 export { FoldSolver, measureTheta } from "./solver.js";
 
 // fold cadence the viewer runs, shared with tests
-export { FoldRunner, FOLD_REACHED_EPS } from "./fold-run.js";
+export { FoldRunner, FOLD_REACHED_EPS, WARM_BUDGET_MS } from "./fold-run.js";
 
 // bar strain, Origami Simulator's globalError
 export { meanTensileStrain, maxTensileStrain, REFERENCE_ONLY_EXAMPLES } from "./strain.js";
