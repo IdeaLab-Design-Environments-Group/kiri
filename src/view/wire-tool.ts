@@ -267,6 +267,11 @@ export class WireTool {
   // ---- gestures ------------------------------------------------------------
 
   /** A tap that stayed put: finish, select, or lay a vertex down. */
+  /** Tap from the keyboard cursor, same as a pointer tap (#64) */
+  tapAt(flat: Vec2): boolean {
+    return this.active ? this.tap(flat) : false;
+  }
+
   private tap(flat: Vec2): boolean {
     if (this.draft.length) {
       const last = resolveVertex(this.draft[this.draft.length - 1]!, this.host.context());

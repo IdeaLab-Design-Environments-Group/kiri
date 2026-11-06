@@ -82,6 +82,7 @@ import { footprintById } from "../model/library.js";
 import { withSocket } from "../model/socket-seat.js";
 import { PartPicker } from "./part-picker.js";
 import { withoutLed, withoutPart } from "./stale-copper.js";
+import { CanvasCursor, describeSpot } from "./canvas-cursor.js";
 import { foldHover, foldInReach, missedFold, syncFirstStep } from "./placement-guide.js";
 import { DEFAULT_LED, PART_BY_ID, ledPart, ledPitch, loadRestOfLibrary } from "./electronics-palette.js";
 export { UNSHELVED, shelfFor } from "./electronics-palette.js";
@@ -219,6 +220,8 @@ export class ElectronicsModal {
   private readonly toolButtons = new Map<Tool, HTMLButtonElement>();
   /** Hand-drawn copper. Inert unless the wire tool is armed, every handler returns false */
   private readonly wire: WireTool;
+  /** Keyboard cursor on the canvas (#64). Arrows move, Enter or Space taps */
+  private readonly cursor: CanvasCursor;
   private readonly viewButtons = new Map<ViewMode, HTMLButtonElement>();
   /** Route segment buttons, keyed by the autoRoute value they set */
   private readonly autoButtons = new Map<boolean, HTMLButtonElement>();
@@ -357,6 +360,7 @@ export class ElectronicsModal {
     this.svg = this.overlay.querySelector(".el-svg")!;
     // create before the first render, draw() repaints through it
     this.wire = new WireTool(this.wireHost());
+    this.cursor = new CanvasCursor(this.cursorHost());
     this.statusEl = this.overlay.querySelector(".el-status")!;
     this.netList = this.overlay.querySelector(".el-net-list")!;
     this.netNew = this.overlay.querySelector(".el-net-new")!;
@@ -454,6 +458,8 @@ export class ElectronicsModal {
     this.svg.addEventListener("pointercancel", () => (this.pan = null));
     this.svg.addEventListener("pointerleave", () => this.paintFoldHover(null));
     this.svg.addEventListener("wheel", (e) => this.onWheel(e), { passive: false });
+    this.svg.addEventListener("focus", () => this.cursor.show());
+    this.svg.addEventListener("blur", () => this.cursor.hide());
     // X is a held modifier for the wire tool, so keyup matters too
     document.addEventListener("keyup", (e) => {
       if (!this.overlay.hidden && !isTyping(e.target)) this.wire.onKey(e);
@@ -463,9 +469,17 @@ export class ElectronicsModal {
       // skip shortcuts while typing, R and Backspace would hit the selection
       if (isTyping(e.target)) return;
       if (this.wire.onKey(e)) return this.renderStatus();
+      // arrows, Enter and Space go to the cursor while the canvas has focus (#64)
+      if (e.target === this.svg && this.cursor.onKey(e)) return;
       if (e.key === "Escape") {
         // Escape only closes the parts menu. Back leaves the page
         if (this.picker.open) this.picker.setOpen(false);
+        // on the canvas Escape deselects, like tapping away (#64)
+        else if (e.target === this.svg && this.selected) {
+          this.select(null);
+          this.renderSidebar();
+          this.render();
+        }
         return;
       }
       if (e.key === "r" || e.key === "R") {
@@ -757,7 +771,11 @@ export class ElectronicsModal {
 
   private onCanvasClick(e: MouseEvent): void {
     const flat = this.clientToFlat(e);
-    if (!flat) return;
+    if (flat) this.placeAt(flat);
+  }
+
+  /** Tap at a pattern point, from pointer or keyboard cursor */
+  private placeAt(flat: Vec2): void {
     // tap on a placed part picks it up whatever tool is armed, so it can be turned. Delete removes it
     const onPart = this.partAt(flat);
     if (onPart) {
@@ -954,6 +972,45 @@ export class ElectronicsModal {
       live: () => this.liveLayer(),
       routed: () => this.routed,
     };
+  }
+
+  /** Callbacks the keyboard cursor needs (#64), in world coords */
+  private cursorHost(): ConstructorParameters<typeof CanvasCursor>[0] {
+    return {
+      view: () => this.view,
+      home: () => {
+        const b = this.bounds;
+        return this.tp({ x: (b.minX + b.maxX) / 2, y: (b.minY + b.maxY) / 2 });
+      },
+      tap: (w) => {
+        const flat = this.worldToFlat(w);
+        if (this.wire.tapAt(flat)) return this.renderStatus();
+        if (this.picker.open) this.picker.setOpen(false);
+        this.placeAt(flat);
+      },
+      describe: (w) => {
+        const flat = this.worldToFlat(w);
+        const gap = foldInReach(this.gaps, flat, this.pickRadius());
+        const led = gap ? this.circuit.leds.findIndex((l) => l.a === ledOf(gap.faceA, gap.faceB).a
+          && l.b === ledOf(gap.faceA, gap.faceB).b) : -1;
+        const part = this.partAt(flat);
+        const tool = this.activePart()?.id ?? this.tool;
+        return describeSpot({
+          tool, mode: this.placeMode, onFold: !!gap, onTile: pointInFace(this.faces, flat) >= 0,
+          onPart: part ? `part ${part.index + 1}` : led >= 0 && this.tool === "led" ? `LED ${led + 1}` : null,
+        });
+      },
+      marks: (w) => this.placeMode === "gap" && (this.tool === "led" || this.activePart())
+        ? foldHover(this.gaps, this.worldToFlat(w), this.pickRadius(), (p) => this.tp(p)) : "",
+      layer: () => this.svg.querySelector(".el-cursor") as { innerHTML: string } | null,
+      say: (text) => { const el = this.overlay.querySelector(".el-cursor-say"); if (el) el.textContent = text; },
+    };
+  }
+
+  /** Keyboard cursor in pattern units, null when the canvas lacks focus */
+  private cursorFlat(): Vec2 | null {
+    const w = this.cursor.where();
+    return w ? this.worldToFlat(w) : null;
   }
 
   /** Faces, gaps and tape width that wire ends resolve against, same as the router */
@@ -1487,7 +1544,11 @@ export class ElectronicsModal {
   /** Pointer position to flat mm, through the live viewBox */
   private clientToFlat(e: MouseEvent): Vec2 | null {
     const w = this.clientToWorld(e);
-    if (!w) return null;
+    return w ? this.worldToFlat(w) : null;
+  }
+
+  /** World viewBox coords to flat mm, inverse of tp */
+  private worldToFlat(w: Vec2): Vec2 {
     // undo the mirror (its own inverse), then the shift and flip
     const sheet = this.sheet();
     const s = mirrorPoint(w, sheet.w, sheet.h, this.mirror);
@@ -1800,9 +1861,10 @@ export class ElectronicsModal {
     }
     // static layer repaints on edits and zoom, live layer is the wire tool's and redraws per move.
     // The tool commits on pointer up.
-    this.svg.innerHTML = `<g class="el-static">${parts.join("")}</g><g class="el-live"></g>`;
+    this.svg.innerHTML = `<g class="el-static">${parts.join("")}</g><g class="el-live"></g><g class="el-cursor"></g>`;
     // live layer was replaced with the canvas, repaint it
     this.wire.paint();
+    this.cursor.paint();
     this.renderStatus();
   }
 
