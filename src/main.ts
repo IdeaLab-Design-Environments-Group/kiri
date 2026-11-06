@@ -32,6 +32,8 @@ installResizableLayout(app, convert.element, viewer.element);
 
 const simModal = new SimModal();
 const exportModal = new ExportModal();
+// tile preview pulls in three.js, so load it on first draw
+exportModal.setTilePreview(() => import("./view/stl-preview.js").then((m) => (mount: HTMLElement) => new m.StlPreview(mount)));
 const patternEditor = new PatternEditorModal();
 const electronics = new ElectronicsModal();
 const examples = new ExamplesPage();
