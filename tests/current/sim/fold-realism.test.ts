@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { buildScene } from "../../../src/sim/scene.js";
-import { meanTensileStrain, maxTensileStrain, REFERENCE_ONLY_EXAMPLES } from "../../../src/sim/strain.js";
+import { meanTensileStrain, maxTensileStrain } from "../../../src/sim/strain.js";
 import { FoldRunner } from "../../../src/sim/fold-run.js";
 import { kabsch, applyRigid } from "../../../src/pipeline/verify.js";
 import type { BarHingeModel } from "../../../src/sim/model.js";
@@ -32,16 +32,14 @@ const REACHABLE = [
   "bistable-star-tiling.fkld",
   "kirigami-flap.fkld",
   "akde-decagon-pyramid.fkld",
+  "akde-hex.fkld",
 ];
 
 /**
- * Presets whose declared form isn't an isometry (akde-hex: 34%), plus fixtures/akde-hex-legacy.fkld
- * (pre-#67) so the case stays covered. Held to finite, bounded stretch.
+ * Non-isometric forms, covered by fixtures/akde-hex-legacy.fkld since no bundled preset is one
+ * (#14, #67). Held to finite, bounded stretch.
  */
-const UNREACHABLE = [
-  ...REFERENCE_ONLY_EXAMPLES, // the same list marks them reference only on load
-  "fixtures/akde-hex-legacy.fkld",
-];
+const UNREACHABLE = ["fixtures/akde-hex-legacy.fkld"];
 
 const GUIDED = [...REACHABLE, ...UNREACHABLE];
 
@@ -206,7 +204,7 @@ describe("the fold path is physical, not a blend between keyframes", () => {
     it(`${name}: sheet neither stretches nor crushes along the way`, { timeout: 120_000 }, () => {
       const r = settled(name).ramp;
 
-      // these six stay at 0.00–0.44% stretch, their forms are exact isometries
+      // these seven stay at 0.00–0.59% stretch, their forms are exact isometries
       expect(r.pathStretch).toBeLessThan(0.04);
 
       // fold-line crush bound
@@ -218,7 +216,7 @@ describe("the fold path is physical, not a blend between keyframes", () => {
 
     it(`${name}: still lands its declared form after the guide lets go`, { timeout: 120_000 }, () => {
       const r = settled(name).ramp;
-      // 0.0–6.5% of span across the six after release, a sprung fold lands far outside
+      // 0.0–6.5% of span across the seven after release, a sprung fold lands far outside
       expect(r.goalOff).toBeLessThan(0.09);
     });
   }
@@ -226,14 +224,14 @@ describe("the fold path is physical, not a blend between keyframes", () => {
 
 describe("a folded form the sheet could not reach is reported, not hidden", () => {
   // decides once which presets are reachable, splitting REACHABLE from UNREACHABLE
-  it("the six reachable presets declare exact isometries", () => {
+  it("the seven reachable presets declare exact isometries", () => {
     for (const name of REACHABLE) {
       expect(goalTensileDemand(buildScene(load(name))!.scene.model)).toBeLessThan(0.01);
     }
   });
 
-  it("akde-hex declares a form its own flat net cannot make", () => {
-    // akde-hex asks 34% of its worst bar, a smaller timestep doesn't help
+  it("the old akde-hex declares a form its own flat net cannot make", () => {
+    // asks 34% of its worst bar, a smaller timestep doesn't help, so it's the target
     for (const name of UNREACHABLE) {
       expect(goalTensileDemand(buildScene(load(name))!.scene.model)).toBeGreaterThan(0.2);
     }
@@ -301,7 +299,7 @@ describe("folded layers do not end up on the wrong side of each other", () => {
 
   for (const name of REACHABLE) {
     it(`${name}: layers rest against each other, not through`, { timeout: 120_000 }, () => {
-      // zero on five of six, puffin allows 8 since contact is vertex-vs-triangle only, no continuous detection
+      // zero on six of seven, puffin allows 8 since contact is vertex-vs-triangle only, no continuous detection
       expect(wrongSidePairs(settled(name).scene.model)).toBeLessThanOrEqual(name === "puffin.fkld" ? 8 : 0);
     });
   }

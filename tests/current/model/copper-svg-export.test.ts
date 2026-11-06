@@ -1171,7 +1171,7 @@ describe("model/copper-svg-export", () => {
       "house.fkld": 60,
       "church.fkld": 62,
       "puffin.fkld": 88,
-      "akde-hex.fkld": 182,
+      "akde-hex.fkld": 185, // hex re-exported at T=3.5 mm (#67)
       "akde-square-pyramid.fkld": 82,
       "akde-decagon-pyramid.fkld": 218,
     };

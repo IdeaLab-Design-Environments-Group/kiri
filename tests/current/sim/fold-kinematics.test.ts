@@ -71,6 +71,14 @@ describe("the panel tree", () => {
     expect(model.foldDrive).toBe("kinematic");
     expect(model.foldClosure).toBeLessThan(1e-4);
   });
+
+  it("takes akde-hex, regenerated with an isometric goal", () => {
+    // its pre-#67 goal stretched bars 34% and missed by 88.7% (fixture above)
+    const { model } = buildScene(load("akde-hex.fkld"))!.scene;
+    expect(buildCreaseTree(model).loops.length).toBe(1);
+    expect(model.foldDrive).toBe("kinematic");
+    expect(model.foldClosure).toBeLessThan(1e-4);
+  });
 });
 
 describe("the kinematic pose is the fold", () => {
