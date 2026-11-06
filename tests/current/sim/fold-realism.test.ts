@@ -15,8 +15,14 @@ import type { FoldScene } from "../../../src/sim/build.js";
 import type { Vec3 } from "../../../src/pipeline/types.js";
 import type { FoldFile } from "../../../src/model/fold-file.js";
 
+/** Bundled example by name, or a test fixture by its fixtures/ path */
 const load = (name: string): FoldFile =>
-  JSON.parse(readFileSync(fileURLToPath(new URL(`../../../public/examples/${name}`, import.meta.url)), "utf8"));
+  JSON.parse(
+    readFileSync(
+      fileURLToPath(new URL(name.startsWith("fixtures/") ? `./${name}` : `../../../public/examples/${name}`, import.meta.url)),
+      "utf8",
+    ),
+  );
 
 /** Presets whose declared form is an isometry of their flat net, held to landing it */
 const REACHABLE = [
@@ -28,8 +34,14 @@ const REACHABLE = [
   "akde-decagon-pyramid.fkld",
 ];
 
-/** Non-isometric declared forms (akde-hex: 34% worst bar), held to finite, bounded stretch */
-const UNREACHABLE = REFERENCE_ONLY_EXAMPLES; // the same list marks them reference only on load
+/**
+ * Presets whose declared form isn't an isometry (akde-hex: 34%), plus fixtures/akde-hex-legacy.fkld
+ * (pre-#67) so the case stays covered. Held to finite, bounded stretch.
+ */
+const UNREACHABLE = [
+  ...REFERENCE_ONLY_EXAMPLES, // the same list marks them reference only on load
+  "fixtures/akde-hex-legacy.fkld",
+];
 
 const GUIDED = [...REACHABLE, ...UNREACHABLE];
 

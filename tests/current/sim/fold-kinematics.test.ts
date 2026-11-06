@@ -16,6 +16,10 @@ import { applyRigid, kabsch } from "../../../src/pipeline/verify.js";
 const load = (name: string): FoldFile =>
   JSON.parse(readFileSync(fileURLToPath(new URL(`../../../public/examples/${name}`, import.meta.url)), "utf8")) as FoldFile;
 
+/** akde-hex before issue #67: its declared form stretches its own bars by 34% */
+const unreachable = (): FoldFile =>
+  JSON.parse(readFileSync(fileURLToPath(new URL("./fixtures/akde-hex-legacy.fkld", import.meta.url)), "utf8")) as FoldFile;
+
 /** Nets with a tree panel graph, so a coordinated fold exists */
 const COORDINATED = ["house.fkld", "church.fkld", "puffin.fkld"] as const;
 
@@ -53,8 +57,8 @@ describe("the panel tree", () => {
     expect(flap.foldDrive).toBe("kinematic");
   });
 
-  it("refuses akde-hex, whose declared form no fold reaches", () => {
-    const { model } = buildScene(load("akde-hex.fkld"))!.scene;
+  it("refuses the old akde-hex, whose declared form no fold reaches", () => {
+    const { model } = buildScene(unreachable())!.scene;
     expect(buildCreaseTree(model).loops.length).toBe(1);
     expect(model.foldDrive).toBe("chord"); // and so nothing is pinned, and the guide is as before
     expect(Array.from(model.fixed).some((f) => f === 1)).toBe(false);
@@ -210,8 +214,8 @@ describe("the closure gate", () => {
   }
 
   it("sees an error at something like its real size, on a fine mesh as well as a coarse one", () => {
-    for (const name of [...COORDINATED, "kirigami-flap.fkld", "akde-hex.fkld"]) {
-      const { model } = buildScene(load(name))!.scene;
+    for (const fold of [...[...COORDINATED, "kirigami-flap.fkld"].map(load), unreachable()]) {
+      const { model } = buildScene(fold)!.scene;
       // metric must see the error within 2x, anchors huddled in one root triangle hide panel swings
       expect(blindness(model)).toBeLessThan(2);
     }
@@ -223,8 +227,8 @@ describe("the closure gate", () => {
       expect(model.foldDrive).toBe("kinematic");
       expect(model.foldClosure!).toBeLessThan(1e-4); // 0.000% measured on all four
     }
-    // akde-hex's form needs 34% bar strain and misses by 88.7%, far outside the 0.2% tolerance
-    const { model } = buildScene(load("akde-hex.fkld"))!.scene;
+    // old akde-hex form needs 34% bar strain and misses by 88.7%, far outside the 0.2% tolerance
+    const { model } = buildScene(unreachable())!.scene;
     expect(model.foldDrive).toBe("chord");
     expect(model.foldClosure!).toBeGreaterThan(0.5);
   });
