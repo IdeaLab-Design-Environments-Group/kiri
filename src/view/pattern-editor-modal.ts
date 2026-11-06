@@ -177,6 +177,8 @@ export class PatternEditorModal {
     document.addEventListener("keydown", (e) => {
       if (this.overlay.hidden) return;
       if (e.key === "Escape") return this.close();
+      // skip brush keys while typing, they are digits (#64)
+      if (isTyping(e.target)) return;
       const spec = TOOLS.find((t) => t.key === e.key);
       if (spec) this.selectTool(spec.tool);
     });
@@ -206,7 +208,9 @@ export class PatternEditorModal {
     this.rebuild();
     this.setStatus("Pick a brush, then click or drag edges. Try a preset to start.");
     this.overlay.hidden = false;
-    this.leaveFocus ??= enterFocusScope(this.overlay, this.trigger, { trap: true });
+    // return focus to the trigger if mounted, else to whatever had focus (#64)
+    const opener = this.trigger.isConnected ? this.trigger : (document.activeElement as HTMLElement | null);
+    this.leaveFocus ??= enterFocusScope(this.overlay, opener, { trap: true });
   }
 
   close(): void {
@@ -351,6 +355,12 @@ export class PatternEditorModal {
 
 function canonical(a: number, b: number): string {
   return a < b ? `${a}:${b}` : `${b}:${a}`;
+}
+
+/** Whether a key target is a text field. Tag check, the test DOM has no matches() */
+function isTyping(target: unknown): boolean {
+  const tag = ((target as { tagName?: string } | null)?.tagName ?? "").toUpperCase();
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
 }
 
 function clampInt(raw: string, fallback: number, lo: number, hi: number): number {
