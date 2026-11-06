@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { SimCameraFollow } from "./sim-camera-follow";
+import { foldFrame } from "./sim-camera-fit.js";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import type { BarHingeModel, FoldDrive, FoldNet, FoldScene, FoldSolver, SimMaterial } from "../sim/index.js";
 import { applyPrintedClosure, FoldRunner, FOLD_REACHED_EPS, meanTensileStrain } from "../sim/index.js";
@@ -245,29 +246,16 @@ export class SimCanvas implements SimView {
     // collision.ts welds each cut's taped lips so a shut seam isn't read as interpenetration
     this.cpu.enableCollision();
 
-    // frame the bbox of flat rest plus folded goal, so narrow models fill the view
-    // tight near/far keeps the depth ratio that stops folded faces z-fighting
-    const mdl = scene.model;
-    const anyDrivenNode = ((): boolean => { for (let i = 0; i < mdl.driven.length; i++) if (mdl.driven[i]) return true; return false; })();
-    let loX = Infinity, loY = Infinity, loZ = Infinity, hiX = -Infinity, hiY = -Infinity, hiZ = -Infinity;
-    const swallow = (a: Float32Array): void => {
-      for (let i = 0; i < mdl.numNodes; i++) {
-        const x = a[3 * i], y = a[3 * i + 1], z = a[3 * i + 2];
-        if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) continue;
-        if (x < loX) loX = x; if (x > hiX) hiX = x;
-        if (y < loY) loY = y; if (y > hiY) hiY = y;
-        if (z < loZ) loZ = z; if (z > hiZ) hiZ = z;
-      }
-    };
-    swallow(mdl.position);
-    if (anyDrivenNode) swallow(mdl.goal); // guided: also bound the folded relief it eases into
-    const cx = (loX + hiX) / 2, cy = (loY + hiY) / 2, cz = (loZ + hiZ) / 2;
+    // frame the guided fold's goal (or the sheet) by its box, so narrow models fill the view
+    // near/far and settle threshold use the sheet-and-goal extent so the flat sheet isn't clipped
+    const { centre, span, reachSpan } = foldFrame(scene.model);
+    const { x: cx, y: cy, z: cz } = centre;
     // fit the largest box dimension, reach = 1.2 × span
-    const span = Math.max(hiX - loX, hiY - loY, hiZ - loZ, 1e-3);
     const reach = span * 1.2;
-    this.settleEps = reach * SETTLE_REL;
-    this.camera.near = Math.max(0.02, reach * 0.04);
-    this.camera.far = reach * 12;
+    const depthReach = reachSpan * 1.2;
+    this.settleEps = depthReach * SETTLE_REL;
+    this.camera.near = Math.max(0.02, depthReach * 0.04);
+    this.camera.far = depthReach * 12;
     this.camera.position.set(cx + reach, cy - reach, cz + reach * 0.85);
     this.camera.updateProjectionMatrix();
     this.controls.target.set(cx, cy, cz);
