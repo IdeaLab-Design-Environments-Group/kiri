@@ -381,11 +381,12 @@ export function statusLine(input: StatusInput): string {
   const wires = input.wireCount;
   if (wires > 0) msg += ` · ${wires} hand wire${wires === 1 ? "" : "s"}`;
   if (input.wiring) {
-    // errors: cannot be cut. Warnings: can, at a cost. Rules from wire-rules.ts to match isBuildable
+    // errors: not cuttable as drawn. Warnings: cuttable at a cost. Rules from wire-rules.ts
     const faults = input.wireFaults;
     const bad = faults.filter((f) => ERRORS.has(f.kind as never));
     msg += bad.length
-      ? ` · this wire cannot be cut: ${bad[0]!.why}`
+      // finishing still lays the wire and the router reports the short, so do not word it as a refusal (#64)
+      ? ` · laid if you finish, but not cuttable as drawn: ${bad[0]!.why}`
       : faults.length
         ? ` · ${faults.length} warning${faults.length === 1 ? "" : "s"}, still cuttable: ${faults[0]!.why}`
         : input.wireDrawing
