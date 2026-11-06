@@ -1044,8 +1044,7 @@ export class ElectronicsModal {
       if (face < 0) return;
       this.runCommand(toggleBattery(face));
     } else if (this.placeMode === "free") {
-      // LED on a tile is a plain free part with no Led entry. Its pads default to PWR and GND,
-      // changeable from the pads panel.
+      // LED on a tile is a plain free part with no Led entry. Lands unwired, the status line says so
       const id = DEFAULT_LED.id;
       if (pointInFace(this.faces, flat) < 0) {
         this.select(null);
