@@ -348,6 +348,13 @@ export function statusLine(input: StatusInput): string {
     ? `${n} LED${n === 1 ? "" : "s"} · ${batt}`
     : circuit.battery ? "no LEDs yet · battery set" : "no LEDs or battery yet";
   if (!circuit.battery && n > 0) msg += " · add a battery";
+  // warn about free LEDs with no pad on a net (#57)
+  const onNet = new Set((circuit.terminals ?? []).map((t) => t.part));
+  const dark = (circuit.parts ?? []).filter((p, i) => p.free && /^LED/.test(p.component) && !onNet.has(i)).length;
+  if (dark > 0) {
+    msg += ` · ${dark} free LED part${dark === 1 ? " is" : "s are"} on no net yet — select one and set its pads` +
+      " to PWR and GND";
+  }
   // battery pads shrink to fit a small tile, but only so far
   if (circuit.battery && routed.batteryOverhang) {
     msg += " · the battery's pads hang off its tile — move it to a bigger one";
