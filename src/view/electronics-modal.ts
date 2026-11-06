@@ -68,7 +68,6 @@ import { printScale } from "../model/print-scale.js";
 import { DEFAULT_SHEET, type SheetSpec } from "../model/fold-strain.js";
 import { placement } from "../model/parts.js";
 import { type Footprint, terminals } from "../model/footprint.js";
-import type { Component } from "../model/footprint.js";
 import type { SimMaterial } from "../sim/index.js";
 import {
   batteryParts, carrierFrameParts, centreOf, closedPath, fmt, inRing, isZero,
@@ -80,25 +79,10 @@ import {
   type ElectronicsDesignAdapter,
 } from "../model/electronics-design.js";
 import { footprintById } from "../model/library.js";
-import { mountingHint, mountingOf } from "../model/part-mounting.js";
 import { withSocket } from "../model/socket-seat.js";
-import { socketAction } from "./socket-action.js";
+import { PartPicker } from "./part-picker.js";
 import { foldHover, foldInReach, missedFold, syncFirstStep } from "./placement-guide.js";
-import {
-  BLOCKED,
-  BLOCKED_SHOWN,
-  DEFAULT_LED,
-  GROUP_OF,
-  OFFERED,
-  PART_BY_ID,
-  PART_GROUPS,
-  ledPart,
-  ledPitch,
-  loadRestOfLibrary,
-  matches,
-  paletteCount,
-  partLabel,
-} from "./electronics-palette.js";
+import { DEFAULT_LED, PART_BY_ID, ledPart, ledPitch, loadRestOfLibrary } from "./electronics-palette.js";
 export { UNSHELVED, shelfFor } from "./electronics-palette.js";
 import {
   type ExportRequest,
@@ -244,21 +228,8 @@ export class ElectronicsModal {
   private readonly mirrorButtons = new Map<keyof Mirror, HTMLButtonElement>();
   private readonly sideButtons = new Map<Side, HTMLButtonElement>();
   private readonly buildButtons = new Map<SimMaterial, HTMLButtonElement>();
-  /** Library picker, one control for the whole library */
-  private readonly partSelect: HTMLSelectElement;
-  /** Picker search, needed with this many footprints */
-  private readonly partSearch: HTMLInputElement;
-  /** How much of the library the picker shows, and how much it never can */
-  private readonly partCount: HTMLElement;
-  /** Opens the library menu and shows the armed part */
-  private readonly partTrigger: HTMLButtonElement;
-  /** Library menu, shelves open one at a time */
-  private readonly partMenu: HTMLElement;
-  /** Shelves the user opened, closed by default, see fillMenu */
-  private readonly openShelves = new Set<string>();
-  private menuOpen = false;
-  /** Set by clicks inside the menu so the document close handler ignores them. Test DOM has no bubbling */
-  private menuClickGuard = false;
+  /** Search box, part menu and backing select, see part-picker.ts */
+  private readonly picker: PartPicker;
   /** Nets sidebar: declared nets and pads of the selected part */
   private readonly netList: HTMLElement;
   private readonly netNew: HTMLInputElement;
@@ -386,11 +357,6 @@ export class ElectronicsModal {
     // create before the first render, draw() repaints through it
     this.wire = new WireTool(this.wireHost());
     this.statusEl = this.overlay.querySelector(".el-status")!;
-    this.partSelect = this.overlay.querySelector(".el-part")!;
-    this.partSearch = this.overlay.querySelector(".el-part-search")!;
-    this.partCount = this.overlay.querySelector(".el-part-count")!;
-    this.partTrigger = this.overlay.querySelector(".el-part-trigger")!;
-    this.partMenu = this.overlay.querySelector(".el-part-menu")!;
     this.netList = this.overlay.querySelector(".el-net-list")!;
     this.netNew = this.overlay.querySelector(".el-net-new")!;
     this.netTally = this.overlay.querySelector(".el-side-tally")!;
@@ -406,27 +372,12 @@ export class ElectronicsModal {
       // Enter adds the net
       if (e.key === "Enter") this.addNet();
     });
-    this.partTrigger.addEventListener("click", () => this.toggleMenu());
-    // click elsewhere closes the menu, the guard flags clicks on the menu itself
-    document.addEventListener("click", () => {
-      if (this.menuClickGuard) this.menuClickGuard = false;
-      else if (this.menuOpen) this.setMenuOpen(false);
+    this.picker = new PartPicker(this.overlay, {
+      armed: () => PART_BY_ID.get(this.tool),
+      withSocket: () => this.withSocketArmed,
+      // Arming clears the pairing, so the socket is set after the part is armed.
+      arm: (id, socket) => { this.selectTool(id); this.withSocketArmed = socket; },
     });
-    this.fillPalette();
-    // set value explicitly so it names a real part from the start
-    this.partSelect.value = OFFERED[0]?.id ?? "";
-    // picking a part arms its tool, a plain click re-arms it too
-    this.partSelect.addEventListener("change", () => this.armPicked());
-    this.partSelect.addEventListener("click", () => this.armPicked());
-    // typing filters only, it never arms a tool
-    for (const ev of ["input", "search"]) {
-      this.partSearch.addEventListener(ev, () => {
-        // typing opens the menu and the matching shelves, see fillMenu
-        this.fillPalette();
-        if (this.partSearch.value.trim()) this.setMenuOpen(true);
-      });
-    }
-    this.partSearch.addEventListener("click", () => (this.menuClickGuard = true));
 
     for (const btn of this.overlay.querySelectorAll<HTMLButtonElement>(".el-tool")) {
       const tool = btn.dataset.tool as Tool;
@@ -513,7 +464,7 @@ export class ElectronicsModal {
       if (this.wire.onKey(e)) return this.renderStatus();
       if (e.key === "Escape") {
         // Escape only closes the parts menu. Back leaves the page
-        if (this.menuOpen) this.setMenuOpen(false);
+        if (this.picker.open) this.picker.setOpen(false);
         return;
       }
       if (e.key === "r" || e.key === "R") {
@@ -548,7 +499,7 @@ export class ElectronicsModal {
     // A page, not a dialog: focus goes in, with no trap, and back to the Electronics button on the way out.
     this.leaveFocus ??= enterFocusScope(this.overlay, this.trigger);
     // load the rest of the library on open and refill the picker, held so tests can await it
-    this.libraryReady = loadRestOfLibrary().then(() => this.fillPalette());
+    this.libraryReady = loadRestOfLibrary().then(() => this.picker.fill());
     // "none": showing the page is not an edit, so copper is not marked stale
     this.emit("none");
   }
@@ -724,7 +675,7 @@ export class ElectronicsModal {
 
   private selectTool(tool: Tool): void {
     // Arming anything is the end of browsing the library, whichever control did it.
-    if (this.menuOpen) this.setMenuOpen(false);
+    if (this.picker.open) this.picker.setOpen(false);
     this.tool = tool;
     this.withSocketArmed = false;
     // arming a tool means placing, so the picked part no longer swallows the next tap
@@ -734,160 +685,6 @@ export class ElectronicsModal {
     this.syncButtons();
   }
 
-  /** Arm the picked part, ignoring disabled rows for parts that cannot be placed */
-  private armPicked(): void {
-    const id = this.partSelect.value;
-    if (PART_BY_ID.has(id)) this.selectTool(id);
-  }
-
-  /**
-   * Rebuild the picker from the search box. Unplaceable parts are listed greyed out only while searching.
-   * The armed part always stays listed so the view matches what the next click places.
-   */
-  private fillPalette(): void {
-    const terms = this.partSearch.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
-    const armed = PART_BY_ID.get(this.tool);
-    const shown = OFFERED.filter((c) => c === armed || matches(c, terms));
-    const blocked = terms.length ? BLOCKED.filter((b) => matches(b.component, terms)) : [];
-
-    this.partSelect.innerHTML = "";
-    for (const { label } of PART_GROUPS) {
-      const on = shown.filter((c) => GROUP_OF.get(c.id) === label);
-      if (on.length === 0) continue;
-      const group = this.addGroup(label);
-      for (const c of on) {
-        const opt = document.createElement("option");
-        opt.value = c.id;
-        opt.textContent = partLabel(c);
-        group.appendChild(opt);
-      }
-    }
-    if (shown.length === 0) this.addGroup("No part matches").disabled = true;
-    if (blocked.length > 0) {
-      const group = this.addGroup("In the library, but not in series on a rail");
-      group.disabled = true;
-      for (const b of blocked.slice(0, BLOCKED_SHOWN)) {
-        const opt = document.createElement("option");
-        opt.disabled = true;
-        opt.textContent = `${b.component.id} — ${b.why}`;
-        group.appendChild(opt);
-      }
-      if (blocked.length > BLOCKED_SHOWN) {
-        const more = document.createElement("option");
-        more.disabled = true;
-        more.textContent = `…and ${blocked.length - BLOCKED_SHOWN} more`;
-        group.appendChild(more);
-      }
-    }
-    // a rebuilt select loses its selection, so set it again
-    if (armed) this.partSelect.value = armed.id;
-    this.fillMenu(shown, blocked, terms.length > 0, armed);
-    this.partCount.textContent = paletteCount(terms.length > 0, shown.length, blocked.length);
-  }
-
-  /**
-   * Build the library menu, one collapsible shelf per group. The hidden select still holds the value.
-   * Open shelves: every shelf with a hit while searching, else the user's plus the armed part's.
-   */
-  private fillMenu(
-    shown: Component[], blocked: { component: Component; why: string }[], searching: boolean,
-    armed: Component | undefined,
-  ): void {
-    this.partMenu.innerHTML = "";
-    this.partTrigger.textContent = armed ? partLabel(armed) + (this.withSocketArmed ? " + socket" : "") : "Pick a part…";
-    this.partTrigger.classList.toggle("is-empty", !armed);
-
-    for (const { label } of PART_GROUPS) {
-      const on = shown.filter((c) => GROUP_OF.get(c.id) === label);
-      if (on.length === 0) continue;
-      const holdsArmed = armed !== undefined && on.includes(armed);
-      const open = searching || this.openShelves.has(label) || holdsArmed;
-      const body = this.addShelf(label, on.length, open);
-      for (const c of on) {
-        const row = document.createElement("button");
-        row.type = "button";
-        row.className = "el-part-row";
-        row.dataset.id = c.id;
-        row.textContent = partLabel(c);
-        // Issue #36: which header or socket the part needs, or that it needs none.
-        const mount = row.appendChild(document.createElement("span"));
-        mount.className = "el-part-mount";
-        mount.textContent = mountingHint(mountingOf(c.id));
-        row.setAttribute("role", "option");
-        const isArmed = c === armed;
-        row.setAttribute("aria-selected", isArmed ? "true" : "false");
-        row.classList.toggle("is-armed", isArmed);
-        row.addEventListener("click", () => this.chooseFromMenu(c.id));
-        body.appendChild(row);
-        // Arming clears the pairing, so "+ socket" sets it after arming the part.
-        const pair = socketAction(c.id, (id) => { this.chooseFromMenu(id); this.withSocketArmed = true; this.fillPalette(); });
-        if (pair) body.appendChild(pair);
-      }
-    }
-    if (shown.length === 0) this.addShelf("No part matches", 0, false, true);
-    if (blocked.length > 0) {
-      // open by default, shut it would read as "no such part"
-      const body = this.addShelf("In the library, but with no terminal to wire", blocked.length, true, true);
-      for (const b of blocked.slice(0, BLOCKED_SHOWN)) {
-        body.appendChild(this.deadRow(`${b.component.id} — ${b.why}`));
-      }
-      if (blocked.length > BLOCKED_SHOWN) {
-        body.appendChild(this.deadRow(`…and ${blocked.length - BLOCKED_SHOWN} more`));
-      }
-    }
-  }
-
-  /** Add a shelf heading button and return its part box */
-  private addShelf(label: string, count: number, open: boolean, dead = false): HTMLElement {
-    const shelf = document.createElement("div");
-    shelf.className = "el-part-shelf";
-    const head = document.createElement("button");
-    head.type = "button";
-    head.className = "el-part-shelf-head";
-    head.textContent = label;
-    head.setAttribute("aria-expanded", open ? "true" : "false");
-    head.classList.toggle("is-open", open);
-    head.disabled = dead;
-    if (count > 0) {
-      const tally = document.createElement("span");
-      tally.className = "el-part-shelf-count";
-      tally.textContent = String(count);
-      head.appendChild(tally);
-    }
-    if (!dead) head.addEventListener("click", () => this.toggleShelf(label));
-    const body = document.createElement("div");
-    body.className = "el-part-shelf-body";
-    body.hidden = !open;
-    shelf.appendChild(head);
-    shelf.appendChild(body);
-    this.partMenu.appendChild(shelf);
-    return body;
-  }
-
-  /** Disabled row naming a part that cannot be armed and why */
-  private deadRow(text: string): HTMLElement {
-    const row = document.createElement("div");
-    row.className = "el-part-row is-dead";
-    row.textContent = text;
-    return row;
-  }
-
-  /** Toggle a shelf, menu stays open */
-  private toggleShelf(label: string): void {
-    this.menuClickGuard = true;
-    if (this.openShelves.has(label)) this.openShelves.delete(label);
-    else this.openShelves.add(label);
-    this.fillPalette();
-  }
-
-  /** Arm the part on a menu row and close the menu */
-  private chooseFromMenu(id: string): void {
-    this.menuClickGuard = true;
-    this.partSelect.value = id;
-    this.armPicked();
-    this.setMenuOpen(false);
-    this.fillPalette();
-  }
 
   /** Place a library part, plus socket if armed, and select it as one edit */
   private dropPart(part: PlacedPart): void {
@@ -897,31 +694,9 @@ export class ElectronicsModal {
     this.select({ kind: "part", index: at + parts.length - 1 });
   }
 
-  private toggleMenu(): void {
-    this.menuClickGuard = true;
-    this.setMenuOpen(!this.menuOpen);
-  }
-
-  /** Show or hide the menu and sync the trigger state */
-  private setMenuOpen(open: boolean): void {
-    this.menuOpen = open;
-    this.partMenu.hidden = !open;
-    this.partTrigger.setAttribute("aria-expanded", open ? "true" : "false");
-    this.partTrigger.classList.toggle("is-open", open);
-    if (open) this.fillPalette();
-  }
-
   /** New hinge LED. Package left unset so it means the default 1206, see ledPart */
   private newLed(a: number, b: number): Led {
     return { a, b };
-  }
-
-  /** Append a shelf to the picker and return it */
-  private addGroup(label: string): HTMLOptGroupElement {
-    const group = document.createElement("optgroup");
-    group.setAttribute("label", label);
-    this.partSelect.appendChild(group);
-    return group;
   }
 
   /** Library part the current tool places, or null */
@@ -943,9 +718,7 @@ export class ElectronicsModal {
     for (const [t, btn] of this.toolButtons) btn.classList.toggle("is-active", t === this.tool);
     // picker shows active with the armed part
     const part = this.activePart();
-    this.partSelect.classList.toggle("is-active", part !== null);
-    this.partTrigger.classList.toggle("is-active", part !== null);
-    if (part) this.partSelect.value = part.id;
+    this.picker.sync(part);
     for (const [m, btn] of this.viewButtons) btn.classList.toggle("is-active", m === this.viewMode);
     for (const [on, btn] of this.autoButtons) {
       btn.classList.toggle("is-active", on === this.autoRoute);
@@ -1777,7 +1550,7 @@ export class ElectronicsModal {
     // wire tool repaints only its layer, so refresh the status here or faults show one edit late
     if (this.wire.onPointerDown(e)) return this.renderStatus();
     // A click on the canvas is a placement, and it puts the library away first.
-    if (this.menuOpen) this.setMenuOpen(false);
+    if (this.picker.open) this.picker.setOpen(false);
     if (e.button !== 0) return;
     // grabbing a free part drags it, checked before pan arms. Seated parts do not drag.
     // Works under any tool since pressing on a part already means select.
