@@ -778,7 +778,7 @@ export class ElectronicsModal {
       // Gap mode stands it on the hinge, turned to cross it, stored free with that angle.
       if (this.placeMode === "gap") {
         const gap = foldInReach(this.gaps, flat, this.pickRadius());
-        if (!gap) return void (this.statusEl.textContent = missedFold("the part"));
+        if (!gap) return this.say(missedFold("the part"));
         const [p, q] = gap.ends;
         // perpendicular to the hinge so a pad lands on each tile
         const rot = ((Math.atan2(q.x - p.x, -(q.y - p.y)) * 180) / Math.PI + 360) % 360;
@@ -835,7 +835,7 @@ export class ElectronicsModal {
         this.select(null); // a tap on bare cloth clears the selection
         this.renderSidebar();
         this.render();
-        this.statusEl.textContent = missedFold("an LED"); // after render(), which rewrites the line (#58)
+        this.say(missedFold("an LED")); // after render(), which rewrites the line (#58)
         return;
       }
       const seat = ledOf(gap.faceA, gap.faceB);
@@ -1214,7 +1214,7 @@ export class ElectronicsModal {
     const name = this.netNew.value.trim();
     if (!name) return;
     if (this.nameTaken(name, null)) {
-      this.statusEl.textContent = `There is already a net called ${name} — names have to be unique`;
+      this.say(`There is already a net called ${name} — names have to be unique`);
       return;
     }
     this.runCommand(addNetCommand(this.mintNet(name)));
@@ -1228,9 +1228,9 @@ export class ElectronicsModal {
     const was = this.nets().find((n) => n.id === id);
     if (!was) return;
     if (!name || this.nameTaken(name, id)) {
-      this.statusEl.textContent = !name
+      this.say(!name
         ? "A net needs a name"
-        : `There is already a net called ${name} — names have to be unique`;
+        : `There is already a net called ${name} — names have to be unique`);
       this.renderNets(); // put the box back to the name that actually holds
       return;
     }
@@ -1254,9 +1254,9 @@ export class ElectronicsModal {
     this.emit("later");
     // set the message after emit, render() rewrites the status line
     if (net) {
-      this.statusEl.textContent = on > 0
+      this.say(on > 0
         ? `Deleted net ${net.name} and unwired ${on} pad${on === 1 ? "" : "s"}`
-        : `Deleted net ${net.name}`;
+        : `Deleted net ${net.name}`);
     }
   }
 
@@ -1318,7 +1318,7 @@ export class ElectronicsModal {
       // Check stale since an empty side can hold a fresh empty plan that is not EMPTY_ROUTE.
       if (this.stale && !this.forceReplan()) {
         // The re-plan failed, so the plan in hand is the stale one: say so and make no file from it.
-        this.statusEl.textContent += " — export cancelled";
+        this.say(this.statusEl.textContent + " — export cancelled");
         return undefined;
       }
       return fn();
@@ -1351,7 +1351,7 @@ export class ElectronicsModal {
     }
     const led = sel ? this.circuit.leds[sel.index] : undefined;
     if (!led || !sel) {
-      this.statusEl.textContent = "select a component first, then press R to turn it round";
+      this.say("select a component first, then press R to turn it round");
       return;
     }
     // R cycles: router's choice, turned round, back to router's choice. A pinned LED can force a
@@ -1368,7 +1368,7 @@ export class ElectronicsModal {
     const { items } = this.listFor(sel.kind);
     const item = items[sel.index];
     if (!item) {
-      this.statusEl.textContent = "select a component first, then press R to turn it round";
+      this.say("select a component first, then press R to turn it round");
       return;
     }
     this.runCommand(cyclePartFlip(sel as CommandPartSelection, this.plannedPartFlip(sel)));
@@ -1643,7 +1643,7 @@ export class ElectronicsModal {
       // Keep the last plan on screen (still marked stale) and say why, rather than letting the click die silently.
       console.error(err);
       this.stale = true;
-      this.statusEl.textContent = `routing failed: ${err instanceof Error ? err.message : String(err)}`;
+      this.say(`routing failed: ${err instanceof Error ? err.message : String(err)}`);
       return false;
     }
   }
@@ -1667,7 +1667,7 @@ export class ElectronicsModal {
       return;
     }
     this.routeBtn.disabled = true;
-    this.statusEl.textContent = "routing…";
+    this.say("routing…");
     requestAnimationFrame(() => requestAnimationFrame(() => {
       try {
         this.routeNow();
@@ -1693,7 +1693,7 @@ export class ElectronicsModal {
     this.draw();
     this.renderNets();
     this.renderStatus();
-    if (!ok) this.statusEl.textContent = failure; // renderStatus would paint over the reason
+    if (!ok) this.say(failure ?? ""); // renderStatus would paint over the reason
   }
 
   private render(): void {
@@ -1944,7 +1944,7 @@ export class ElectronicsModal {
   private saveExport(out: ExportResult): void {
     const saved = !!out.filename && out.svg !== undefined;
     if (saved) downloadBlob(out.filename!, new Blob([out.svg!], { type: "image/svg+xml" }));
-    this.statusEl.textContent = out.message;
+    this.say(out.message);
     syncExportNote(this.overlay, saved ? "" : out.message); // a refusal is also written under the buttons
   }
 
@@ -1972,6 +1972,12 @@ export class ElectronicsModal {
   }
 
   /** Write the status line from statusLine, adding live wire faults and the stale Route button state */
+  /** Write the status line, full text in the title since it is clipped to one line (#64) */
+  private say(text: string): void {
+    this.statusEl.textContent = text;
+    this.statusEl.title = text;
+  }
+
   private renderStatus(): void {
     const selPart = this.partSelection();
     const sel = this.selected;
@@ -1979,7 +1985,7 @@ export class ElectronicsModal {
     syncFirstStep(this.overlay.querySelector<HTMLElement>(".el-empty-hint"), this.circuit, this.placeMode);
     syncWireDelete(this.overlay.querySelector(".el-wire-sect"), this.wire.selected());
     syncWireWidth(this.overlay.querySelector(".el-wire-sect"), this.wire.selectedWidthMm(), this.tapeMm());
-    this.statusEl.textContent = statusLine({
+    this.say(statusLine({
       circuit: this.circuit,
       routed: this.routed,
       routedPartCount: this.routedParts().length,
@@ -1996,7 +2002,7 @@ export class ElectronicsModal {
           ? this.listFor(selPart.kind).items[selPart.index]
           : this.circuit.leds[sel.index]
         : undefined,
-    });
+    }));
   }
 }
 
