@@ -76,7 +76,7 @@ describe("view/electronics-modal > first step (#57)", () => {
     expect(hint.textContent).toContain("Tap near a fold to place an LED");
     expect(hint.textContent).toContain("battery");
     // the hint names the control that decides LED placement
-    expect(hint.textContent).toContain("Seat");
+    expect(hint.textContent).toContain("Parts go");
 
     tapFlat(modal, modal.gaps[0].point);
     expect(modal.circuit.leds).toHaveLength(1);
