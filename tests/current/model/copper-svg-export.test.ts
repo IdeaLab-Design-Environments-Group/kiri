@@ -1120,6 +1120,51 @@ describe("model/copper-svg-export", () => {
     }
   });
 
+  it("keeps every tab off the other net's copper, measured in millimetres", { timeout: 60_000 }, () => {
+    // tab centrelines vs other-net strips in sheet mm, pickTab asks for w, all patterns at 0
+    const cr = (o: Vec2, s: Vec2, t: Vec2): number => (s.x - o.x) * (t.y - o.y) - (s.y - o.y) * (t.x - o.x);
+    const segSeg = (a: Vec2, b: Vec2, c: Vec2, d: Vec2): number =>
+      cr(a, b, c) * cr(a, b, d) < 0 && cr(c, d, a) * cr(c, d, b) < 0
+        ? 0
+        : Math.min(ptSeg(a, c, d), ptSeg(b, c, d), ptSeg(c, a, b), ptSeg(d, a, b));
+    const inside = (p: Vec2, r: Vec2[]): boolean => {
+      let n = false;
+      for (let i = 0, j = r.length - 1; i < r.length; j = i++) {
+        const a = r[i]!, b = r[j]!;
+        if ((a.y > p.y) !== (b.y > p.y) && p.x < ((b.x - a.x) * (p.y - a.y)) / (b.y - a.y) + a.x) n = !n;
+      }
+      return n;
+    };
+    const toRing = (path: Vec2[], r: Vec2[]): number => {
+      if (path.some((p) => inside(p, r))) return 0;
+      let m = Infinity;
+      for (let k = 1; k < path.length; k++) {
+        for (let i = 0; i < r.length; i++) m = Math.min(m, segSeg(path[k - 1]!, path[k]!, r[i]!, r[(i + 1) % r.length]!));
+      }
+      return m;
+    };
+    for (const name of ["house", "church", "puffin", "akde-hex", "akde-square-pyramid", "akde-decagon-pyramid"]) {
+      for (const n of [6, 12]) {
+        const { fold, traces, tapeW, keepOff, pads } = planned(`${name}.fkld`, n);
+        const out = buildCopperCarrierExport(fold, traces, tapeW, "k", keepOff, undefined, undefined, pads);
+        const { T, scale } = sheetFrame(fold);
+        const tape = tapeW * scale;
+        const rings = traces.filter((t) => t.pts.length >= 2)
+          .map((t) => ({ net: t.net, ring: stripOutline(t, tapeW, pads, tape).map(T) }));
+        const crossing: string[] = [];
+        out.tabPaths.forEach((path, i) => {
+          // The tab's own run is the one its anchor sits on.
+          const onRun = (r: Vec2[]): number =>
+            Math.min(...r.map((q, k) => ptSeg(path[0]!, q, r[(k + 1) % r.length]!)));
+          const own = rings.reduce((a, b) => (onRun(b.ring) < onRun(a.ring) ? b : a));
+          const d = Math.min(...rings.filter((r) => r.net !== own.net).map((r) => toRing(path, r.ring)));
+          if (d < tape / 2) crossing.push(`tab ${i} at ${(d / tape).toFixed(2)} tape`);
+        });
+        expect(crossing, `${name} at ${n} LEDs: tabs over the other net`).toEqual([]);
+      }
+    }
+  });
+
   it("keeps every tab within its measured length at twelve LEDs", { timeout: 60_000 }, () => {
     // tab length is otherwise unbounded, longest in mm rounded up, shrink only
     const budget: Record<string, number> = {
