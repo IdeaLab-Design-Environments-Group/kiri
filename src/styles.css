@@ -1123,13 +1123,8 @@ body.is-electronics .app-legend {
   color: var(--muted, #6b7280);
 }
 /* native select still holds the value and fires change, but is hidden under the custom menu */
-.el-part {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  opacity: 0;
-  pointer-events: none;
-}
+/* hidden select only holds the menu's value, display none so screen readers skip it (#64) */
+.el-part { display: none; }
 .el-part-menu-wrap {
   position: relative;
   display: inline-flex;
