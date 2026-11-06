@@ -287,7 +287,12 @@ export function railsReady(circuit: Circuit): boolean {
 }
 
 function hasLed(circuit: Circuit): boolean {
-  return circuit.leds.length > 0 || (circuit.parts ?? []).some((p) => /^LED/.test(p.component));
+  return ledCount(circuit) > 0;
+}
+
+/** All LEDs: hinge LEDs plus LED library parts (#57) */
+export function ledCount(circuit: Circuit): number {
+  return circuit.leds.length + (circuit.parts ?? []).filter((p) => /^LED/.test(p.component)).length;
 }
 
 /** Netlist faults from resolveNetlist (via planRoutes netFaults) as one sentence */
@@ -336,9 +341,12 @@ export interface StatusInput {
 /** Full status line. Order: counts, netlist faults, stale copper, selection hint */
 export function statusLine(input: StatusInput): string {
   const { circuit, routed } = input;
-  const n = circuit.leds.length;
+  const n = ledCount(circuit);
   const batt = circuit.battery ? "battery set" : "no battery";
-  let msg = `${n} LED${n === 1 ? "" : "s"} · ${batt}`;
+  // empty circuit is not written as a fault
+  let msg = n > 0
+    ? `${n} LED${n === 1 ? "" : "s"} · ${batt}`
+    : circuit.battery ? "no LEDs yet · battery set" : "no LEDs or battery yet";
   if (!circuit.battery && n > 0) msg += " · add a battery";
   // battery pads shrink to fit a small tile, but only so far
   if (circuit.battery && routed.batteryOverhang) {

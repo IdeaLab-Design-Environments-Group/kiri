@@ -342,6 +342,17 @@ describe("view/electronics-modal", () => {
       expect(terminals(componentById("LED_1206")!.footprint).length).toBe(2);
     });
 
+    it("is counted, in the status line and for the Route strip", () => {
+      // count library LEDs too (#57)
+      const { modal } = openOn(grid2x2());
+      armFreeLed(modal);
+      tapFlat(modal, { x: 0.5, y: 0.5 });
+      expect(modal.circuit.parts).toHaveLength(1);
+      expect(modal.overlay.querySelector(".el-status").textContent).toMatch(/^1 LED · /);
+      // under Manual it is unplanned and the route hint shows
+      expect(modal.overlay.querySelector(".el-route-hint").hidden).toBe(false);
+    });
+
     it("stores nothing for an LED on a hinge, whose polarity is the router's to decide", () => {
       // a hinge LED's PWR/GND membership is shown but never stored, leg polarity is a router output (flip[])
       // checked through the round trip since cloneCircuit carries unknown fields
