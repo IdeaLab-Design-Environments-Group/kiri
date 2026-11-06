@@ -1533,8 +1533,7 @@ export class ElectronicsModal {
 
   /** Click distance to a hinge (flat mm) that drops an LED */
   private pickRadius(): number {
-    const diag = Math.hypot(this.bounds.maxX - this.bounds.minX, this.bounds.maxY - this.bounds.minY);
-    return Math.max(2, diag * 0.06);
+    return Math.max(2, this.diag() * 0.06); // `diag()` floors at 1, well under the floor of 2 here
   }
 
   /** Run fn with side temporarily active, then restore it. Lets exports read any side without rendering */
