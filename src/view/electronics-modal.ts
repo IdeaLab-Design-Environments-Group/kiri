@@ -102,7 +102,7 @@ import {
   netTally,
   netlistTrouble,
   ledCount, partsTally, railsReady,
-  statusLine, syncExportNote, syncRouteHint, syncWireDelete, syncWireWidth,
+  statusLine, syncExportNote, syncRouteHint, syncWireSection, syncWireWidth,
 } from "./electronics-presenters.js";
 // re-export the presenters so callers holding the modal can reach them
 export {
@@ -684,6 +684,7 @@ export class ElectronicsModal {
     // disarming the wire tool abandons a half-drawn wire
     this.wire.setActive(tool === "wire");
     this.syncButtons();
+    this.renderStatus(); // the Wire group comes and goes with the wire tool (#64)
   }
 
 
@@ -1987,7 +1988,9 @@ export class ElectronicsModal {
     const sel = this.selected;
     syncRouteHint(this.routeBtn, ledCount(this.circuit), this.stale);
     syncFirstStep(this.overlay.querySelector<HTMLElement>(".el-empty-hint"), this.circuit, this.placeMode);
-    syncWireDelete(this.overlay.querySelector(".el-wire-sect"), this.wire.selected());
+    const q = (sel: string): HTMLInputElement | null => this.overlay.querySelector(sel);
+    syncWireSection({ group: q(".el-wire-sect"), width: q(".el-wire-width"), del: q(".el-wire-delete"),
+      note: q(".el-wire-note") }, this.tool === "wire", this.wire.selected());
     syncWireWidth(this.overlay.querySelector(".el-wire-sect"), this.wire.selectedWidthMm(), this.tapeMm());
     this.say(statusLine({
       circuit: this.circuit,
