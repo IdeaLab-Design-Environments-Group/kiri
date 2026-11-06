@@ -378,6 +378,7 @@ body {
 }
 
 /* ---- 3D sim modal ---- */
+/* auto margins centre a dialog while it fits and pin it to the top when taller, overlay scrolls (#64) */
 .sim-overlay {
   position: fixed;
   inset: 0;
@@ -385,6 +386,8 @@ body {
   display: flex;
   align-items: center;
   justify-content: center;
+  overflow-y: auto;
+  padding: 0.5rem 0;
   background: rgba(0, 0, 0, 0.4);
 }
 
@@ -393,6 +396,7 @@ body {
 }
 
 .sim-modal {
+  margin: auto;
   width: min(880px, 94vw);
   background: #fff;
   border-radius: 6px;

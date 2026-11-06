@@ -274,6 +274,14 @@ describe("#64 nothing reachable by Tab or a screen reader is nameless or 2 px wi
   });
 });
 
+describe("#64 a dialog taller than the window starts at the top, not above it", () => {
+  it("lets the overlay scroll and centres the dialog with auto margins, which never go negative", () => {
+    // auto margins centre the dialog when it fits and pin it to the top when not, overlay scrolls
+    expect(rule(".sim-overlay")).toMatch(/overflow-y:\s*auto/);
+    expect(rule(".sim-modal")).toMatch(/margin:\s*auto/);
+  });
+});
+
 /** Element with this id (the mock DOM is flat) */
 function byId(modal: any, id: string | undefined): any {
   return id ? modal.overlay.children.find((c: any) => c.attributes.id === id) : undefined;
