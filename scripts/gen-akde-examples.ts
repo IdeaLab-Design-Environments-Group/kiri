@@ -1,6 +1,6 @@
 /**
- * Regenerates the AKDE decagon preset: FoldNet as FKLD plus a foldedForm goal from pyramidGoal.
- * akde-hex.fkld is not regenerated, its fold doesn't settle (issue #14).
+ * Regenerates the AKDE hex and decagon presets: FoldNet as FKLD plus a foldedForm goal from pyramidGoal.
+ * The hex uses a 3.5 mm sheet, at 1 mm its apex hole is below the sim contact thickness (issue #67).
  * Run: npx vite-node scripts/gen-akde-examples.ts
  */
 import { writeFileSync } from "node:fs";
@@ -11,14 +11,21 @@ import { pyramidGoal } from "../src/sim/build.js";
 
 const PRESETS = [
   {
+    file: "akde-hex.fkld",
+    N: 6,
+    T: 3.5,
+    title: "AKDE hex kirigami (N=6, L=100mm, H=100mm, T=3.5mm, DETC edge molecules) — guided fold",
+  },
+  {
     file: "akde-decagon-pyramid.fkld",
     N: 10,
+    T: 1,
     title: "AKDE decagon kirigami (N=10, L=100mm, H=100mm, T=1mm, DETC edge molecules) — guided fold",
   },
 ];
 
-for (const { file, N, title } of PRESETS) {
-  const state = computeState({ edgeCount: N, edgeLength: 100, totalCurvature: 100, materialThickness: 1 });
+for (const { file, N, T, title } of PRESETS) {
+  const state = computeState({ edgeCount: N, edgeLength: 100, totalCurvature: 100, materialThickness: T });
   const net = buildFoldNet(state);
   const inv = 1 / net.meta.scale;
   const fkld = foldNetToFkld(net, state);
