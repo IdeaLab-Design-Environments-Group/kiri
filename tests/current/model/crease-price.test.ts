@@ -6,10 +6,14 @@ import { FOLD_PENALTY_FRAC, patternDiag, planRoutes, totalLength } from "../../.
 import { STRAIN_BAND_CAP } from "../../../src/model/fold-strain.js";
 
 const EXAMPLES = new URL("../../../public/examples/", import.meta.url).pathname;
+/** akde-hex before issue #67, cases naming it were measured on this geometry. */
+const LEGACY_HEX = new URL("../sim/fixtures/akde-hex-legacy.fkld", import.meta.url).pathname;
+/** Bundled example by name, or the legacy hex fixture for akde-hex-legacy.fkld. */
+const examplePath = (name: string): string => (name === "akde-hex-legacy.fkld" ? LEGACY_HEX : `${EXAMPLES}${name}`);
 
 /** gapFrac picks the build: shipped printed-sheet gap by default, or 0 for scored vinyl. */
 function load(name: string, gapFrac?: number) {
-  const fold = JSON.parse(readFileSync(`${EXAMPLES}${name}`, "utf8"));
+  const fold = JSON.parse(readFileSync(examplePath(name), "utf8"));
   const faces = flatFaces(fold);
   return { faces, gaps: gapGraph(fold, faces, gapFrac).gaps };
 }
@@ -117,9 +121,9 @@ describe("model/crease-price", () => {
   describe("the bottleneck ordering", () => {
     /** searchCorridor minimises the worst crease band first (strainBand), then the price sum */
     it("steers a route on its own, with no crease price at all", { timeout: 60000 }, () => {
-      // on akde-hex: on church, banded and flat plan identically once cross-net contact is refused
-      const flat = crossings("akde-hex.fkld", 12, 0, 0);
-      const banded = crossings("akde-hex.fkld", 12, 0, STRAIN_BAND_CAP);
+      // on pre-#67 akde-hex: on church, banded and flat plan identically once cross-net contact is refused
+      const flat = crossings("akde-hex-legacy.fkld", 12, 0, 0);
+      const banded = crossings("akde-hex-legacy.fkld", 12, 0, STRAIN_BAND_CAP);
       expect(flat.tension).toBe(23);
       expect(banded.tension).toBe(19);
       // Copper 1496.25 / 1512.53 until 2026-11-04, when LED legs stopped being separate stubs; crossings unmoved.

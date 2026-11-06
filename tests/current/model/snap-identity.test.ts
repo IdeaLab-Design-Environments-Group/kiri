@@ -29,12 +29,16 @@ import { resolveVertex, type WireContext } from "../../../src/model/manual-wire.
 import { WireTool, type WireHost } from "../../../src/view/wire-tool.js";
 
 const EXAMPLES = new URL("../../../public/examples/", import.meta.url).pathname;
+/** akde-hex before issue #67, cases naming it were measured on this geometry. */
+const LEGACY_HEX = new URL("../sim/fixtures/akde-hex-legacy.fkld", import.meta.url).pathname;
+/** Bundled example by name, or the legacy hex fixture for akde-hex-legacy.fkld. */
+const examplePath = (name: string): string => (name === "akde-hex-legacy.fkld" ? LEGACY_HEX : `${EXAMPLES}${name}`);
 
-/** Three patterns at very different scales */
-const PATTERNS = ["house.fkld", "church.fkld", "akde-hex.fkld"];
+/** Three patterns at very different scales, akde-hex is its pre-re-export geometry (issue #67) */
+const PATTERNS = ["house.fkld", "church.fkld", "akde-hex-legacy.fkld"];
 
 function load(name: string): { faces: FlatFace[]; gaps: GapEdge[] } {
-  const fold = JSON.parse(readFileSync(`${EXAMPLES}${name}`, "utf8"));
+  const fold = JSON.parse(readFileSync(examplePath(name), "utf8"));
   const faces = flatFaces(fold);
   return { faces, gaps: gapGraph(fold, faces).gaps };
 }

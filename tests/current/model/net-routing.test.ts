@@ -8,9 +8,13 @@ import { TAPE_MM, planRoutes, tapeWidthFor, type Trace2D } from "../../../src/mo
 import type { ResolvedNet } from "../../../src/model/netlist.js";
 
 const EXAMPLES = new URL("../../../public/examples/", import.meta.url).pathname;
+/** akde-hex before issue #67, cases naming it were measured on this geometry. */
+const LEGACY_HEX = new URL("../sim/fixtures/akde-hex-legacy.fkld", import.meta.url).pathname;
+/** Bundled example by name, or the legacy hex fixture for akde-hex-legacy.fkld. */
+const examplePath = (name: string): string => (name === "akde-hex-legacy.fkld" ? LEGACY_HEX : `${EXAMPLES}${name}`);
 
 function load(name: string) {
-  const fold = JSON.parse(readFileSync(`${EXAMPLES}${name}`, "utf8"));
+  const fold = JSON.parse(readFileSync(examplePath(name), "utf8"));
   const faces = flatFaces(fold);
   return { fold, faces, gaps: gapGraph(fold, faces).gaps, tapeW: tapeWidthFor(faces) };
 }
@@ -296,8 +300,8 @@ describe("model/net-routing", () => {
   });
 
   it("steps a leg sideways off its pad when the first hop is too long for a mid-way bend to clear the pin", () => {
-    // pads in line with a far corridor node: a ten degree bend is not enough, both nets stranded
-    const { faces, gaps } = load("akde-hex.fkld");
+    // pads in line with a far corridor node: a ten degree bend is not enough, legacy akde-hex geometry (#67)
+    const { faces, gaps } = load("akde-hex-legacy.fkld");
     const at = (f: number) => ({ x: faces[f]!.centroid.x, y: faces[f]!.centroid.y });
     for (const rot of [0, 90, 180, 270]) {
       const r = planRoutes(faces, gaps, {
@@ -672,8 +676,8 @@ describe("model/net-routing", () => {
   describe("how far apart the sheet makes them stay", () => {
     it("holds nets further apart on a sheet too thin to weed at a tape width, and pays for it", () => {
       // clearance is the larger of a tape width and the web the substrate needs (2.8 tapes on 0.05mm film)
-      // akde-hex since house never comes within 2.8 tapes
-      const { faces, gaps, tapeW } = load("akde-hex.fkld");
+      // legacy akde-hex (#67) since house never comes within 2.8 tapes
+      const { faces, gaps, tapeW } = load("akde-hex-legacy.fkld");
       const nets = [0, 1, 2, 3].map((n) => ({
         id: `n${n}`,
         name: `N${n}`,

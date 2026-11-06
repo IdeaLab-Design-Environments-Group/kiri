@@ -17,6 +17,8 @@ import { flatFaces, gapGraph, ledOf, type Circuit, type Led, type Vec2 } from ".
 import type { FoldFile } from "../../../src/model/fold-file.js";
 
 const EXAMPLES = new URL("../../../public/examples/", import.meta.url).pathname;
+/** akde-hex before issue #67, cases naming it were measured on this geometry. */
+const LEGACY_HEX = new URL("../sim/fixtures/akde-hex-legacy.fkld", import.meta.url).pathname;
 
 /** Library components the rail steps across, with ids */
 function acrossParts(): { id: string; fp: ReturnType<typeof componentById> extends null ? never : any }[] {
@@ -88,7 +90,7 @@ describe("model/pad-axis — the run's axes, end to end", () => {
 
   it("cuts land copper at the pad's own across-run width, and agrees with the drawing", { timeout: 30_000 }, () => {
     // cut vs footprint and vs drawing, only for parts a rail can pass through (8 of 87)
-    const fold = JSON.parse(readFileSync(`${EXAMPLES}akde-hex.fkld`, "utf8")) as FoldFile;
+    const fold = JSON.parse(readFileSync(LEGACY_HEX, "utf8")) as FoldFile; // the 8-of-87 count is on this geometry
     const faces = flatFaces(fold);
     const gaps = gapGraph(fold, faces).gaps;
     const seen = new Set<string>();

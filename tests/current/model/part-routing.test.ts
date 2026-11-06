@@ -33,6 +33,10 @@ import {
 } from "../../../src/model/footprints.generated.js";
 
 const EXAMPLES = new URL("../../../public/examples/", import.meta.url).pathname;
+/** akde-hex before issue #67, cases naming it were measured on this geometry. */
+const LEGACY_HEX = new URL("../sim/fixtures/akde-hex-legacy.fkld", import.meta.url).pathname;
+/** Bundled example by name, or the legacy hex fixture for akde-hex-legacy.fkld. */
+const examplePath = (name: string): string => (name === "akde-hex-legacy.fkld" ? LEGACY_HEX : `${EXAMPLES}${name}`);
 
 /** house and the midpoint of its PWR run, as in resistor.test.ts */
 function fixture(leds = 1) {
@@ -292,8 +296,9 @@ describe("model/part-routing", () => {
       ["akde-decagon-pyramid", 1, 2, 75.47206013267432],
       // re-recorded for PWR/GND refusal, LED legs through the run and akde-decagon (#14)
       ["akde-decagon-pyramid", 3, 3, 221.974738993651],
-      ["akde-hex", 1, 2, 105.15717799886949],
-      ["akde-hex", 3, 5, 369.04272592190995],
+      // akde-hex rows use its pre-#67 legacy geometry
+      ["akde-hex-legacy", 1, 2, 105.15717799886949],
+      ["akde-hex-legacy", 3, 5, 369.04272592190995],
       ["akde-square-pyramid", 1, 0, 0],
       ["akde-square-pyramid", 3, 2, 49.15677510965487],
       ["bistable-star-tiling", 1, 0, 0],
@@ -308,7 +313,7 @@ describe("model/part-routing", () => {
       ["puffin", 3, 5, 86.23574359038487],
     ];
     for (const [name, leds, runs, copper] of before) {
-      const fold = JSON.parse(readFileSync(`${EXAMPLES}${name}.fkld`, "utf8"));
+      const fold = JSON.parse(readFileSync(examplePath(`${name}.fkld`), "utf8"));
       const faces = flatFaces(fold);
       const gaps = gapGraph(fold, faces).gaps;
       const seen = new Set<string>();
@@ -464,8 +469,8 @@ describe("model/part-routing", () => {
   });
 
   it("leaves no zero-length segment where a break ends on a corner", () => {
-    // a break 1e-15 off a vertex must not leave a near-zero segment (dedupe tolerance)
-    const fold = JSON.parse(readFileSync(`${EXAMPLES}akde-hex.fkld`, "utf8"));
+    // a break 1e-15 off a vertex (legacy akde-hex, #67) must not leave a near-zero segment
+    const fold = JSON.parse(readFileSync(LEGACY_HEX, "utf8"));
     const faces = flatFaces(fold);
     const gaps = gapGraph(fold, faces).gaps;
     const seen = new Set<string>();
