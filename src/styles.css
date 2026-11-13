@@ -1971,14 +1971,14 @@ body.is-tutorials .app-legend {
   color: #fff;
 }
 .tut-body[hidden] { display: none; }
-/* walkthrough sized from the remaining height (300px of chrome) so the 1600 x 1100 video fills the card */
+/* walkthrough sized from the remaining height (300px of chrome) so the 1394 x 720 video fills the card */
 .tut-grid.tut-walk-grid {
   grid-template-columns: minmax(0, 1fr);
-  width: min(100%, 1400px, calc((100vh - 300px) * 16 / 11));
+  width: min(100%, 1400px, calc((100vh - 300px) * 1394 / 720));
   min-width: min(100%, 480px);
   margin: 0 auto;
 }
-.tut-walk-card .tut-video { aspect-ratio: 1600 / 1100; height: auto; object-fit: contain; }
+.tut-walk-card .tut-video { aspect-ratio: 1394 / 720; height: auto; object-fit: contain; }
 .tut-tally {
   font-size: 0.78rem;
   color: #667085;
