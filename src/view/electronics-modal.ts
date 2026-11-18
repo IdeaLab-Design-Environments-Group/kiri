@@ -51,6 +51,7 @@ import {
   type Mirror,
   buildCopperCarrierExport,
   buildCopperSvgExport,
+  DEFAULT_TAB_DETAIL,
   frameMirrored,
   type PlacedPartMark,
   type ResistorShape,
@@ -103,7 +104,7 @@ import {
   netTally,
   netlistTrouble,
   ledCount, partsTally, railsReady,
-  statusLine, syncExportNote, syncRouteHint, syncWireSection, syncWireWidth,
+  statusLine, syncExportNote, syncRouteHint, syncTabDetail, syncWireSection, syncWireWidth,
 } from "./electronics-presenters.js";
 // re-export the presenters so callers holding the modal can reach them
 export {
@@ -257,6 +258,8 @@ export class ElectronicsModal {
   private viewMode: ViewMode = "strips";
   /** Cut mirror per axis, off by default */
   private mirror: Mirror = { x: false, y: false };
+  /** Carrier tabs per run, as the Export slider's detail level */
+  private tabDetail = DEFAULT_TAB_DETAIL;
   /** Cut size for a scale-less pattern, from the export menu, routing and dimensions derive from it */
   private sheetMm: number | undefined;
   /**
@@ -436,6 +439,10 @@ export class ElectronicsModal {
       btn.addEventListener("click", () => this.toggleMirror(axis));
       this.mirrorButtons.set(axis, btn);
     }
+    const tabSlider = this.overlay.querySelector<HTMLInputElement>(".el-tab-detail")!;
+    tabSlider.value = String(this.tabDetail);
+    syncTabDetail(this.overlay, this.tabDetail);
+    tabSlider.addEventListener("input", () => this.setTabDetail(Number(tabSlider.value)));
     for (const btn of this.overlay.querySelectorAll<HTMLButtonElement>(".el-build")) {
       const m: SimMaterial = btn.dataset.material === "printed" ? "printed" : "vinyl";
       btn.addEventListener("click", () => this.selectMaterial(m, "user"));
@@ -674,6 +681,13 @@ export class ElectronicsModal {
   private toggleMirror(axis: keyof Mirror): void {
     this.mirror = { ...this.mirror, [axis]: !this.mirror[axis] };
     this.syncButtons();
+    this.render();
+  }
+
+  /** Set carrier tab detail and redraw, the preview is the export */
+  private setTabDetail(level: number): void {
+    this.tabDetail = level;
+    syncTabDetail(this.overlay, level);
     this.render();
   }
 
@@ -1973,6 +1987,7 @@ export class ElectronicsModal {
       fold: this.fold, traces: this.allTraces(), tapeW: this.tapeW(), baseName: "kiri",
       keepOff: this.keepOff(), mirror: this.mirror, sheetMm: this.sheetMm, pads: this.routed.pads,
       resistors: this.routed.resistors, switches: this.routed.switches, parts: this.routedParts(),
+      tabDetail: this.tabDetail,
     });
     return carrierFrameParts(out.frame, out.tabPaths, this.tapeW() * this.scale());
   }
@@ -2004,6 +2019,7 @@ export class ElectronicsModal {
       design: this.design, fold: this.fold, traces: this.allTraces(), tapeW: this.tapeW(), side,
       mirror: this.mirror, sheetMm: this.sheetMm, pads: this.routed.pads, resistors: this.routed.resistors,
       switches: this.routed.switches, parts: this.routedParts(), keepOff: this.keepOff(),
+      tabDetail: this.tabDetail,
     };
   }
 

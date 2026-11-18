@@ -7,6 +7,29 @@ const PAD_CLEAR = 1.0;
 /** Extra cost in tape widths for reaching a wall that already has a tab. */
 const CROWD_TOLL = 6;
 
+/**
+ * Tab density per detail level: one extra tab per `everyMm` of run perimeter, up to `max` per run.
+ * More tabs hold long runs and corners down but cost cut length and snipping, so it's a user setting.
+ */
+export const TAB_DETAIL_LEVELS: readonly { everyMm: number; max: number }[] = [
+  { everyMm: Infinity, max: 1 },
+  { everyMm: 100, max: 2 },
+  { everyMm: 60, max: 2 },
+  { everyMm: 40, max: 3 },
+  { everyMm: 25, max: 4 },
+];
+
+/** Default tab detail level, 1-based. */
+export const DEFAULT_TAB_DETAIL = 3;
+
+/** Tabs wanted for a run of this perimeter at a detail level (1-based, clamped). */
+export function tabsWanted(perimeterMm: number, detail: number = DEFAULT_TAB_DETAIL): number {
+  const level = Number.isFinite(detail) ? Math.round(detail) : DEFAULT_TAB_DETAIL;
+  const i = Math.max(0, Math.min(TAB_DETAIL_LEVELS.length - 1, level - 1));
+  const { everyMm, max } = TAB_DETAIL_LEVELS[i]!;
+  return Math.max(1, Math.min(max, 1 + Math.floor(perimeterMm / everyMm)));
+}
+
 const sub = (a: Vec2, b: Vec2): Vec2 => ({ x: a.x - b.x, y: a.y - b.y });
 const len = (a: Vec2): number => Math.hypot(a.x, a.y);
 

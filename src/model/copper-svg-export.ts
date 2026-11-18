@@ -19,17 +19,14 @@ import { R_1206, SW_SPDT } from "./footprints.generated.js";
 import { footprintById } from "./library.js";
 import { designators, partSvg } from "./part-render.js";
 import {
-  type Side, type Win, SIDES, alongSide, densify, onWindow, openAtMany, pickTab, sideSpans, stripsMeet,
+  type Side, type Win, SIDES, DEFAULT_TAB_DETAIL, alongSide, densify, onWindow, openAtMany, pickTab, sideSpans,
+  stripsMeet, tabsWanted,
 } from "./carrier-tabs.js";
-export { type Win, openAround, openAtMany } from "./carrier-tabs.js";
+export {
+  type Win, DEFAULT_TAB_DETAIL, TAB_DETAIL_LEVELS, openAround, openAtMany, tabsWanted,
+} from "./carrier-tabs.js";
 
 const MARGIN = 8; // mm, must match the FKLD SVG export
-
-/** Run perimeter in mm per extra tab. Generous, so mostly long runs get a second one. */
-const TAB_EVERY_MM = 60;
-
-/** Max tabs per run, each is a spot joined to the waste. */
-const MAX_TABS_PER_RUN = 2;
 
 /** Carrier frame border width outside the pattern window. */
 const FRAME_BUFFER = 5;
@@ -797,6 +794,8 @@ export function buildCopperCarrierExport(
   switches: { a: Vec2; b: Vec2; flip?: boolean }[] = [],
   /** Library parts over breaks by component id, drawn only */
   parts: PlacedPartMark[] = [],
+  /** Tabs per run, as a TAB_DETAIL_LEVELS level. 1 means one per run. */
+  tabDetail: number = DEFAULT_TAB_DETAIL,
 ): CopperCarrierExport {
   const { w, h, window: win, T, scale } = sheetFrame(fold, mirror, sheetMm);
   // work in sheet mm, so convert the tape width first
@@ -854,7 +853,7 @@ export function buildCopperCarrierExport(
       const a = ring[i]!, b = ring[(i + 1) % ring.length]!;
       perimeter += Math.hypot(b.x - a.x, b.y - a.y);
     }
-    const want = Math.max(1, Math.min(MAX_TABS_PER_RUN, 1 + Math.floor(perimeter / TAB_EVERY_MM)));
+    const want = tabsWanted(perimeter, tabDetail);
 
     // add placed tabs to the avoid list so the next lands elsewhere
     const picks: { index: number; side: Side; path: Vec2[] }[] = [];

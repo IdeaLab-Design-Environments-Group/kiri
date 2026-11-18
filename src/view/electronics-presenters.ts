@@ -482,6 +482,21 @@ export function syncExportNote(root: Element | null | undefined, text: string): 
   note.hidden = text === "";
 }
 
+/** Tab slider labels per detail level, 1-based */
+export const TAB_DETAIL_NAMES = ["one per run", "few", "normal", "many", "most"] as const;
+
+/** Label for the nearest slider level */
+export function tabDetailName(level: number): string {
+  const i = Math.max(0, Math.min(TAB_DETAIL_NAMES.length - 1, Math.round(level) - 1));
+  return TAB_DETAIL_NAMES[Number.isFinite(i) ? i : 2]!;
+}
+
+/** Write the tab slider label */
+export function syncTabDetail(root: Element | null | undefined, level: number): void {
+  const out = root?.querySelector?.(".el-tab-detail-value") as { textContent: string | null } | null | undefined;
+  if (out) out.textContent = tabDetailName(level);
+}
+
 /** Wire group elements, any may be missing */
 export interface WireSection {
   group: { hidden: boolean } | null;
