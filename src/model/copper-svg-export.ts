@@ -19,11 +19,11 @@ import { R_1206, SW_SPDT } from "./footprints.generated.js";
 import { footprintById } from "./library.js";
 import { designators, partSvg } from "./part-render.js";
 import {
-  type Side, type Win, SIDES, DEFAULT_TAB_DETAIL, alongSide, densify, onWindow, openAtMany, pickTab, sideSpans,
-  stripsMeet, tabsWanted,
+  type Side, type Win, SIDES, DEFAULT_TAB_DETAIL, alongSide, densify, longAxisWalls, onWindow, openAtMany, pickTab,
+  piecesOf, sideSpans, stripsMeet, tabBadness, tabsWanted,
 } from "./carrier-tabs.js";
 export {
-  type Win, DEFAULT_TAB_DETAIL, TAB_DETAIL_LEVELS, openAround, openAtMany, tabsWanted,
+  type Win, DEFAULT_TAB_DETAIL, TAB_DETAIL_LEVELS, longAxisWalls, openAround, openAtMany, tabsWanted,
 } from "./carrier-tabs.js";
 
 const MARGIN = 8; // mm, must match the FKLD SVG export
@@ -814,7 +814,8 @@ export function buildCopperCarrierExport(
     rect(win.x0, oy0, win.x1, win.y0), rect(win.x0, win.y1, win.x1, oy1)];
   cuts.push({ pts: rect(ox0, oy0, ox1, oy1), closed: true, self: border });
 
-  // Per trace: outline opened at the tab plus its sides. Densified, then anchors and walls tried nearest first.
+  // Per trace: opened outline plus tab sides. Tabs run straight to a short wall, nearest anchor first.
+  // Densified so tabs can leave between corners.
   const rings = runs.map((t) => ({
     net: t.net,
     // pass `tape` (mm) so the carrier narrows by the same weeding rule as the strips file
@@ -834,19 +835,19 @@ export function buildCopperCarrierExport(
   /** All tabs placed so far, to avoid them and their walls. */
   const chosen: { side: Side; path: Vec2[] }[] = [];
   const quads: Vec2[][] = [];
+  const walls = longAxisWalls(win);
   /** Built tabs, held until all quads exist since redundancy depends on the rest. */
   /** Held per ring: two tabs make two arcs of the same ring, emitted once. */
   const held: {
     ring: Vec2[];
     tabs: { index: number; quad: Vec2[]; s1: Vec2[]; s2: Vec2[]; side: Side; q1: Vec2; q2: Vec2 }[];
   }[] = [];
-  /** Tab one run. With spare, a run fused to its own net is skipped and returns false */
+  /** Tab one run. With `spare`, skip it (false) unless it has a clean tab to a wall. */
   function place(ri: number, spare: boolean): boolean {
     const { net, ring } = rings[ri]!;
     if (ring.length < 3) return true;
-    // only the other net's runs block a tab, same-net runs overlap by design
-    const others = rings.filter((r, i) => i !== ri && r.net !== net).map((r) => r.ring);
-    const mates = rings.filter((r, i) => i !== ri && r.net === net).map((r) => r.ring);
+    // non-fused runs block the tab, fused ones are the same copper
+    const { others, mates } = obstacles(ri);
     // tabs this run earns by perimeter, kept modest since each is snipped by hand
     let perimeter = 0;
     for (let i = 0; i < ring.length; i++) {
@@ -859,10 +860,10 @@ export function buildCopperCarrierExport(
     const picks: { index: number; side: Side; path: Vec2[] }[] = [];
     const taken = [...avoid];
     for (let t = 0; t < want; t++) {
-      const choice = pickTab(ring, others, win, tape, taken, chosen, partEnds, mates);
+      const choice = pickTab(ring, others, win, tape, taken, chosen, partEnds, mates, { walls, bend: false });
       if (!choice) break;
       const poor = !choice.clear || choice.onComponent || choice.overComponent || choice.onTab;
-      if (t === 0 && poor && spare && rings.some((_, j) => fused(ri, j))) return false;
+      if (t === 0 && poor && spare) return false;
       // first tab is taken as is, extras only if clean
       if (t > 0 && poor) break;
       if (!choice.clear) crossingTabs++;
@@ -884,23 +885,34 @@ export function buildCopperCarrierExport(
     tabs += mine.length;
     return true;
   }
-  /** Two same-net runs whose strips overlap are one piece of copper. */
-  const fused = (i: number, j: number): boolean =>
-    i !== j && rings[i]!.net === rings[j]!.net && stripsMeet(rings[i]!.pts, rings[j]!.pts, tape);
-  // runs with only bad tabs are cut whole, held via a fused same-net run. Others get the best tab
-  const spared = rings.map((_, ri) => ri).filter((ri) => !place(ri, true));
-  const holding = new Set(held.map((h) => h.ring));
-  for (let grew = true; grew; ) {
-    grew = false;
-    for (const ri of spared) {
-      const { ring } = rings[ri]!;
-      if (holding.has(ring) || !rings.some((r, j) => holding.has(r.ring) && fused(ri, j))) continue;
-      held.push({ ring, tabs: [] });
-      holding.add(ring);
-      grew = true;
-    }
+  /** Runs a tab from `ri` must avoid, and the other runs on its net. */
+  function obstacles(ri: number): { others: Vec2[][]; mates: Vec2[][] } {
+    const net = rings[ri]!.net;
+    // Runs it is fused to are the same copper, so a tab may cross them.
+    return {
+      others: rings.filter((_, i) => i !== ri && !fused(ri, i)).map((r) => r.ring),
+      mates: rings.filter((r, i) => i !== ri && r.net === net).map((r) => r.ring),
+    };
   }
-  for (const ri of spared) if (!holding.has(rings[ri]!.ring)) place(ri, false);
+  /** Two same-net runs whose strips overlap are one piece of copper. */
+  function fused(i: number, j: number): boolean {
+    return i !== j && rings[i]!.net === rings[j]!.net && stripsMeet(rings[i]!.pts, rings[j]!.pts, tape);
+  }
+  const piece = piecesOf(rings.length, fused);
+  // tab isolated runs or ones with a clean line out, others hang off their piece's cleanest
+  const isolated = (ri: number): boolean => !rings.some((_, j) => fused(ri, j));
+  const tabbed = new Set<number>();
+  rings.forEach((_, ri) => place(ri, !isolated(ri)) && tabbed.add(piece[ri]!));
+  const badness = (ri: number): number => rings[ri]!.ring.length < 3 ? 4 : tabBadness(pickTab(
+    rings[ri]!.ring, obstacles(ri).others, win, tape, avoid, chosen, partEnds, obstacles(ri).mates, { walls, bend: false },
+  ));
+  for (const p of new Set(piece)) {
+    if (tabbed.has(p)) continue;
+    const members = piece.map((q, j) => (q === p ? j : -1)).filter((j) => j >= 0);
+    place(members.map((j) => ({ j, bad: badness(j) })).sort((a, b) => a.bad - b.bad || a.j - b.j)[0]!.j, false);
+  }
+  const holding = new Set(held.map((h) => h.ring));
+  for (const { ring } of rings) if (ring.length >= 3 && !holding.has(ring)) held.push({ ring, tabs: [] });
 
   /** One tab's sides, from its opening out to the wall. */
   function buildTab(
