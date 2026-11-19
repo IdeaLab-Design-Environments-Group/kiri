@@ -1,8 +1,9 @@
 /**
- * Pure SVG layers for the electronics canvas: sheet, carrier, ratsnest, battery, selection ring.
+ * Pure SVG layers for the electronics canvas: sheet, guides, carrier, ratsnest, battery, selection.
  * Printed draws tiles with hinge gaps, vinyl is one sheet with creases as score lines.
  */
 import type { FlatFace, GapEdge, TilePoly, Vec2 } from "../model/electronics.js";
+import type { Segment } from "../model/guide-lines.js";
 import type { SimMaterial } from "../sim/index.js";
 import { sceneSvg, type SceneItem } from "./pcb-scene.js";
 
@@ -68,6 +69,13 @@ export function substrateParts(
     out.push(`<path d="M ${ptStr(tp(e0))} L ${ptStr(tp(e1))}" class="el-crease ${kind}" />`);
   }
   return out;
+}
+
+/** Alignment lines: author guides and pattern centre lines. Never cut */
+export function guideParts(guides: Segment[], centre: Segment[], tp: (p: Vec2) => Vec2): string[] {
+  const line = ([a, b]: Segment, cls: string): string =>
+    `<path d="M ${ptStr(tp(a))} L ${ptStr(tp(b))}" class="el-guide ${cls}" />`;
+  return [...centre.map((s) => line(s, "el-guide-centre")), ...guides.map((s) => line(s, "el-guide-drawn"))];
 }
 
 /** Carrier frame and tabs, one copper piece holding every trace */
