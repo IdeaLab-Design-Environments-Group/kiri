@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { fetchSample, parseLoaded, loadedStatus, readModelFile } from "../../../src/services/model-loader.js";
 import { AppError } from "../../../src/core/errors.js";
+import { makeCube, toAsciiStl, toBinaryStl } from "../pipeline/fixtures/targets.js";
 
 const FOLD = JSON.stringify({
   vertices_coords: [[0, 0], [1, 0], [1, 1]],
@@ -23,7 +24,29 @@ describe("services/model-loader", () => {
 
   it("routes .obj/.stl text into a mesh model", () => {
     const m = parseLoaded("v 0 0 0", "shape.obj");
-    expect(m).toEqual({ kind: "mesh", name: "shape.obj", ext: "obj", text: "v 0 0 0" });
+    expect(m).toEqual({ kind: "mesh", name: "shape.obj", ext: "obj", source: "v 0 0 0" });
+  });
+
+  it("keeps binary STL bytes and decodes text formats read as bytes", () => {
+    const binary = toBinaryStl(makeCube(), "solid cube");
+    const m = parseLoaded(binary.buffer as ArrayBuffer, "cube.stl");
+    expect(m).toEqual({ kind: "mesh", name: "cube.stl", ext: "stl", source: binary });
+
+    const ascii = toAsciiStl(makeCube());
+    expect(parseLoaded(new TextEncoder().encode(ascii).buffer as ArrayBuffer, "cube.STL")).toEqual({
+      kind: "mesh",
+      name: "cube.STL",
+      ext: "stl",
+      source: ascii,
+    });
+    expect(parseLoaded(new TextEncoder().encode("v 0 0 0").buffer as ArrayBuffer, "p.obj")).toMatchObject({ source: "v 0 0 0" });
+    expect(parseLoaded(new TextEncoder().encode(FOLD).buffer as ArrayBuffer, "a.fold").kind).toBe("fold");
+  });
+
+  it("rejects a binary STL whose header declares too many triangles", () => {
+    const bytes = new Uint8Array(84);
+    new DataView(bytes.buffer).setUint32(80, 2_000_000, true);
+    expect(() => parseLoaded(bytes.buffer, "huge.stl")).toThrow(/too large to process/);
   });
 
   it("rejects JSON that is not an object", () => {
@@ -68,7 +91,7 @@ describe("services/model-loader", () => {
       result = FOLD;
       onload: (() => void) | null = null;
       onerror: (() => void) | null = null;
-      readAsText(): void {
+      readAsArrayBuffer(): void {
         this.onload?.();
       }
     }
@@ -77,7 +100,7 @@ describe("services/model-loader", () => {
     try {
       let loaded: unknown = null;
       readModelFile({ name: "ok.fold" } as File, (m) => (loaded = m), () => {});
-      // must fire synchronously, same tick as readAsText
+      // must fire synchronously, same tick as readAsArrayBuffer
       expect(loaded).not.toBeNull();
     } finally {
       globalThis.FileReader = original;
@@ -89,7 +112,7 @@ describe("services/model-loader", () => {
       result = "{broken";
       onload: (() => void) | null = null;
       onerror: (() => void) | null = null;
-      readAsText(): void {
+      readAsArrayBuffer(): void {
         this.onload?.();
       }
     }
@@ -114,7 +137,7 @@ describe("services/model-loader", () => {
       result = null;
       onload: (() => void) | null = null;
       onerror: (() => void) | null = null;
-      readAsText(): void {
+      readAsArrayBuffer(): void {
         this.onerror?.();
       }
     }

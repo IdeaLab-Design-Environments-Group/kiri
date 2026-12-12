@@ -44,7 +44,7 @@ describe("services/svg-export-service", () => {
     const { resolveSvgExport } = await import("../../../src/services/svg-export-service.js");
     buildFkldSvgExport.mockClear();
     expect(resolveSvgExport(null, null)).toBeNull();
-    expect(resolveSvgExport({ kind: "mesh", name: "m.obj", ext: "obj", text: "" } as any, null)).toBeNull();
+    expect(resolveSvgExport({ kind: "mesh", name: "m.obj", ext: "obj", source: "" } as any, null)).toBeNull();
     expect(buildFkldSvgExport).not.toHaveBeenCalled();
   });
 });

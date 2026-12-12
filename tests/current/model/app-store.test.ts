@@ -39,7 +39,7 @@ describe("model/app-store", () => {
         kind: "mesh",
         name: "shape.obj",
         ext: "obj",
-        text: "v 0 0 0",
+        source: "v 0 0 0",
       },
     });
 

@@ -1,5 +1,5 @@
 /**
- * Load models: parse text, read Files, fetch samples. Throws AppError ("parse" or "io").
+ * Load models: parse file contents, read Files, fetch samples. Throws AppError ("parse" or "io").
  * readModelFile stays callback style, controller tests rely on same-tick callbacks.
  */
 import { AppError } from "../core/errors.js";
@@ -7,6 +7,7 @@ import type { FoldFile, LoadedModel } from "../model/fold-file.js";
 import { isFkld } from "../model/fold-file.js";
 import { canSimulate } from "../sim/index.js";
 import type { Status } from "../model/app-store.js";
+import { binaryStlTriangleCount, detectStlEncoding } from "../pipeline/import.js";
 
 /** Largest file we will read into memory. */
 export const MAX_FILE_BYTES = 50 * 1024 * 1024;
@@ -14,25 +15,33 @@ export const MAX_FILE_BYTES = 50 * 1024 * 1024;
 export const MAX_MESH_VERTICES = 500_000;
 export const MAX_MESH_TRIANGLES = 1_000_000;
 
-/** Cheap upper-bound estimate of the vertex / triangle count of an STL or OBJ text. Null when unknown. */
-function meshCounts(text: string, ext: "obj" | "stl"): { vertices: number; triangles: number } {
+/** Cheap upper-bound estimate of the vertex / triangle count of an STL or OBJ text, or a binary STL. */
+function meshCounts(source: string | Uint8Array, ext: "obj" | "stl"): { vertices: number; triangles: number } {
+  if (typeof source !== "string") {
+    const triangles = source.length >= 84 ? binaryStlTriangleCount(source) : 0;
+    return { vertices: 3 * triangles, triangles };
+  }
   let vertices = 0;
   let triangles = 0;
   if (ext === "stl") {
     // ASCII STL: three "vertex" lines per facet.
-    for (let i = text.indexOf("vertex"); i >= 0; i = text.indexOf("vertex", i + 6)) vertices++;
+    for (let i = source.indexOf("vertex"); i >= 0; i = source.indexOf("vertex", i + 6)) vertices++;
     return { vertices, triangles: Math.floor(vertices / 3) };
   }
-  for (const line of text.split("\n")) {
+  for (const line of source.split("\n")) {
     if (line.startsWith("v ")) vertices++;
     else if (line.startsWith("f ")) triangles += Math.max(1, line.trim().split(/\s+/).length - 3);
   }
   return { vertices, triangles };
 }
 
-/** Parse file text into a LoadedModel based on its extension. Throws AppError. */
-export function parseLoaded(text: string, name: string): LoadedModel {
+/** Parse file text or bytes into a LoadedModel based on its extension. Throws AppError. */
+export function parseLoaded(content: string | ArrayBuffer, name: string): LoadedModel {
   const ext = (name.split(".").pop() ?? "").toLowerCase();
+  const bytes = typeof content === "string" ? null : new Uint8Array(content);
+  // only binary STL stays as bytes, everything else is text
+  if (ext === "stl" && bytes !== null && detectStlEncoding(bytes) === "binary") return meshModel(bytes, name, ext);
+  const text = typeof content === "string" ? content : new TextDecoder().decode(content);
   if (ext === "fold" || ext === "fkld" || ext === "json") {
     let object: unknown;
     try {
@@ -46,19 +55,21 @@ export function parseLoaded(text: string, name: string): LoadedModel {
     }
     return { kind: "fold", name, object: object as FoldFile };
   }
-  if (ext === "obj" || ext === "stl") {
-    const { vertices, triangles } = meshCounts(text, ext);
-    if (vertices > MAX_MESH_VERTICES || triangles > MAX_MESH_TRIANGLES) {
-      throw new AppError(
-        "parse",
-        `${name} is too large to process in the browser (${vertices.toLocaleString("en-US")} vertices, ` +
-          `${triangles.toLocaleString("en-US")} triangles; limit ${MAX_MESH_VERTICES.toLocaleString("en-US")} / ` +
-          `${MAX_MESH_TRIANGLES.toLocaleString("en-US")}). Simplify the mesh and try again.`,
-      );
-    }
-    return { kind: "mesh", name, ext, text };
-  }
+  if (ext === "obj" || ext === "stl") return meshModel(text, name, ext);
   throw new AppError("io", `Unsupported file type: .${ext}`);
+}
+
+function meshModel(source: string | Uint8Array, name: string, ext: "obj" | "stl"): LoadedModel {
+  const { vertices, triangles } = meshCounts(source, ext);
+  if (vertices > MAX_MESH_VERTICES || triangles > MAX_MESH_TRIANGLES) {
+    throw new AppError(
+      "parse",
+      `${name} is too large to process in the browser (${vertices.toLocaleString("en-US")} vertices, ` +
+        `${triangles.toLocaleString("en-US")} triangles; limit ${MAX_MESH_VERTICES.toLocaleString("en-US")} / ` +
+        `${MAX_MESH_TRIANGLES.toLocaleString("en-US")}). Simplify the mesh and try again.`,
+    );
+  }
+  return { kind: "mesh", name, ext, source };
 }
 
 /** Read and parse a File. Callback style, see module note. */
@@ -75,13 +86,13 @@ export function readModelFile(
   const reader = new FileReader();
   reader.onload = () => {
     try {
-      onLoaded(parseLoaded(String(reader.result), name));
+      onLoaded(parseLoaded(reader.result ?? "", name));
     } catch (err) {
       onError(err instanceof AppError ? err : new AppError("io", String(err), err));
     }
   };
   reader.onerror = () => onError(new AppError("io", `Could not read ${name}.`));
-  reader.readAsText(file);
+  reader.readAsArrayBuffer(file);
 }
 
 /** Fetch the bundled sample as a fold model. Throws AppError("io") on failure. */

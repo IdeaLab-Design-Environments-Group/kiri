@@ -45,7 +45,7 @@ describe("model/derive-facts", () => {
       kind: "mesh",
       name: "shape.obj",
       ext: "obj",
-      text: "v 0 0 0\nv 1 0 0\nf 1 2 3",
+      source: "v 0 0 0\nv 1 0 0\nf 1 2 3",
     });
 
     expect(rows).toEqual([
@@ -53,5 +53,11 @@ describe("model/derive-facts", () => {
       ["Type", "OBJ mesh"],
       ["Lines", "3"],
     ]);
+  });
+
+  it("summarizes binary mesh files by byte size", () => {
+    const rows = deriveFacts({ kind: "mesh", name: "part.stl", ext: "stl", source: new Uint8Array(184) });
+
+    expect(rows.at(-1)).toEqual(["Bytes", "184"]);
   });
 });

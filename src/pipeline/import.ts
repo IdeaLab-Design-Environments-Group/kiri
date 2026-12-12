@@ -1,12 +1,75 @@
 /**
- * OBJ and ASCII STL text to TriMesh. Pure, no file I/O.
- * STL is triangle soup and needs welding. Binary STL is rejected (R9).
+ * OBJ, ASCII STL and binary STL to TriMesh. Pure, no file I/O.
+ * STL is triangle soup and needs welding. Binary STL needs the raw bytes.
  */
 
 import { PipelineError, type TriMesh, type Vec3 } from "./types.js";
 
-export function parseMesh(text: string, ext: "obj" | "stl"): TriMesh {
-  return ext === "obj" ? parseObj(text) : parseAsciiStl(text);
+/** Mesh file contents: text, or the raw bytes as read from disk. */
+export type MeshSource = string | Uint8Array;
+
+const STL_HEADER_BYTES = 84;
+const STL_TRIANGLE_BYTES = 50;
+
+export function parseMesh(source: MeshSource, ext: "obj" | "stl"): TriMesh {
+  if (typeof source === "string") return ext === "obj" ? parseObj(source) : parseAsciiStl(source);
+  if (ext === "obj") return parseObj(new TextDecoder().decode(source));
+  return detectStlEncoding(source) === "ascii"
+    ? parseAsciiStl(new TextDecoder().decode(source))
+    : parseBinaryStl(source);
+}
+
+/** Binary when the header's triangle count matches the file size, even if it starts with "solid". */
+export function detectStlEncoding(bytes: Uint8Array): "ascii" | "binary" {
+  if (bytes.length >= STL_HEADER_BYTES && bytes.length === binaryStlSize(binaryStlTriangleCount(bytes))) {
+    return "binary";
+  }
+  const head = bytes.subarray(0, 512);
+  if (head.includes(0)) return "binary";
+  return /^\s*(solid|facet)/i.test(new TextDecoder().decode(head)) ? "ascii" : "binary";
+}
+
+/** Triangle count from a binary STL header. Needs at least 84 bytes. */
+export function binaryStlTriangleCount(bytes: Uint8Array): number {
+  return new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(80, true);
+}
+
+const binaryStlSize = (triangles: number): number => STL_HEADER_BYTES + STL_TRIANGLE_BYTES * triangles;
+
+function parseBinaryStl(bytes: Uint8Array): TriMesh {
+  if (bytes.length === 0) throw new PipelineError("import", "STL file is empty");
+  if (bytes.length < STL_HEADER_BYTES) {
+    throw new PipelineError("import", `binary STL too short: ${bytes.length} bytes, the header alone is ${STL_HEADER_BYTES}`);
+  }
+  const count = binaryStlTriangleCount(bytes);
+  if (bytes.length !== binaryStlSize(count)) {
+    throw new PipelineError(
+      "import",
+      `binary STL is truncated or corrupt: header declares ${count} triangles (${binaryStlSize(count)} bytes) ` +
+        `but the file has ${bytes.length} bytes`,
+    );
+  }
+  if (count === 0) throw new PipelineError("import", "binary STL has no triangles");
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const vertices: Vec3[] = [];
+  const faces: [number, number, number][] = [];
+  for (let t = 0; t < count; t++) {
+    // each record: normal (ignored), three vertices, uint16 attribute
+    const record = STL_HEADER_BYTES + STL_TRIANGLE_BYTES * t;
+    const base = vertices.length;
+    for (let c = 0; c < 3; c++) {
+      const at = record + 12 + 12 * c;
+      const x = view.getFloat32(at, true);
+      const y = view.getFloat32(at + 4, true);
+      const z = view.getFloat32(at + 8, true);
+      if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
+        throw new PipelineError("import", `binary STL triangle ${t + 1}: non-finite vertex`);
+      }
+      vertices.push({ x, y, z });
+    }
+    faces.push([base, base + 1, base + 2]);
+  }
+  return { vertices, faces }; // triangle soup, welded in conditioning
 }
 
 function parseObj(text: string): TriMesh {
@@ -60,7 +123,7 @@ function parseAsciiStl(text: string): TriMesh {
   if (/[\x00�]/.test(head) || (!/^\s*solid/i.test(head) && !/facet/i.test(text))) {
     throw new PipelineError(
       "import",
-      "binary STL detected — only ASCII STL is supported; re-export as ASCII STL or OBJ",
+      "binary STL detected in text input — load the file as bytes, or re-export as ASCII STL or OBJ",
     );
   }
   const vertices: Vec3[] = [];

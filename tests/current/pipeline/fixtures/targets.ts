@@ -300,3 +300,21 @@ export function toAsciiStl(mesh: TriMesh): string {
   lines.push("endsolid fixture");
   return lines.join("\n") + "\n";
 }
+
+/** TriMesh to binary STL bytes; header is the 80-byte text, padded with spaces */
+export function toBinaryStl(mesh: TriMesh, header = "fixture"): Uint8Array {
+  const bytes = new Uint8Array(84 + 50 * mesh.faces.length);
+  const view = new DataView(bytes.buffer);
+  bytes.set(new TextEncoder().encode(header.padEnd(80, " ").slice(0, 80)));
+  view.setUint32(80, mesh.faces.length, true);
+  mesh.faces.forEach((face, t) => {
+    face.forEach((vi, c) => {
+      const v = mesh.vertices[vi];
+      const at = 84 + 50 * t + 12 + 12 * c;
+      view.setFloat32(at, v.x, true);
+      view.setFloat32(at + 4, v.y, true);
+      view.setFloat32(at + 8, v.z, true);
+    });
+  });
+  return bytes;
+}

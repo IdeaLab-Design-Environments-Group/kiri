@@ -18,7 +18,7 @@ export interface FoldFile {
 /** A model loaded into the convert panel. */
 export type LoadedModel =
   | { kind: "fold"; name: string; object: FoldFile }
-  | { kind: "mesh"; name: string; ext: "obj" | "stl"; text: string };
+  | { kind: "mesh"; name: string; ext: "obj" | "stl"; source: string | Uint8Array };
 
 /** True when the key frame is a folded 3D form, which exports refuse */
 export function isFoldedForm(file: FoldFile): boolean {

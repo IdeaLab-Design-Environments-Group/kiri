@@ -122,7 +122,7 @@ describe("view/first-run", () => {
 
     it("follows the store to a mesh, and back to nothing", () => {
       const { push, buttons } = install();
-      push({ model: { kind: "mesh", name: "cube.stl", ext: "stl", text: "" } });
+      push({ model: { kind: "mesh", name: "cube.stl", ext: "stl", source: "" } });
       expect(buttons()[0]!.hidden).toBe(true);
       push({ model: null });
       expect(buttons()[0]!.hidden).toBe(false);

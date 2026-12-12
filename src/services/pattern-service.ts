@@ -13,6 +13,7 @@
 import type { FoldFile } from "../model/fold-file.js";
 // General mesh→pattern pipeline (M1–M5).
 import { kirigamizeText } from "../pipeline/kirigamize.js";
+import type { MeshSource } from "../pipeline/import.js";
 // lattice drawn in the pattern editor to triangulated FOLD draft
 import { GUIDE_KEY } from "../model/guide-lines.js";
 import { gridToFold, type FoldDraft, type PatternGrid } from "../model/pattern-grid.js";
@@ -27,9 +28,9 @@ export interface PatternOutcome {
   ok: boolean;
 }
 
-/** Run the full mesh pipeline on mesh text and verify in the sim. Throws PipelineError. */
-export function kirigamizeMesh(text: string, ext: "obj" | "stl", sourceName: string): PatternOutcome {
-  const result = kirigamizeText(text, ext, { verify: true });
+/** Run the full mesh pipeline on mesh text or bytes and verify in the sim. Throws PipelineError. */
+export function kirigamizeMesh(source: MeshSource, ext: "obj" | "stl", sourceName: string): PatternOutcome {
+  const result = kirigamizeText(source, ext, { verify: true });
   const name = sourceName.replace(/\.(obj|stl)$/i, "") + ".fkld";
   const r = result.report;
   const cuts = result.plan.cutEdges.length + result.unfold.reliefEdges.length;

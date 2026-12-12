@@ -344,7 +344,7 @@ describe("controller/app-controller", () => {
       "f 1 4 5",
       "f 1 5 2",
     ].join("\n");
-    store.update({ model: { kind: "mesh", name: "pyramid.obj", ext: "obj", text: obj } });
+    store.update({ model: { kind: "mesh", name: "pyramid.obj", ext: "obj", source: obj } });
 
     await controller.kirigamize();
 
@@ -363,7 +363,7 @@ describe("controller/app-controller", () => {
   it("reports pipeline errors for unusable meshes", async () => {
     const { controller, store, convert } = setup();
     store.update({
-      model: { kind: "mesh", name: "broken.obj", ext: "obj", text: "v 0 0 0" },
+      model: { kind: "mesh", name: "broken.obj", ext: "obj", source: "v 0 0 0" },
     });
 
     await controller.kirigamize();
@@ -432,7 +432,7 @@ describe("controller/app-controller", () => {
       onload: (() => void) | null = null;
       onerror: (() => void) | null = null;
 
-      readAsText(): void {
+      readAsArrayBuffer(): void {
         this.onload?.();
       }
     }
@@ -448,7 +448,7 @@ describe("controller/app-controller", () => {
 
   it("keeps the kirigamize button disabled and shows the status before the heavy work runs", async () => {
     const { controller, store, convert } = setup();
-    store.update({ model: { kind: "mesh", name: "broken.obj", ext: "obj", text: "v 0 0 0" } });
+    store.update({ model: { kind: "mesh", name: "broken.obj", ext: "obj", source: "v 0 0 0" } });
     const pending = controller.kirigamize();
     expect(convert.cutCalls.at(-1)).toMatchObject({ enabled: false, busy: true });
     expect(convert.statusCalls.at(-1)?.msg).toContain("Kirigamizing broken.obj");
@@ -464,7 +464,7 @@ describe("controller/app-controller", () => {
     expect(convert.cutCalls.at(-1)).toMatchObject({ enabled: false });
     expect(convert.cutCalls.at(-1)!.hint).toContain("Load a 3D model");
 
-    store.update({ model: { kind: "mesh", name: "cube.stl", ext: "stl", text: "solid" } });
+    store.update({ model: { kind: "mesh", name: "cube.stl", ext: "stl", source: "solid" } });
     expect(convert.cutCalls.at(-1)).toMatchObject({ enabled: true });
     expect(convert.cutCalls.at(-1)!.hint).toContain("Cuts the mesh");
 
@@ -478,7 +478,7 @@ describe("controller/app-controller", () => {
 
   it("runs the pipeline when the panel's Cut & fold button is pressed", async () => {
     const { store, convert } = setup();
-    store.update({ model: { kind: "mesh", name: "broken.obj", ext: "obj", text: "v 0 0 0" } });
+    store.update({ model: { kind: "mesh", name: "broken.obj", ext: "obj", source: "v 0 0 0" } });
     convert.cutHandler?.();
     expect(convert.cutCalls.at(-1)).toMatchObject({ busy: true }); // it started
     await Promise.resolve();
@@ -489,7 +489,7 @@ describe("controller/app-controller", () => {
       result = text;
       onload: (() => void) | null = null;
       onerror: (() => void) | null = null;
-      readAsText(): void {
+      readAsArrayBuffer(): void {
         this.onload?.();
       }
     }
@@ -522,7 +522,7 @@ describe("controller/app-controller", () => {
       onload: (() => void) | null = null;
       onerror: (() => void) | null = null;
 
-      readAsText(): void {
+      readAsArrayBuffer(): void {
         this.onload?.();
       }
     }
@@ -535,7 +535,7 @@ describe("controller/app-controller", () => {
       onload: (() => void) | null = null;
       onerror: (() => void) | null = null;
 
-      readAsText(): void {
+      readAsArrayBuffer(): void {
         this.onload?.();
       }
     }
@@ -551,7 +551,7 @@ describe("controller/app-controller", () => {
     const { store, sim } = setup();
     expect(sim.provider?.()).toBeNull();
 
-    const mesh: LoadedModel = { kind: "mesh", name: "shape.obj", ext: "obj", text: "v 0 0 0" };
+    const mesh: LoadedModel = { kind: "mesh", name: "shape.obj", ext: "obj", source: "v 0 0 0" };
     store.update({ model: mesh });
     expect(sim.provider?.()).toBeNull();
 
@@ -578,7 +578,7 @@ describe("controller/app-controller", () => {
     const { store, exporter } = setup();
     expect(exporter.provider?.()).toBeNull(); // nothing loaded
 
-    store.update({ model: { kind: "mesh", name: "x.obj", ext: "obj", text: "v 0 0 0" } });
+    store.update({ model: { kind: "mesh", name: "x.obj", ext: "obj", source: "v 0 0 0" } });
     expect(exporter.provider?.()).toBeNull(); // a raw mesh has no pattern to cut
 
     store.update({ model: { kind: "fold", name: "p.fkld", object: makeFold({ edges_assignment: ["B", "B", "B"] }) } });

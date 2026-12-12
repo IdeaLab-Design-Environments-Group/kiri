@@ -44,7 +44,7 @@ describe("services/stl-export-service", () => {
     const { resolveStlExport } = await import("../../../src/services/stl-export-service.js");
     buildStlExport.mockClear();
     expect(resolveStlExport(null, null)).toBeNull();
-    expect(resolveStlExport({ kind: "mesh", name: "m.obj", ext: "obj", text: "" } as any, null)).toBeNull();
+    expect(resolveStlExport({ kind: "mesh", name: "m.obj", ext: "obj", source: "" } as any, null)).toBeNull();
     expect(buildStlExport).not.toHaveBeenCalled();
   });
 });

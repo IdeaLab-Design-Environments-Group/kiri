@@ -17,6 +17,8 @@ export function deriveFacts(model: LoadedModel): [string, string][] {
   return [
     ["File", model.name],
     ["Type", `${model.ext.toUpperCase()} mesh`],
-    ["Lines", String(model.text.split("\n").length)],
+    typeof model.source === "string"
+      ? ["Lines", String(model.source.split("\n").length)]
+      : ["Bytes", String(model.source.length)],
   ];
 }

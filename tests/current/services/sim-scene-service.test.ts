@@ -15,7 +15,7 @@ describe("services/sim-scene-service", () => {
   });
 
   it("returns null for mesh models (nothing foldable)", () => {
-    const mesh: LoadedModel = { kind: "mesh", name: "m.obj", ext: "obj", text: "v 0 0 0" };
+    const mesh: LoadedModel = { kind: "mesh", name: "m.obj", ext: "obj", source: "v 0 0 0" };
     expect(resolveSimScene(mesh, null)).toBeNull();
   });
 

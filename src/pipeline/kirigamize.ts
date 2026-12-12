@@ -7,7 +7,7 @@ import { condition, assertGenusZero } from "./conditioning.js";
 import { cutHandles } from "./handle-cut.js";
 import { angleDefects } from "./curvature.js";
 import { emitFkld } from "./emit.js";
-import { parseMesh } from "./import.js";
+import { parseMesh, type MeshSource } from "./import.js";
 import { buildTopology } from "./mesh.js";
 import { planCuts } from "./plan-cuts.js";
 import { placeSheet } from "./route-seams.js";
@@ -190,11 +190,11 @@ export function kirigamize(input: TriMesh, options: Partial<KirigamizeOptions> =
   };
 }
 
-/** Convenience wrapper for the controller: raw OBJ/STL text in, result out. */
+/** Convenience wrapper for the controller: raw OBJ/STL text or bytes in, result out. */
 export function kirigamizeText(
-  text: string,
+  source: MeshSource,
   ext: "obj" | "stl",
   options: Partial<KirigamizeOptions> = {},
 ): KirigamizeResult {
-  return kirigamize(parseMesh(text, ext), options);
+  return kirigamize(parseMesh(source, ext), options);
 }

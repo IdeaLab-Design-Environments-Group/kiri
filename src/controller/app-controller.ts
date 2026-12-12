@@ -231,7 +231,7 @@ export class AppController {
     try {
       // The pipeline is synchronous: let the status line and the disabled button paint first.
       await nextPaint();
-      const outcome = kirigamizeMesh(m.text, m.ext, m.name);
+      const outcome = kirigamizeMesh(m.source, m.ext, m.name);
       this.showPattern(outcome.fkld, outcome.name);
       this.store.setStatus(outcome.summary, outcome.ok ? "ok" : "bad");
     } catch (err) {

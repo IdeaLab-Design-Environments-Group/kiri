@@ -1,6 +1,6 @@
 # Mesh-to-pattern pipeline
 
-`src/pipeline/` turns a triangle mesh (OBJ or ASCII STL) into one connected, cuttable flat sheet, writes it as an FKLD file, and folds that file in the simulator to check that it lands back on the input shape. This page covers the stages, the data passed between them, how cuts are chosen, and how the flat sheet becomes printed tiles with hinges between them.
+`src/pipeline/` turns a triangle mesh (OBJ, ASCII STL or binary STL) into one connected, cuttable flat sheet, writes it as an FKLD file, and folds that file in the simulator to check that it lands back on the input shape. This page covers the stages, the data passed between them, how cuts are chosen, and how the flat sheet becomes printed tiles with hinges between them.
 
 ## Where it sits
 
@@ -95,7 +95,7 @@ The options and their defaults are in `DEFAULT_KIRIGAMIZE`: `lambda: 0`, `strate
 
 ## Import and conditioning
 
-`parseMesh` is a text-in, DTO-out parser. OBJ faces may use slashes and negative indices, and n-gons are fan-triangulated. ASCII STL is read as triangle soup. Binary STL is detected and rejected with an actionable message. The header gives the reason: `readAsText` garbles binary STL silently otherwise.
+`parseMesh` takes text or raw bytes and returns a DTO. OBJ faces may use slashes and negative indices, and n-gons are fan-triangulated. STL, ASCII or binary, is read as triangle soup. The loader reads files as bytes, because `readAsText` garbles binary STL. `detectStlEncoding` calls a file binary when its header triangle count matches the file size (`84 + 50 * n`), even if the header starts with `solid`; a size mismatch is reported as a truncated or corrupt binary STL.
 
 `condition` composes four passes. Each pass is a pure `TriMesh → { mesh, report }`, so the UI can show what was repaired and tests can run passes in isolation:
 
